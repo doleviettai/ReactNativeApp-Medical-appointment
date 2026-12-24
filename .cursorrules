@@ -1,0 +1,22 @@
+# Medical Appointment — Cursor rules
+# Canonical sources: AGENTS.md and docs/MIGRATION_RULES.md. Keep this file in sync with them.
+
+You are working on a cross-platform (iOS / Android / Web) React Native app built with Expo SDK 58 + TypeScript + expo-router.
+The project is migrating away from React-web patterns.
+
+## React Web -> React Native Migration Rules
+- Target: Expo + TypeScript. Never introduce `react-dom`, HTML tags (`div`, `span`, `p`, `button`, `input`), or browser globals (`window`, `document`, `localStorage`).
+- Keep business logic in `src/core` or `src/features/*/model` platform-agnostic (no react / react-native / expo imports there).
+- Use `expo-router` for navigation and `EXPO_PUBLIC_` for client env vars (read only via `src/core/config/env.ts`).
+- Prefer `FlatList` for lists; wrap interactive screens with proper safe-area and keyboard handling (use `<Screen>` from `@/shared/ui/screen`).
+- After editing files, report: (1) migrated files, (2) behavioral differences/assumptions, (3) remaining TODOs.
+- Do not invent native packages if a built-in Expo/RN API suffices.
+
+## Project conventions
+- Routes live only in `src/app/`. Feature code lives in `src/features/<name>/{model,hooks,ui}`. Shared UI and theme live in `src/shared/`.
+- Style with `StyleSheet.create` + tokens from `@/shared/theme/theme`. No CSS, no `className`, no `onClick` (use `onPress`).
+- All text must be inside `<Text>`/`<ThemedText>`. Use `Pressable` for buttons and `TextInput` for inputs. Use `Link`/`router` from expo-router.
+- Install packages with `npx expo install <pkg>`. Never edit `ios/` or `android/`.
+- `Alert.alert` does nothing on web. For confirmations that must work on web, use a Modal-based dialog.
+- Done means `npm run typecheck` and `npm run lint` pass. ESLint enforces the HTML-tag, browser-global and import bans.
+- Element, API and routing mapping tables: docs/MIGRATION_RULES.md.

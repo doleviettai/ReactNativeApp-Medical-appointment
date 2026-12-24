@@ -1,0 +1,86 @@
+import { router } from 'expo-router';
+import { useState } from 'react';
+import { StyleSheet, View } from 'react-native';
+
+import { useSession } from '@/shared/session/session';
+import { useAdminSnapshot } from '@/features/admin/hooks/use-admin';
+import { Spacing } from '@/shared/theme/theme';
+import { Avatar } from '@/shared/ui/avatar';
+import { Card } from '@/shared/ui/card';
+import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
+import { MenuRow } from '@/shared/ui/menu-row';
+import { Screen } from '@/shared/ui/screen';
+import { ThemedText } from '@/shared/ui/themed-text';
+
+/** The rest of the web admin sidebar (QUẢN LÝ + HỆ THỐNG groups) as a menu. */
+export default function AdminMoreScreen() {
+  const { user, signOut } = useSession();
+  const { data } = useAdminSnapshot();
+  const [leaving, setLeaving] = useState(false);
+  if (!user) return null;
+
+  const freeSlots = data?.slots.filter((s) => !s.is_booked).length;
+  return (
+    <Screen scroll>
+      <Card style={styles.me}>
+        <Avatar name={user.full_name} size={52} />
+        <View style={styles.flex}>
+          <ThemedText type="heading">{user.full_name}</ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">
+            Quản trị viên · {user.email}
+          </ThemedText>
+        </View>
+      </Card>
+
+      <ThemedText type="caption" themeColor="textTertiary">
+        QUẢN LÝ
+      </ThemedText>
+      <Card padded={false} style={styles.group}>
+        <MenuRow
+          icon="time-outline"
+          label="Khung giờ"
+          hint={freeSlots !== undefined ? `${freeSlots} khung giờ trống trong hệ thống` : 'Tạo và xóa khung giờ khám'}
+          onPress={() => router.push('/admin/slots')}
+        />
+        <MenuRow
+          icon="layers-outline"
+          label="Chuyên khoa"
+          hint={data ? `${data.specialties.length} chuyên khoa` : undefined}
+          onPress={() => router.push('/admin/specialties')}
+        />
+      </Card>
+
+      <ThemedText type="caption" themeColor="textTertiary">
+        HỆ THỐNG
+      </ThemedText>
+      <Card padded={false} style={styles.group}>
+        <MenuRow icon="shield-checkmark-outline" label="Tài khoản và vai trò" hint="Phân quyền bệnh nhân, bác sĩ, quản trị viên" onPress={() => router.push('/admin/accounts')} />
+        <MenuRow icon="bar-chart-outline" label="Báo cáo" hint="Theo ngày, bác sĩ, chuyên khoa và lý do hủy" onPress={() => router.push('/admin/reports')} />
+        <MenuRow icon="person-circle-outline" label="Hồ sơ cá nhân" onPress={() => router.push('/admin/profile')} />
+      </Card>
+
+      <Card padded={false} style={styles.group}>
+        <MenuRow icon="log-out-outline" label="Đăng xuất" tone="danger" onPress={() => setLeaving(true)} />
+      </Card>
+
+      <ConfirmDialog
+        open={leaving}
+        tone="danger"
+        title="Đăng xuất?"
+        message="Bạn sẽ cần đăng nhập lại để quản trị hệ thống."
+        confirmLabel="Đăng xuất"
+        onClose={() => setLeaving(false)}
+        onConfirm={() => {
+          setLeaving(false);
+          signOut();
+        }}
+      />
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  me: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
+  flex: { flex: 1 },
+  group: { padding: Spacing.one },
+});
