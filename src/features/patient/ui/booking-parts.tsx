@@ -181,7 +181,7 @@ export function SlotGrid({
 
 const styles = StyleSheet.create({
   stepperCard: {
-    borderRadius: Radius.lg,
+    borderRadius: Radius.md,
     borderCurve: 'continuous',
     borderWidth: 1,
     padding: Spacing.lg,
@@ -225,7 +225,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: Spacing.sm,
     paddingHorizontal: Spacing.md,
-    borderRadius: Radius.md,
+    borderRadius: Radius.sm,
     borderCurve: 'continuous',
     borderWidth: 1,
     gap: Spacing.xs,
@@ -246,7 +246,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    borderRadius: Radius.md,
+    borderRadius: Radius.sm,
     borderCurve: 'continuous',
   },
   pointer: { cursor: 'pointer' },

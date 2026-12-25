@@ -19,6 +19,7 @@ import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { DataTable, type DataTableColumn } from '@/shared/ui/data-table';
 import { EmptyState } from '@/shared/ui/feedback';
 import { FilterBar } from '@/shared/ui/misc';
+import { PageHeader } from '@/shared/ui/page-header';
 import { Screen, ScreenFallback, useListContentStyle } from '@/shared/ui/screen';
 import { SelectField } from '@/shared/ui/select-field';
 import { TextField } from '@/shared/ui/text-field';
@@ -59,12 +60,11 @@ export default function AdminDoctorsScreen() {
 
   const header = (
     <View style={styles.header}>
-      <View style={styles.between}>
-        <ThemedText type="small" themeColor="textSecondary" style={styles.flex}>
-          <ThemedText type="smallBold">{activeCount}</ThemedText> đang hoạt động / {data.doctors.length} bác sĩ
-        </ThemedText>
-        <Button title="Thêm bác sĩ" icon="add" size="sm" onPress={() => router.push('/admin/doctor-form')} />
-      </View>
+      <PageHeader
+        title="Quản lý bác sĩ"
+        subtitle={`${activeCount} đang hoạt động / ${data.doctors.length} bác sĩ`}
+        action={<Button title="Thêm bác sĩ" icon="add" onPress={() => router.push('/admin/doctor-form')} />}
+      />
       <View style={isDesktop ? styles.filterRow : styles.header}>
         <View style={styles.flex}>
           <TextField icon="search-outline" placeholder="Tìm tên bác sĩ hoặc phòng" value={query} onChangeText={setQuery} autoCorrect={false} />
@@ -141,31 +141,31 @@ export default function AdminDoctorsScreen() {
     {
       key: 'room',
       header: 'Phòng',
-      width: 110,
-      render: (item) => <ThemedText type="small">{item.doctor.room || '—'}</ThemedText>,
+      width: 84,
+      render: (item) => <ThemedText type="small" numberOfLines={1}>{item.doctor.room || '—'}</ThemedText>,
     },
     {
       key: 'fee',
       header: 'Giá khám',
-      width: 120,
+      width: 112,
       align: 'right',
       render: (item) => (
-        <ThemedText type="smallBold" themeColor="primary">
+        <ThemedText type="smallBold" themeColor="primary" numberOfLines={1}>
           {fmtVND(item.doctor.consultation_fee)}
         </ThemedText>
       ),
     },
     {
       key: 'upcoming',
-      header: 'Lịch sắp tới',
-      width: 100,
+      header: 'Sắp tới',
+      width: 84,
       align: 'center',
       render: (item) => <ThemedText type="smallBold">{upcoming.get(item.doctor.id) ?? 0}</ThemedText>,
     },
     {
       key: 'active',
       header: 'Hoạt động',
-      width: 100,
+      width: 84,
       align: 'center',
       render: (item) => (
         <Switch

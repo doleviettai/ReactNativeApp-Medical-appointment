@@ -72,7 +72,7 @@ export function SkeletonList({ count = 3, height = 120 }: { count?: number; heig
   return (
     <View style={styles.skeletonList} accessibilityLabel="Đang tải dữ liệu" accessibilityRole="progressbar">
       {Array.from({ length: count }, (_, i) => (
-        <Skeleton key={i} height={height} radius={Radius.lg} />
+        <Skeleton key={i} height={height} radius={Radius.md} />
       ))}
     </View>
   );
@@ -111,9 +111,9 @@ export function Notice({
   const theme = useTheme();
   const palette = {
     info: { bg: theme.primarySoft, fg: 'primary' as const, icon: 'information-circle-outline' as IconName },
-    warning: { bg: theme.warningSoft, fg: 'warning' as const, icon: 'alert-circle-outline' as IconName },
-    success: { bg: theme.successSoft, fg: 'success' as const, icon: 'checkmark-circle-outline' as IconName },
-    danger: { bg: theme.dangerSoft, fg: 'danger' as const, icon: 'close-circle-outline' as IconName },
+    warning: { bg: theme.warningSoft, fg: 'warningText' as const, icon: 'alert-circle-outline' as IconName },
+    success: { bg: theme.successSoft, fg: 'successText' as const, icon: 'checkmark-circle-outline' as IconName },
+    danger: { bg: theme.dangerSoft, fg: 'dangerText' as const, icon: 'close-circle-outline' as IconName },
   }[tone];
   return (
     <View style={[styles.notice, { backgroundColor: palette.bg }]}>
