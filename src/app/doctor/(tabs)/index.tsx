@@ -4,6 +4,7 @@ import { RefreshControl, StyleSheet, View } from 'react-native';
 import type { AppointmentView, DoctorAction } from '@/core/domain/types';
 import { clinicDate, fmtClock, fmtDate, weekdayOf } from '@/core/utils/format';
 import { useSession } from '@/shared/session/session';
+import { useDoctorBranch } from '@/features/branches/hooks/use-branches';
 import { useDoctorAction, useDoctorWorkspace } from '@/features/doctor/hooks/use-doctor';
 import { doctorDashboard, hasOtherOngoing, type DoctorTab } from '@/features/doctor/model/workspace';
 import { DoctorAppointmentRow, MetricCard } from '@/features/doctor/ui/doctor-parts';
@@ -16,6 +17,7 @@ import { Avatar } from '@/shared/ui/avatar';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
 import { EmptyState, ErrorState, SkeletonList } from '@/shared/ui/feedback';
+import { Icon } from '@/shared/ui/icon';
 import { StatusBadge } from '@/shared/ui/misc';
 import { PageHeader } from '@/shared/ui/page-header';
 import { ResponsiveGrid } from '@/shared/ui/responsive-grid';
@@ -35,9 +37,11 @@ export default function DoctorTodayScreen() {
   const { user } = useSession();
   const { isOnline, doctorBundle } = useOffline();
   const { data, loading, error, reload } = useDoctorWorkspace(user?.id);
+  const { data: liveBranch } = useDoctorBranch(user?.id);
   const action = useDoctorAction(user?.id);
 
   const views = !isOnline && doctorBundle ? doctorBundle.todayAppointments : data?.appointments;
+  const activeBranch = !isOnline && doctorBundle?.branch ? doctorBundle.branch : (liveBranch ?? null);
 
   if (loading && !views) {
     return (
@@ -151,6 +155,29 @@ export default function DoctorTodayScreen() {
         ))}
       </ResponsiveGrid>
 
+      {activeBranch ? (
+        <Card accent={theme.primary} style={styles.gap}>
+          <View style={styles.rowBetween}>
+            <View style={styles.branchTitleRow}>
+              <Icon name="location-outline" size={18} color="primary" />
+              <ThemedText type="heading">{activeBranch.name}</ThemedText>
+            </View>
+            <ThemedText type="caption" themeColor="primary">
+              Đồng bộ v{activeBranch.location_version}
+            </ThemedText>
+          </View>
+          <ThemedText type="small" themeColor="textSecondary">
+            {activeBranch.address}
+          </ThemedText>
+          <ThemedText type="caption" themeColor="textTertiary">
+            {[activeBranch.district, activeBranch.city].filter(Boolean).join(', ')}
+            {activeBranch.latitude !== null && activeBranch.longitude !== null
+              ? ` · GPS: ${activeBranch.latitude.toFixed(5)}, ${activeBranch.longitude.toFixed(5)}`
+              : ''}
+          </ThemedText>
+        </Card>
+      ) : null}
+
       {isDesktop ? (
         <View style={styles.desktopSplit}>
           <View style={styles.splitCol}>{currentCaseCard}</View>
@@ -225,5 +252,6 @@ const styles = StyleSheet.create({
   desktopSplit: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.lg },
   splitCol: { flex: 1, minWidth: 0 },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.sm },
+  branchTitleRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.xs, flex: 1 },
   person: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
 });

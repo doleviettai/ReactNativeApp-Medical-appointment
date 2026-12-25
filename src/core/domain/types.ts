@@ -158,6 +158,8 @@ export interface Branch {
   id: string;
   name: string;
   address: string;
+  city: string;
+  district: string;
   latitude: number | null;
   longitude: number | null;
   phone: string;
@@ -165,8 +167,33 @@ export interface Branch {
   operating_hours: string;
   contact_email: string;
   is_active: boolean;
+  /** Monotonically increasing version bumped on every location/branch update to prevent stale cache overwrites. */
+  location_version: number;
+  updated_by: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface BranchLocationHistory {
+  id: string;
+  branch_id: string;
+  branch_name: string;
+  changed_by: string;
+  changed_by_name: string;
+  changed_at: string;
+  old_address: string;
+  new_address: string;
+  old_city: string;
+  new_city: string;
+  old_district: string;
+  new_district: string;
+  old_latitude: number | null;
+  old_longitude: number | null;
+  new_latitude: number;
+  new_longitude: number;
+  old_version: number;
+  new_version: number;
+  reason: string;
 }
 
 // ---------- Feature 2: Doctor Absence & Bulk Reschedule ----------

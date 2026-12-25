@@ -467,7 +467,7 @@ export function evaluateNavigationProgress(
 // ============================================================================
 
 export const TILE_SIZE = 256;
-export const MIN_MAP_ZOOM = 11;
+export const MIN_MAP_ZOOM = 5;
 export const MAX_MAP_ZOOM = 18;
 
 export function clampZoom(zoom: number): number {
@@ -518,7 +518,8 @@ export function computeFitViewport(
 ): { center: Coordinates; zoom: number } {
   const valid = points.filter((p) => isValidCoordinates(p.latitude, p.longitude));
   if (valid.length === 0) {
-    return { center: { latitude: 10.7769, longitude: 106.7009 }, zoom: 14 };
+    // Neutral Vietnam overview center used ONLY when zero clinic/user points exist.
+    return { center: { latitude: 16.0471, longitude: 108.2068 }, zoom: 6 };
   }
   if (valid.length === 1) {
     return { center: valid[0], zoom: 16 };

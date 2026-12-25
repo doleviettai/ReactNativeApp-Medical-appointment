@@ -54,6 +54,12 @@ export default function AdminMoreScreen() {
           hint={data ? `${data.specialties.length} chuyên khoa` : undefined}
           onPress={() => router.push('/admin/specialties')}
         />
+        <MenuRow
+          icon="location-outline"
+          label="Vị trí phòng khám & Chi nhánh"
+          hint="Cập nhật địa chỉ, tọa độ GPS và đồng bộ toàn hệ thống"
+          onPress={() => router.push('/admin/branches')}
+        />
       </Card>
 
       <ThemedText type="caption" themeColor="textTertiary">

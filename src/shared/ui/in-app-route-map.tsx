@@ -42,17 +42,28 @@ export interface InAppRouteMapProps {
   /** Whether the camera follows the user's live GPS updates automatically. */
   followUser?: boolean;
   onFollowUserChange?: (following: boolean) => void;
+  /** Admin pin-picker mode: draggable & tap-to-place clinic coordinate marker. */
+  editablePin?: Coordinates | null;
+  onEditablePinChange?: (coords: Coordinates) => void;
+  /** Change token (e.g. search selection or branch version) that re-centers the viewport. */
+  focusKey?: string;
   /** Whether the device has Internet connectivity for loading map tiles. */
   isOnline?: boolean;
   height?: number;
 }
 
-const DEFAULT_CENTER: Coordinates = { latitude: 10.7769, longitude: 106.7009 };
+/** Neutral Vietnam overview center used ONLY when zero valid branch/pin/user coordinates exist. */
+const EMPTY_FALLBACK_CENTER: Coordinates = { latitude: 16.0471, longitude: 108.2068 };
+
+function roundCoord(v: number): number {
+  return Math.round(v * 1_000_000) / 1_000_000;
+}
 
 /**
  * Interactive Cross-Platform In-App Slippy Tile Map (iOS, Android & Web).
  * Renders real OpenStreetMap / Carto tiles with pan, zoom, route polyline,
- * live user marker, clinic markers, fit-route, recenter, and map style switcher.
+ * live user marker, clinic markers, Admin tap/drag-and-drop pin placement,
+ * fit-route, recenter, and map style switcher.
  */
 export function InAppRouteMap({
   branches,
@@ -64,16 +75,27 @@ export function InAppRouteMap({
   nextManeuverCoords = null,
   followUser = false,
   onFollowUserChange,
+  editablePin = null,
+  onEditablePinChange,
+  focusKey,
   isOnline = true,
   height = 340,
 }: InAppRouteMapProps) {
   const theme = useTheme();
   const [size, setSize] = useState({ width: 360, height });
-  const [manualViewport, setManualViewport] = useState<{ center: Coordinates; zoom: number } | null>(null);
+  const [manualViewport, setManualViewport] = useState<{
+    forSig: string;
+    center: Coordinates;
+    zoom: number;
+  } | null>(null);
   const [mapStyle, setMapStyle] = useState<MapStyleMode>('osm');
+  const [draggingPin, setDraggingPin] = useState(false);
 
-  const touchOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const touchOriginRef = useRef<{ x: number; y: number; localX: number; localY: number; moved: boolean } | null>(null);
   const dragStartRef = useRef<{ touchX: number; touchY: number; worldX: number; worldY: number; zoom: number } | null>(
+    null,
+  );
+  const pinDragStartRef = useRef<{ touchX: number; touchY: number; pinWorldX: number; pinWorldY: number; zoom: number } | null>(
     null,
   );
 
@@ -82,11 +104,24 @@ export function InAppRouteMap({
     [branches],
   );
 
-  // Purely derived default viewport (fit route if available, else fit branches + user)
+  // Re-center automatically when focusKey or selected branch's coordinates/version change (pure derived state)
+  const viewportSig = useMemo(() => {
+    const sel = validBranches.find((b) => b.id === selectedBranchId);
+    const branchPart = sel
+      ? `${sel.id}:${sel.location_version}:${sel.latitude}:${sel.longitude}`
+      : validBranches.map((b) => `${b.id}:${b.location_version}`).join('|');
+    return `${focusKey ?? ''}#${branchPart}`;
+  }, [validBranches, selectedBranchId, focusKey]);
+
+  const activeManualViewport = manualViewport?.forSig === viewportSig ? manualViewport : null;
+
+  // Purely derived default viewport (fit route if available, else editablePin, else branches + user)
   const autoViewport = useMemo(() => {
     const pts: Coordinates[] = [];
     if (routeGeometry.length >= 2) {
       pts.push(...routeGeometry);
+    } else if (editablePin && isValidCoordinates(editablePin.latitude, editablePin.longitude)) {
+      pts.push(editablePin);
     } else {
       for (const b of validBranches) {
         pts.push({ latitude: b.latitude!, longitude: b.longitude! });
@@ -95,20 +130,20 @@ export function InAppRouteMap({
         pts.push(userCoords);
       }
     }
-    if (pts.length === 0) return { center: DEFAULT_CENTER, zoom: 14 };
+    if (pts.length === 0) return { center: EMPTY_FALLBACK_CENTER, zoom: 6 };
     return computeFitViewport(pts, size.width, size.height, 44);
-  }, [routeGeometry, validBranches, userCoords, size.width, size.height]);
+  }, [routeGeometry, editablePin, validBranches, userCoords, size.width, size.height]);
 
   // Effective viewport: followUser centers on user; manual zoom always takes precedence so zoom-out works
   const effectiveViewport = useMemo(() => {
     if (followUser && userCoords && isValidCoordinates(userCoords.latitude, userCoords.longitude)) {
       return {
         center: userCoords,
-        zoom: manualViewport?.zoom ?? Math.max(autoViewport.zoom, 16),
+        zoom: activeManualViewport?.zoom ?? Math.max(autoViewport.zoom, 16),
       };
     }
-    return manualViewport ?? autoViewport;
-  }, [followUser, userCoords, manualViewport, autoViewport]);
+    return activeManualViewport ?? autoViewport;
+  }, [followUser, userCoords, activeManualViewport, autoViewport]);
 
   const { center, zoom } = effectiveViewport;
 
@@ -129,16 +164,63 @@ export function InAppRouteMap({
     if (!start) return;
     const dx = e.nativeEvent.pageX - start.touchX;
     const dy = e.nativeEvent.pageY - start.touchY;
+    if (touchOriginRef.current && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+      touchOriginRef.current.moved = true;
+    }
     const worldSize = TILE_SIZE * Math.pow(2, start.zoom);
-    const wrappedX = ((start.worldX - dx) % worldSize + worldSize) % worldSize;
+    const wrappedX = (((start.worldX - dx) % worldSize) + worldSize) % worldSize;
     const clampedY = Math.max(0, Math.min(worldSize, start.worldY - dy));
     const nextCenter = worldPxToLatLng(wrappedX, clampedY, start.zoom);
-    setManualViewport({ center: nextCenter, zoom: start.zoom });
+    setManualViewport({ forSig: viewportSig, center: nextCenter, zoom: start.zoom });
   };
 
   const handleResponderRelease = () => {
     dragStartRef.current = null;
     touchOriginRef.current = null;
+  };
+
+  const handleMapTapIfEditable = (localX: number, localY: number) => {
+    if (!onEditablePinChange) return;
+    const cWorld = latLngToWorldPx(center, zoom);
+    const worldSize = TILE_SIZE * Math.pow(2, zoom);
+    const targetWorldX = (((cWorld.x + (localX - size.width / 2)) % worldSize) + worldSize) % worldSize;
+    const targetWorldY = Math.max(0, Math.min(worldSize, cWorld.y + (localY - size.height / 2)));
+    const next = worldPxToLatLng(targetWorldX, targetWorldY, zoom);
+    if (isValidCoordinates(next.latitude, next.longitude)) {
+      onEditablePinChange({ latitude: roundCoord(next.latitude), longitude: roundCoord(next.longitude) });
+    }
+  };
+
+  const handlePinDragGrant = (e: GestureResponderEvent) => {
+    if (!editablePin || !onEditablePinChange) return;
+    const world = latLngToWorldPx(editablePin, zoom);
+    pinDragStartRef.current = {
+      touchX: e.nativeEvent.pageX,
+      touchY: e.nativeEvent.pageY,
+      pinWorldX: world.x,
+      pinWorldY: world.y,
+      zoom,
+    };
+    setDraggingPin(true);
+  };
+
+  const handlePinDragMove = (e: GestureResponderEvent) => {
+    const start = pinDragStartRef.current;
+    if (!start || !onEditablePinChange) return;
+    const dx = e.nativeEvent.pageX - start.touchX;
+    const dy = e.nativeEvent.pageY - start.touchY;
+    const worldSize = TILE_SIZE * Math.pow(2, start.zoom);
+    const nextX = (((start.pinWorldX + dx) % worldSize) + worldSize) % worldSize;
+    const nextY = Math.max(0, Math.min(worldSize, start.pinWorldY + dy));
+    const next = worldPxToLatLng(nextX, nextY, start.zoom);
+    if (isValidCoordinates(next.latitude, next.longitude)) {
+      onEditablePinChange({ latitude: roundCoord(next.latitude), longitude: roundCoord(next.longitude) });
+    }
+  };
+
+  const handlePinDragRelease = () => {
+    pinDragStartRef.current = null;
+    setDraggingPin(false);
   };
 
   const handleLayout = (e: LayoutChangeEvent) => {
@@ -174,9 +256,17 @@ export function InAppRouteMap({
     [nextManeuverCoords, center, zoom, size.width, size.height],
   );
 
+  const editablePinPx = useMemo(
+    () =>
+      editablePin && isValidCoordinates(editablePin.latitude, editablePin.longitude)
+        ? latLngToViewportPx(editablePin, center, zoom, size.width, size.height)
+        : null,
+    [editablePin, center, zoom, size.width, size.height],
+  );
+
   const recenterUser = () => {
     if (!userCoords || !isValidCoordinates(userCoords.latitude, userCoords.longitude)) return;
-    setManualViewport({ center: userCoords, zoom: Math.max(zoom, 16) });
+    setManualViewport({ forSig: viewportSig, center: userCoords, zoom: Math.max(zoom, 16) });
     onFollowUserChange?.(true);
   };
 
@@ -184,9 +274,23 @@ export function InAppRouteMap({
     <View
       onLayout={handleLayout}
       onTouchStart={(e) => {
-        touchOriginRef.current = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY };
+        touchOriginRef.current = {
+          x: e.nativeEvent.pageX,
+          y: e.nativeEvent.pageY,
+          localX: e.nativeEvent.locationX,
+          localY: e.nativeEvent.locationY,
+          moved: false,
+        };
       }}
-      onTouchEnd={() => {
+      onTouchEnd={(e) => {
+        const origin = touchOriginRef.current;
+        if (origin && !origin.moved && onEditablePinChange && !draggingPin) {
+          const dx = Math.abs(e.nativeEvent.pageX - origin.x);
+          const dy = Math.abs(e.nativeEvent.pageY - origin.y);
+          if (dx <= 6 && dy <= 6) {
+            handleMapTapIfEditable(origin.localX, origin.localY);
+          }
+        }
         touchOriginRef.current = null;
       }}
       onTouchCancel={() => {
@@ -194,6 +298,7 @@ export function InAppRouteMap({
       }}
       onStartShouldSetResponder={() => false}
       onMoveShouldSetResponder={(e) => {
+        if (draggingPin) return false;
         const origin = touchOriginRef.current;
         if (!origin) return false;
         const dx = Math.abs(e.nativeEvent.pageX - origin.x);
@@ -265,44 +370,72 @@ export function InAppRouteMap({
         />
       ) : null}
 
-      {/* Clinic Branch Markers */}
-      {validBranches.map((b) => {
-        const px = latLngToViewportPx(
-          { latitude: b.latitude!, longitude: b.longitude! },
-          center,
-          zoom,
-          size.width,
-          size.height,
-        );
-        if (px.x < -80 || px.x > size.width + 80 || px.y < -60 || px.y > size.height + 60) {
-          return null;
-        }
-        const isSelected = b.id === selectedBranchId || validBranches.length === 1;
-        return (
-          <Pressable
-            key={b.id}
-            accessibilityRole="button"
-            accessibilityLabel={b.name}
-            onPress={() => onSelectBranch?.(b.id)}
-            style={[
-              styles.branchPin,
-              {
-                left: px.x,
-                top: px.y,
-                backgroundColor: isSelected ? theme.danger : theme.surface,
-                borderColor: isSelected ? '#FFFFFF' : theme.primary,
-              },
-            ]}>
-            <Icon name="medkit" size={13} rawColor={isSelected ? '#FFFFFF' : theme.primary} />
-            <ThemedText
-              type="caption"
-              numberOfLines={1}
-              style={{ color: isSelected ? '#FFFFFF' : theme.text, fontWeight: '700' }}>
-              {b.name.replace('ClinicCare ', '')}
-            </ThemedText>
-          </Pressable>
-        );
-      })}
+      {/* Clinic Branch Markers (hidden in single-pin edit mode if editing same pin) */}
+      {!onEditablePinChange
+        ? validBranches.map((b) => {
+            const px = latLngToViewportPx(
+              { latitude: b.latitude!, longitude: b.longitude! },
+              center,
+              zoom,
+              size.width,
+              size.height,
+            );
+            if (px.x < -80 || px.x > size.width + 80 || px.y < -60 || px.y > size.height + 60) {
+              return null;
+            }
+            const isSelected = b.id === selectedBranchId || validBranches.length === 1;
+            return (
+              <Pressable
+                key={b.id}
+                accessibilityRole="button"
+                accessibilityLabel={b.name}
+                onPress={() => onSelectBranch?.(b.id)}
+                style={[
+                  styles.branchPin,
+                  {
+                    left: px.x,
+                    top: px.y,
+                    backgroundColor: isSelected ? theme.danger : theme.surface,
+                    borderColor: isSelected ? '#FFFFFF' : theme.primary,
+                  },
+                ]}>
+                <Icon name="medkit" size={13} rawColor={isSelected ? '#FFFFFF' : theme.primary} />
+                <ThemedText
+                  type="caption"
+                  numberOfLines={1}
+                  style={{ color: isSelected ? '#FFFFFF' : theme.text, fontWeight: '700' }}>
+                  {b.name.replace('ClinicCare ', '')}
+                </ThemedText>
+              </Pressable>
+            );
+          })
+        : null}
+
+      {/* Admin Draggable Clinic Pin */}
+      {editablePinPx && onEditablePinChange ? (
+        <View
+          accessibilityLabel="Kéo thả ghim vị trí phòng khám"
+          onStartShouldSetResponder={() => true}
+          onMoveShouldSetResponder={() => true}
+          onResponderTerminationRequest={() => false}
+          onResponderGrant={handlePinDragGrant}
+          onResponderMove={handlePinDragMove}
+          onResponderRelease={handlePinDragRelease}
+          onResponderTerminate={handlePinDragRelease}
+          style={[
+            styles.draggablePinWrap,
+            {
+              left: editablePinPx.x - 24,
+              top: editablePinPx.y - 44,
+              transform: [{ scale: draggingPin ? 1.15 : 1 }],
+            },
+          ]}>
+          <View style={[styles.draggablePinHead, { backgroundColor: theme.danger, borderColor: '#FFFFFF' }]}>
+            <Icon name="location" size={20} rawColor="#FFFFFF" />
+          </View>
+          <View style={[styles.draggablePinShadow, { backgroundColor: 'rgba(15, 23, 42, 0.35)' }]} />
+        </View>
+      ) : null}
 
       {/* Live Patient GPS Marker */}
       {userPx ? (
@@ -324,7 +457,7 @@ export function InAppRouteMap({
         </View>
       ) : null}
 
-      {/* Top-Left Map Style Toggle */}
+      {/* Top-Left Map Style Toggle + Editable Hint */}
       <View style={styles.topLeftControls}>
         <Pressable
           accessibilityRole="button"
@@ -336,6 +469,16 @@ export function InAppRouteMap({
             {mapStyle === 'osm' ? 'OSM' : 'Tối giản'}
           </ThemedText>
         </Pressable>
+        {onEditablePinChange ? (
+          <View
+            pointerEvents="none"
+            style={[styles.editHintChip, { backgroundColor: theme.surface, borderColor: theme.primary }]}>
+            <Icon name="move-outline" size={14} color="primary" />
+            <ThemedText type="caption" themeColor="primary">
+              Chạm bản đồ hoặc kéo ghim đỏ
+            </ThemedText>
+          </View>
+        ) : null}
       </View>
 
       {/* Right-Side Zoom, Fit Route & Recenter Controls */}
@@ -343,14 +486,14 @@ export function InAppRouteMap({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Phóng to bản đồ"
-          onPress={() => setManualViewport({ center, zoom: clampZoom(zoom + 1) })}
+          onPress={() => setManualViewport({ forSig: viewportSig, center, zoom: clampZoom(zoom + 1) })}
           style={[styles.controlBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <Icon name="add" size={20} color="text" />
         </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Thu nhỏ bản đồ"
-          onPress={() => setManualViewport({ center, zoom: clampZoom(zoom - 1) })}
+          onPress={() => setManualViewport({ forSig: viewportSig, center, zoom: clampZoom(zoom - 1) })}
           style={[styles.controlBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <Icon name="remove" size={20} color="text" />
         </Pressable>
@@ -442,6 +585,28 @@ const styles = StyleSheet.create({
     maxWidth: 150,
     zIndex: 8,
   },
+  draggablePinWrap: {
+    position: 'absolute',
+    width: 48,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    zIndex: 12,
+  },
+  draggablePinHead: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  draggablePinShadow: {
+    width: 12,
+    height: 5,
+    borderRadius: 3,
+    marginTop: 2,
+  },
   userPinWrap: {
     position: 'absolute',
     width: 36,
@@ -466,6 +631,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: Spacing.two,
     left: Spacing.two,
+    gap: 6,
     zIndex: 15,
   },
   controlChip: {
@@ -477,6 +643,16 @@ const styles = StyleSheet.create({
     borderRadius: Radius.full,
     borderWidth: 1,
     minHeight: 36,
+    alignSelf: 'flex-start',
+  },
+  editHintChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: Spacing.two,
+    paddingVertical: 4,
+    borderRadius: Radius.full,
+    borderWidth: 1,
   },
   rightControls: {
     position: 'absolute',

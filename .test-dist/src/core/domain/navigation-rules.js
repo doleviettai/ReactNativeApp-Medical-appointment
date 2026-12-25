@@ -320,7 +320,7 @@ function evaluateNavigationProgress(route, prev, fix, nowMs = fix.timestampMs) {
 // 3. Web Mercator Slippy-Tile & Viewport Math (Cross-Platform Map Renderer)
 // ============================================================================
 exports.TILE_SIZE = 256;
-exports.MIN_MAP_ZOOM = 11;
+exports.MIN_MAP_ZOOM = 5;
 exports.MAX_MAP_ZOOM = 18;
 function clampZoom(zoom) {
     return Math.max(exports.MIN_MAP_ZOOM, Math.min(exports.MAX_MAP_ZOOM, Math.round(zoom)));
@@ -355,7 +355,8 @@ function latLngToViewportPx(point, center, zoom, width, height) {
 function computeFitViewport(points, width, height, paddingPx = 48) {
     const valid = points.filter((p) => (0, geo_rules_1.isValidCoordinates)(p.latitude, p.longitude));
     if (valid.length === 0) {
-        return { center: { latitude: 10.7769, longitude: 106.7009 }, zoom: 14 };
+        // Neutral Vietnam overview center used ONLY when zero clinic/user points exist.
+        return { center: { latitude: 16.0471, longitude: 108.2068 }, zoom: 6 };
     }
     if (valid.length === 1) {
         return { center: valid[0], zoom: 16 };

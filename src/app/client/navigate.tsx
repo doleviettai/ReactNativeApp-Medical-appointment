@@ -1,8 +1,8 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
-import { buildMapDeepLinks, isValidCoordinates, type Coordinates } from '@/core/domain/geo-rules';
+import { isValidCoordinates, type Coordinates, type GeocodedPlace } from '@/core/domain/geo-rules';
 import {
   createInitialNavState,
   evaluateGpsQuality,
@@ -16,7 +16,7 @@ import {
   type NavigationTrackerState,
 } from '@/core/domain/navigation-rules';
 import type { AppointmentView, Branch } from '@/core/domain/types';
-import { useBranches, useNavigationRoute } from '@/features/branches/hooks/use-branches';
+import { useAddressSearch, useBranches, useNavigationRoute } from '@/features/branches/hooks/use-branches';
 import { usePatientAppointments } from '@/features/patient/hooks/use-patient';
 import { nextAppointment } from '@/features/patient/model/patient-selectors';
 import { useOffline } from '@/shared/offline/offline-context';
@@ -31,7 +31,6 @@ import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
-import { FilterChip } from '@/shared/ui/chip';
 import { EmptyState, Notice } from '@/shared/ui/feedback';
 import { Icon, type IconName } from '@/shared/ui/icon';
 import { InAppRouteMap } from '@/shared/ui/in-app-route-map';
@@ -40,12 +39,6 @@ import { Screen } from '@/shared/ui/screen';
 import { TextField } from '@/shared/ui/text-field';
 import { ThemedText } from '@/shared/ui/themed-text';
 import { useToast } from '@/shared/ui/toast';
-
-const MANUAL_ORIGINS: { id: string; label: string; coords: Coordinates }[] = [
-  { id: 'q1', label: 'Chợ Bến Thành (Q.1)', coords: { latitude: 10.7725, longitude: 106.698 } },
-  { id: 'q3', label: 'Hồ Con Rùa (Q.3)', coords: { latitude: 10.7827, longitude: 106.6959 } },
-  { id: 'td', label: 'Ngã tư Thủ Đức', coords: { latitude: 10.8489, longitude: 106.7745 } },
-];
 
 function maneuverIcon(step: NavigationStep | null): IconName {
   if (!step) return 'navigate';
@@ -88,6 +81,7 @@ export default function InAppNavigationScreen() {
   const { data: liveBranches } = useBranches();
   const { data: liveAppointments } = usePatientAppointments(user?.id);
   const routeMut = useNavigationRoute();
+  const originSearchMut = useAddressSearch();
 
   const branches: Branch[] = useMemo(
     () => (!isOnline && patientBundle ? patientBundle.branches : (liveBranches ?? [])),
@@ -135,8 +129,12 @@ export default function InAppNavigationScreen() {
 
   const [manualLat, setManualLat] = useState('');
   const [manualLng, setManualLng] = useState('');
+  const [originQuery, setOriginQuery] = useState('');
+  const [originResults, setOriginResults] = useState<GeocodedPlace[]>([]);
+  const [locationUpdatedNotice, setLocationUpdatedNotice] = useState(false);
 
   const navStateRef = useRef<NavigationTrackerState>(createInitialNavState());
+  const prevDestSigRef = useRef<string | null>(null);
   const routeRef = useRef<NavigationRoute | null>(null);
   const voiceEnabledRef = useRef(voiceEnabled);
   const routeRequestIdRef = useRef(0);
@@ -278,6 +276,53 @@ export default function InAppNavigationScreen() {
     [requestRoute],
   );
 
+  // Automatically recalculate route asynchronously if Admin updates clinic coordinates in real time
+  useEffect(() => {
+    const sig = targetBranch
+      ? `${targetBranch.id}:${targetBranch.location_version}:${targetBranch.latitude}:${targetBranch.longitude}`
+      : null;
+    const prev = prevDestSigRef.current;
+    prevDestSigRef.current = sig;
+    if (!prev || !sig || prev === sig) return;
+
+    let cancelled = false;
+    navStateRef.current = createInitialNavState();
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      setLocationUpdatedNotice(true);
+      setRoute(null);
+      setProgress(null);
+      if (userCoords && destinationCoords && isOnline) {
+        void requestRoute(userCoords, false);
+      }
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [targetBranch, userCoords, destinationCoords, isOnline, requestRoute]);
+
+  const handleExitNavigation = () => {
+    stopNavigation();
+    router.back();
+  };
+
+  const handleSearchOriginAddress = async () => {
+    const res = await originSearchMut.run(originQuery, { isOnline });
+    if (!res.ok || !res.value.ok) {
+      toast({
+        tone: 'error',
+        title: 'Không thể tìm địa chỉ xuất phát',
+        description: !isOnline ? 'Thiết bị đang ngoại tuyến.' : 'Vui lòng thử lại hoặc nhập tọa độ.',
+      });
+      return;
+    }
+    setOriginResults(res.value.places);
+    if (res.value.places.length === 0) {
+      toast({ tone: 'info', title: 'Không tìm thấy địa chỉ phù hợp' });
+    }
+  };
+
   // Monitor GPS signal loss every 5s while actively navigating with GPS
   useEffect(() => {
     if (!isNavigating || originMode !== 'gps') return;
@@ -414,7 +459,6 @@ export default function InAppNavigationScreen() {
       ? formatClockTime(new Date(Date.parse(route.fetchedAtIso) + route.durationSeconds * 1000).toISOString())
       : null;
   const gpsBadge = gpsStatusMeta(originMode, gpsError, gpsQuality);
-  const externalLinks = buildMapDeepLinks(targetBranch);
 
   return (
     <Screen scroll>
@@ -460,6 +504,11 @@ export default function InAppNavigationScreen() {
       ) : null}
 
       {/* Rerouting or Connectivity Notices */}
+      {locationUpdatedNotice ? (
+        <Notice tone="info">
+          Vị trí phòng khám vừa được Quản trị viên cập nhật sang địa điểm mới (v{targetBranch.location_version}). Bản đồ và tuyến đường đã tự động đồng bộ.
+        </Notice>
+      ) : null}
       {rerouting ? (
         <Notice tone="info">Đang phát hiện lệch tuyến — hệ thống đang tự động tìm tuyến đường mới…</Notice>
       ) : null}
@@ -628,6 +677,13 @@ export default function InAppNavigationScreen() {
               onPress={stopNavigation}
             />
           )}
+          <Button
+            title="Thoát dẫn đường"
+            icon="exit-outline"
+            size="sm"
+            variant="secondary"
+            onPress={handleExitNavigation}
+          />
           {userCoords && destinationCoords ? (
             <Button
               title="Tìm lại tuyến"
@@ -703,31 +759,50 @@ export default function InAppNavigationScreen() {
 
       {/* Manual Origin Fallback (when GPS is denied / unavailable / user wants to preview) */}
       <Card style={styles.gap}>
-        <ThemedText type="heading">Chọn điểm xuất phát thủ công</ThemedText>
+        <ThemedText type="heading">Chọn điểm xuất phát thủ công (khi không có GPS)</ThemedText>
         <ThemedText type="caption" themeColor="textSecondary">
-          Dùng khi bạn từ chối GPS, tắt dịch vụ vị trí hoặc muốn xem trước đường đi từ vị trí khác.
+          Tìm địa chỉ thực tế hoặc nhập tọa độ xuất phát nếu bạn từ chối GPS hoặc thiết bị không hỗ trợ định vị.
         </ThemedText>
-        <View style={styles.wrap}>
-          {MANUAL_ORIGINS.map((preset) => (
-            <FilterChip
-              key={preset.id}
-              label={preset.label}
-              selected={
-                originMode === 'manual' &&
-                userCoords?.latitude === preset.coords.latitude &&
-                userCoords?.longitude === preset.coords.longitude
-              }
-              onPress={() => void handleSelectManualOrigin(preset.coords)}
+        <View style={styles.manualRow}>
+          <View style={styles.flex}>
+            <TextField
+              label="Tìm địa chỉ xuất phát"
+              value={originQuery}
+              onChangeText={setOriginQuery}
+              placeholder="Nhập địa chỉ, tên đường, quận/huyện…"
+              onSubmitEditing={handleSearchOriginAddress}
             />
-          ))}
+          </View>
+          <Button
+            title="Tìm"
+            size="sm"
+            variant="secondary"
+            loading={originSearchMut.busy}
+            onPress={handleSearchOriginAddress}
+          />
         </View>
+        {originResults.map((place, idx) => (
+          <Pressable
+            key={`${place.latitude}-${place.longitude}-${idx}`}
+            accessibilityRole="button"
+            onPress={() => {
+              setOriginResults([]);
+              void handleSelectManualOrigin({ latitude: place.latitude, longitude: place.longitude });
+            }}
+            style={[styles.stepRow, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
+            <Icon name="location-outline" size={18} color="primary" />
+            <ThemedText type="caption" style={styles.flex}>
+              {place.displayName}
+            </ThemedText>
+          </Pressable>
+        ))}
         <View style={styles.manualRow}>
           <View style={styles.flex}>
             <TextField
               label="Vĩ độ (Lat)"
               value={manualLat}
               onChangeText={setManualLat}
-              placeholder="10.7725"
+              placeholder="16.0544"
               keyboardType="numeric"
             />
           </View>
@@ -736,40 +811,13 @@ export default function InAppNavigationScreen() {
               label="Kinh độ (Lng)"
               value={manualLng}
               onChangeText={setManualLng}
-              placeholder="106.6980"
+              placeholder="108.2022"
               keyboardType="numeric"
             />
           </View>
           <Button title="Dẫn đường" size="sm" variant="secondary" onPress={handleApplyManualInput} />
         </View>
       </Card>
-
-      {/* Secondary External Map Fallback Only */}
-      {externalLinks ? (
-        <Card style={styles.gap}>
-          <ThemedText type="smallBold" themeColor="textSecondary">
-            Tùy chọn dự phòng (ứng dụng bản đồ bên ngoài)
-          </ThemedText>
-          <View style={styles.wrap}>
-            <Button
-              title="Mở Google Maps"
-              icon="open-outline"
-              size="sm"
-              variant="secondary"
-              onPress={() => void Linking.openURL(externalLinks.googleMapsUrl)}
-            />
-            <Button
-              title={Platform.OS === 'ios' ? 'Mở Apple Maps' : 'Bản đồ thiết bị'}
-              icon="map-outline"
-              size="sm"
-              variant="secondary"
-              onPress={() =>
-                void Linking.openURL(Platform.OS === 'ios' ? externalLinks.appleMapsUrl : externalLinks.defaultGeoUrl)
-              }
-            />
-          </View>
-        </Card>
-      ) : null}
     </Screen>
   );
 }

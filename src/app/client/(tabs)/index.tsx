@@ -3,6 +3,7 @@ import { Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { env } from '@/core/config/env';
 import { fmtDate, timeLabel, weekdayOf } from '@/core/utils/format';
+import { useBranches } from '@/features/branches/hooks/use-branches';
 import { usePatientMedications } from '@/features/medications/hooks/use-medications';
 import { usePatientAppointments } from '@/features/patient/hooks/use-patient';
 import { nextAppointment } from '@/features/patient/model/patient-selectors';
@@ -40,9 +41,14 @@ export default function ClientHomeScreen() {
   const { data: profile } = useProfile(user?.id ?? '');
   const { data: appointments, loading, error, reload } = usePatientAppointments(user?.id);
   const { data: medsData } = usePatientMedications(user?.id);
+  const { data: liveBranches } = useBranches();
 
   const effectiveAppointments = !isOnline && patientBundle ? patientBundle.upcomingAppointments : appointments;
+  const effectiveBranches = !isOnline && patientBundle ? patientBundle.branches : (liveBranches ?? []);
   const upcoming = effectiveAppointments ? nextAppointment(effectiveAppointments) : null;
+  const upcomingBranch = upcoming
+    ? effectiveBranches.find((b) => b.id === (upcoming.appointment.branch_id ?? upcoming.doctor.doctor.branch_id)) ?? null
+    : null;
   const pendingFollowUp = (!isOnline && patientBundle ? patientBundle.followUps : (medsData?.followUps ?? [])).find(
     (f) => f.status === 'pending',
   );
@@ -98,6 +104,16 @@ export default function ClientHomeScreen() {
       <ThemedText type="small" themeColor="textSecondary">
         {PATIENT_STATUS_HELP[upcoming.appointment.status]}
       </ThemedText>
+      {upcomingBranch ? (
+        <View style={[styles.scheduleStrip, { backgroundColor: theme.primarySoft, borderColor: theme.borderSubtle }]}>
+          <ThemedText type="smallBold" themeColor="primary">
+            {upcomingBranch.name}
+          </ThemedText>
+          <ThemedText type="caption" themeColor="textSecondary">
+            {upcomingBranch.address}
+          </ThemedText>
+        </View>
+      ) : null}
     </Card>
   ) : (
     <Card style={styles.emptyUpcoming}>
