@@ -9,5 +9,9 @@
 export const env = {
   apiUrl: process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000',
   /** Clinic hotline shown to patients ("Gọi phòng khám"). Empty = the call button is hidden. */
-  clinicPhone: process.env.EXPO_PUBLIC_CLINIC_PHONE ?? '',
+  clinicPhone: process.env.EXPO_PUBLIC_CLINIC_PHONE ?? '1900 6868',
+  /** Optional external routing API base URL (e.g. OSRM / OpenRouteService proxy). Empty = Haversine fallback estimate. */
+  routingApiUrl: process.env.EXPO_PUBLIC_ROUTING_API_URL ?? '',
+  /** Optional routing provider API key (public/client-safe only; never put server secrets here). */
+  routingApiKey: process.env.EXPO_PUBLIC_ROUTING_API_KEY ?? '',
 } as const;

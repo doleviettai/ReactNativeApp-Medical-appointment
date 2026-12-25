@@ -1,0 +1,510 @@
+import { Image } from 'expo-image';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import {
+  Pressable,
+  StyleSheet,
+  View,
+  type GestureResponderEvent,
+  type LayoutChangeEvent,
+} from 'react-native';
+
+import { isValidCoordinates, type Coordinates } from '@/core/domain/geo-rules';
+import {
+  clampZoom,
+  computeFitViewport,
+  computeVisibleTiles,
+  latLngToViewportPx,
+  latLngToWorldPx,
+  projectPolylineSegments,
+  TILE_SIZE,
+  worldPxToLatLng,
+  type MapStyleMode,
+} from '@/core/domain/navigation-rules';
+import type { Branch } from '@/core/domain/types';
+import { Radius, Spacing } from '@/shared/theme/theme';
+import { useTheme } from '@/shared/theme/use-theme';
+import { Icon } from '@/shared/ui/icon';
+import { ThemedText } from '@/shared/ui/themed-text';
+
+export interface InAppRouteMapProps {
+  /** Destination clinic branches to pin on the map. */
+  branches: readonly Branch[];
+  selectedBranchId?: string | null;
+  onSelectBranch?: (branchId: string) => void;
+  /** Live patient GPS position (or manual origin). */
+  userCoords: Coordinates | null;
+  /** Optional GPS accuracy in meters (renders accuracy indicator). */
+  userAccuracyMeters?: number | null;
+  /** Real road polyline coordinates from OSRM routing engine. */
+  routeGeometry?: readonly Coordinates[];
+  /** Optional next maneuver waypoint highlight during turn-by-turn navigation. */
+  nextManeuverCoords?: Coordinates | null;
+  /** Whether the camera follows the user's live GPS updates automatically. */
+  followUser?: boolean;
+  onFollowUserChange?: (following: boolean) => void;
+  /** Whether the device has Internet connectivity for loading map tiles. */
+  isOnline?: boolean;
+  height?: number;
+}
+
+const DEFAULT_CENTER: Coordinates = { latitude: 10.7769, longitude: 106.7009 };
+
+/**
+ * Interactive Cross-Platform In-App Slippy Tile Map (iOS, Android & Web).
+ * Renders real OpenStreetMap / Carto tiles with pan, zoom, route polyline,
+ * live user marker, clinic markers, fit-route, recenter, and map style switcher.
+ */
+export function InAppRouteMap({
+  branches,
+  selectedBranchId,
+  onSelectBranch,
+  userCoords,
+  userAccuracyMeters,
+  routeGeometry = [],
+  nextManeuverCoords = null,
+  followUser = false,
+  onFollowUserChange,
+  isOnline = true,
+  height = 340,
+}: InAppRouteMapProps) {
+  const theme = useTheme();
+  const [size, setSize] = useState({ width: 360, height });
+  const [manualViewport, setManualViewport] = useState<{ center: Coordinates; zoom: number } | null>(null);
+  const [mapStyle, setMapStyle] = useState<MapStyleMode>('osm');
+
+  const touchOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const dragStartRef = useRef<{ touchX: number; touchY: number; worldX: number; worldY: number; zoom: number } | null>(
+    null,
+  );
+
+  const validBranches = useMemo(
+    () => branches.filter((b) => isValidCoordinates(b.latitude, b.longitude)),
+    [branches],
+  );
+
+  // Purely derived default viewport (fit route if available, else fit branches + user)
+  const autoViewport = useMemo(() => {
+    const pts: Coordinates[] = [];
+    if (routeGeometry.length >= 2) {
+      pts.push(...routeGeometry);
+    } else {
+      for (const b of validBranches) {
+        pts.push({ latitude: b.latitude!, longitude: b.longitude! });
+      }
+      if (userCoords && isValidCoordinates(userCoords.latitude, userCoords.longitude)) {
+        pts.push(userCoords);
+      }
+    }
+    if (pts.length === 0) return { center: DEFAULT_CENTER, zoom: 14 };
+    return computeFitViewport(pts, size.width, size.height, 44);
+  }, [routeGeometry, validBranches, userCoords, size.width, size.height]);
+
+  // Effective viewport: followUser centers on user; manual zoom always takes precedence so zoom-out works
+  const effectiveViewport = useMemo(() => {
+    if (followUser && userCoords && isValidCoordinates(userCoords.latitude, userCoords.longitude)) {
+      return {
+        center: userCoords,
+        zoom: manualViewport?.zoom ?? Math.max(autoViewport.zoom, 16),
+      };
+    }
+    return manualViewport ?? autoViewport;
+  }, [followUser, userCoords, manualViewport, autoViewport]);
+
+  const { center, zoom } = effectiveViewport;
+
+  const fitAllPoints = useCallback(() => {
+    setManualViewport(null);
+    onFollowUserChange?.(false);
+  }, [onFollowUserChange]);
+
+  const handleResponderGrant = (e: GestureResponderEvent) => {
+    const { pageX, pageY } = e.nativeEvent;
+    const world = latLngToWorldPx(center, zoom);
+    dragStartRef.current = { touchX: pageX, touchY: pageY, worldX: world.x, worldY: world.y, zoom };
+    onFollowUserChange?.(false);
+  };
+
+  const handleResponderMove = (e: GestureResponderEvent) => {
+    const start = dragStartRef.current;
+    if (!start) return;
+    const dx = e.nativeEvent.pageX - start.touchX;
+    const dy = e.nativeEvent.pageY - start.touchY;
+    const worldSize = TILE_SIZE * Math.pow(2, start.zoom);
+    const wrappedX = ((start.worldX - dx) % worldSize + worldSize) % worldSize;
+    const clampedY = Math.max(0, Math.min(worldSize, start.worldY - dy));
+    const nextCenter = worldPxToLatLng(wrappedX, clampedY, start.zoom);
+    setManualViewport({ center: nextCenter, zoom: start.zoom });
+  };
+
+  const handleResponderRelease = () => {
+    dragStartRef.current = null;
+    touchOriginRef.current = null;
+  };
+
+  const handleLayout = (e: LayoutChangeEvent) => {
+    const { width, height: h } = e.nativeEvent.layout;
+    if (width > 0 && h > 0) {
+      setSize({ width, height: h });
+    }
+  };
+
+  const tiles = useMemo(
+    () => (isOnline ? computeVisibleTiles(center, zoom, size.width, size.height, mapStyle) : []),
+    [isOnline, center, zoom, size.width, size.height, mapStyle],
+  );
+
+  const polylineSegments = useMemo(
+    () => projectPolylineSegments(routeGeometry, center, zoom, size.width, size.height),
+    [routeGeometry, center, zoom, size.width, size.height],
+  );
+
+  const userPx = useMemo(
+    () =>
+      userCoords && isValidCoordinates(userCoords.latitude, userCoords.longitude)
+        ? latLngToViewportPx(userCoords, center, zoom, size.width, size.height)
+        : null,
+    [userCoords, center, zoom, size.width, size.height],
+  );
+
+  const maneuverPx = useMemo(
+    () =>
+      nextManeuverCoords && isValidCoordinates(nextManeuverCoords.latitude, nextManeuverCoords.longitude)
+        ? latLngToViewportPx(nextManeuverCoords, center, zoom, size.width, size.height)
+        : null,
+    [nextManeuverCoords, center, zoom, size.width, size.height],
+  );
+
+  const recenterUser = () => {
+    if (!userCoords || !isValidCoordinates(userCoords.latitude, userCoords.longitude)) return;
+    setManualViewport({ center: userCoords, zoom: Math.max(zoom, 16) });
+    onFollowUserChange?.(true);
+  };
+
+  return (
+    <View
+      onLayout={handleLayout}
+      onTouchStart={(e) => {
+        touchOriginRef.current = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY };
+      }}
+      onTouchEnd={() => {
+        touchOriginRef.current = null;
+      }}
+      onTouchCancel={() => {
+        touchOriginRef.current = null;
+      }}
+      onStartShouldSetResponder={() => false}
+      onMoveShouldSetResponder={(e) => {
+        const origin = touchOriginRef.current;
+        if (!origin) return false;
+        const dx = Math.abs(e.nativeEvent.pageX - origin.x);
+        const dy = Math.abs(e.nativeEvent.pageY - origin.y);
+        return dx > 8 || dy > 8;
+      }}
+      onResponderTerminationRequest={() => false}
+      onResponderGrant={handleResponderGrant}
+      onResponderMove={handleResponderMove}
+      onResponderRelease={handleResponderRelease}
+      onResponderTerminate={handleResponderRelease}
+      style={[
+        styles.viewport,
+        { height, backgroundColor: theme.backgroundElement, borderColor: theme.border },
+      ]}>
+      {/* Slippy Map Raster Tiles (OpenStreetMap / Carto) */}
+      {tiles.map((t) => (
+        <Image
+          key={t.key}
+          source={{ uri: t.url }}
+          style={[styles.tile, { left: t.left, top: t.top }]}
+          contentFit="cover"
+          cachePolicy="memory-disk"
+          recyclingKey={t.key}
+        />
+      ))}
+
+      {/* Offline tile notice (never fake offline map tiles) */}
+      {!isOnline ? (
+        <View style={[styles.offlineOverlay, { backgroundColor: theme.surface, borderColor: theme.warning }]}>
+          <Icon name="cloud-offline-outline" size={18} color="warning" />
+          <ThemedText type="caption" style={styles.flex}>
+            Đang ngoại tuyến — không thể tải nền bản đồ trực tuyến khi chưa có dữ liệu bản đồ offline.
+          </ThemedText>
+        </View>
+      ) : null}
+
+      {/* Route Polyline (real OSRM GeoJSON path) */}
+      {polylineSegments.map((seg) => (
+        <View
+          key={seg.key}
+          pointerEvents="none"
+          style={[
+            styles.routeSegment,
+            {
+              width: seg.length,
+              left: seg.cx - seg.length / 2,
+              top: seg.cy - 3,
+              backgroundColor: theme.primary,
+              transform: [{ rotate: `${seg.angleRad}rad` }],
+            },
+          ]}
+        />
+      ))}
+
+      {/* Next maneuver highlight dot */}
+      {maneuverPx ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.maneuverDot,
+            {
+              left: maneuverPx.x - 7,
+              top: maneuverPx.y - 7,
+              backgroundColor: '#FFFFFF',
+              borderColor: theme.warning,
+            },
+          ]}
+        />
+      ) : null}
+
+      {/* Clinic Branch Markers */}
+      {validBranches.map((b) => {
+        const px = latLngToViewportPx(
+          { latitude: b.latitude!, longitude: b.longitude! },
+          center,
+          zoom,
+          size.width,
+          size.height,
+        );
+        if (px.x < -80 || px.x > size.width + 80 || px.y < -60 || px.y > size.height + 60) {
+          return null;
+        }
+        const isSelected = b.id === selectedBranchId || validBranches.length === 1;
+        return (
+          <Pressable
+            key={b.id}
+            accessibilityRole="button"
+            accessibilityLabel={b.name}
+            onPress={() => onSelectBranch?.(b.id)}
+            style={[
+              styles.branchPin,
+              {
+                left: px.x,
+                top: px.y,
+                backgroundColor: isSelected ? theme.danger : theme.surface,
+                borderColor: isSelected ? '#FFFFFF' : theme.primary,
+              },
+            ]}>
+            <Icon name="medkit" size={13} rawColor={isSelected ? '#FFFFFF' : theme.primary} />
+            <ThemedText
+              type="caption"
+              numberOfLines={1}
+              style={{ color: isSelected ? '#FFFFFF' : theme.text, fontWeight: '700' }}>
+              {b.name.replace('ClinicCare ', '')}
+            </ThemedText>
+          </Pressable>
+        );
+      })}
+
+      {/* Live Patient GPS Marker */}
+      {userPx ? (
+        <View
+          pointerEvents="none"
+          style={[styles.userPinWrap, { left: userPx.x - 18, top: userPx.y - 18 }]}>
+          <View
+            style={[
+              styles.userHalo,
+              {
+                backgroundColor:
+                  userAccuracyMeters && userAccuracyMeters > 50
+                    ? 'rgba(245, 158, 11, 0.25)'
+                    : 'rgba(37, 99, 235, 0.22)',
+              },
+            ]}
+          />
+          <View style={[styles.userDot, { backgroundColor: '#2563EB', borderColor: '#FFFFFF' }]} />
+        </View>
+      ) : null}
+
+      {/* Top-Left Map Style Toggle */}
+      <View style={styles.topLeftControls}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Chuyển chế độ bản đồ"
+          onPress={() => setMapStyle((s) => (s === 'osm' ? 'carto_light' : 'osm'))}
+          style={[styles.controlChip, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <Icon name="layers-outline" size={16} color="primary" />
+          <ThemedText type="caption" themeColor="text">
+            {mapStyle === 'osm' ? 'OSM' : 'Tối giản'}
+          </ThemedText>
+        </Pressable>
+      </View>
+
+      {/* Right-Side Zoom, Fit Route & Recenter Controls */}
+      <View style={styles.rightControls}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Phóng to bản đồ"
+          onPress={() => setManualViewport({ center, zoom: clampZoom(zoom + 1) })}
+          style={[styles.controlBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <Icon name="add" size={20} color="text" />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Thu nhỏ bản đồ"
+          onPress={() => setManualViewport({ center, zoom: clampZoom(zoom - 1) })}
+          style={[styles.controlBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <Icon name="remove" size={20} color="text" />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Hiển thị toàn tuyến đường"
+          onPress={fitAllPoints}
+          style={[styles.controlBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <Icon name="scan-outline" size={18} color="primary" />
+        </Pressable>
+        {userCoords ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Về vị trí hiện tại"
+            onPress={recenterUser}
+            style={[
+              styles.controlBtn,
+              {
+                backgroundColor: followUser ? theme.primary : theme.surface,
+                borderColor: followUser ? theme.primary : theme.border,
+              },
+            ]}>
+            <Icon name="locate" size={18} rawColor={followUser ? '#FFFFFF' : theme.primary} />
+          </Pressable>
+        ) : null}
+      </View>
+
+      {/* Attribution Badge */}
+      <View pointerEvents="none" style={styles.attribution}>
+        <ThemedText type="caption" style={styles.attributionText}>
+          © OpenStreetMap · Zoom {zoom}
+        </ThemedText>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  viewport: {
+    width: '100%',
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  tile: {
+    position: 'absolute',
+    width: TILE_SIZE,
+    height: TILE_SIZE,
+  },
+  offlineOverlay: {
+    position: 'absolute',
+    bottom: Spacing.two + 24,
+    left: Spacing.two,
+    right: 60,
+    zIndex: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    padding: Spacing.two,
+    borderRadius: Radius.sm,
+    borderWidth: 1,
+  },
+  flex: { flex: 1 },
+  routeSegment: {
+    position: 'absolute',
+    height: 6,
+    borderRadius: 3,
+    zIndex: 4,
+  },
+  maneuverDot: {
+    position: 'absolute',
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 3,
+    zIndex: 6,
+  },
+  branchPin: {
+    position: 'absolute',
+    transform: [{ translateX: -52 }, { translateY: -28 }],
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: Radius.full,
+    borderWidth: 2,
+    maxWidth: 150,
+    zIndex: 8,
+  },
+  userPinWrap: {
+    position: 'absolute',
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 10,
+  },
+  userHalo: {
+    position: 'absolute',
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+  },
+  userDot: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 2.5,
+  },
+  topLeftControls: {
+    position: 'absolute',
+    top: Spacing.two,
+    left: Spacing.two,
+    zIndex: 15,
+  },
+  controlChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: Spacing.two,
+    paddingVertical: 6,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+    minHeight: 36,
+  },
+  rightControls: {
+    position: 'absolute',
+    top: Spacing.two,
+    right: Spacing.two,
+    gap: 6,
+    zIndex: 15,
+  },
+  controlBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  attribution: {
+    position: 'absolute',
+    bottom: 4,
+    left: 6,
+    backgroundColor: 'rgba(15, 23, 42, 0.65)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+    zIndex: 15,
+  },
+  attributionText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+  },
+});

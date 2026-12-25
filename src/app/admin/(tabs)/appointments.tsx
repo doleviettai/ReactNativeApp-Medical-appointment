@@ -1,10 +1,10 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { RefreshControl, SectionList, StyleSheet, View } from 'react-native';
+import { RefreshControl, ScrollView, SectionList, StyleSheet, View } from 'react-native';
 
 import { STATUSES } from '@/core/domain/analytics';
-import type { AppointmentStatus } from '@/core/domain/types';
-import { fmtDate, weekdayOf } from '@/core/utils/format';
+import type { AppointmentStatus, AppointmentView } from '@/core/domain/types';
+import { fmtDate, timeLabel, weekdayOf } from '@/core/utils/format';
 import { useAdminAction, useAdminSnapshot } from '@/features/admin/hooks/use-admin';
 import {
   activeFilterCount,
@@ -15,15 +15,18 @@ import {
   type DatePreset,
 } from '@/features/admin/model/admin-selectors';
 import { AdminAppointmentRow } from '@/features/admin/ui/admin-parts';
+import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
 import { ERROR_MESSAGE, STATUS_META, WEEKDAY_LONG } from '@/shared/i18n/vi';
-import { Spacing } from '@/shared/theme/theme';
+import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Button } from '@/shared/ui/button';
+import { Checkbox } from '@/shared/ui/checkbox';
 import { FilterChip } from '@/shared/ui/chip';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
+import { DataTable, type DataTableColumn } from '@/shared/ui/data-table';
 import { EmptyState } from '@/shared/ui/feedback';
-import { FilterBar } from '@/shared/ui/misc';
-import { Screen, ScreenFallback } from '@/shared/ui/screen';
+import { FilterBar, StatusBadge } from '@/shared/ui/misc';
+import { Screen, ScreenFallback, useListContentStyle } from '@/shared/ui/screen';
 import { SelectField } from '@/shared/ui/select-field';
 import { TextField } from '@/shared/ui/text-field';
 import { ThemedText } from '@/shared/ui/themed-text';
@@ -38,12 +41,15 @@ const PRESETS: { id: DatePreset; label: string }[] = [
 const isStatus = (v: string | undefined): v is AppointmentStatus => !!v && (STATUSES as string[]).includes(v);
 
 /**
- * Web: /admin/appointments. The table becomes a list grouped by visit date; the calendar view is
- * replaced by date presets. Pending rows can be bulk-selected and confirmed.
+ * Web: /admin/appointments.
+ * - Desktop (>= 1024px): Full aligned DataTable with checkbox bulk confirm & hover rows.
+ * - Mobile / Tablet (< 1024px): SectionList of compact Cards grouped by visit date.
  */
 export default function AdminAppointmentsScreen() {
   const theme = useTheme();
   const toast = useToast();
+  const { isDesktop } = useResponsiveLayout();
+  const contentStyle = useListContentStyle();
   const params = useLocalSearchParams<{ status?: string }>();
   const { data, loading, error, reload } = useAdminSnapshot();
   const confirm = useAdminAction('adminConfirm');
@@ -55,7 +61,6 @@ export default function AdminAppointmentsScreen() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
 
-  // Follow ?status= when opened from the dashboard (adjust state during render).
   const [lastParam, setLastParam] = useState(params.status);
   if (params.status !== lastParam) {
     setLastParam(params.status);
@@ -179,46 +184,142 @@ export default function AdminAppointmentsScreen() {
     </View>
   );
 
+  const emptyEl = (
+    <EmptyState
+      icon="search-outline"
+      title={filtered ? 'Không tìm thấy lịch hẹn' : 'Chưa có lịch hẹn'}
+      description={filtered ? 'Thử đổi từ khóa hoặc bộ lọc.' : 'Tạo lịch hẹn đầu tiên cho bệnh nhân.'}
+      action={
+        filtered ? (
+          <Button title="Xóa bộ lọc" variant="secondary" size="sm" onPress={() => setF(EMPTY_APPOINTMENT_FILTERS)} />
+        ) : (
+          <Button title="Tạo lịch hẹn" size="sm" onPress={() => router.push('/admin/appointment-new')} />
+        )
+      }
+    />
+  );
+
+  const tableColumns: DataTableColumn<AppointmentView>[] = [
+    {
+      key: 'select',
+      header: '',
+      width: 48,
+      align: 'center',
+      render: (item) =>
+        item.appointment.status === 'pending' ? (
+          <Checkbox
+            checked={selected.has(item.appointment.id)}
+            onChange={() => toggle(item.appointment.id)}
+            accessibilityLabel={`Chọn lịch #${item.appointment.id}`}
+          />
+        ) : null,
+    },
+    {
+      key: 'id',
+      header: 'Mã',
+      width: 84,
+      render: (item) => (
+        <ThemedText type="smallBold" themeColor="textSecondary">
+          #{item.appointment.id}
+        </ThemedText>
+      ),
+    },
+    {
+      key: 'schedule',
+      header: 'Ngày & Giờ khám',
+      flex: 1.1,
+      render: (item) => (
+        <View>
+          <ThemedText type="smallBold">{fmtDate(item.slot.slot_date)}</ThemedText>
+          <ThemedText type="caption" themeColor="primary">
+            {timeLabel(item.slot.start_time)} – {timeLabel(item.slot.end_time)}
+          </ThemedText>
+        </View>
+      ),
+    },
+    {
+      key: 'patient',
+      header: 'Bệnh nhân',
+      flex: 1.3,
+      render: (item) => (
+        <View>
+          <ThemedText type="smallBold" numberOfLines={1}>
+            {item.patient.full_name}
+          </ThemedText>
+          <ThemedText type="caption" themeColor="textSecondary" numberOfLines={1}>
+            {item.patient.phone || item.patient.email || '—'}
+          </ThemedText>
+        </View>
+      ),
+    },
+    {
+      key: 'doctor',
+      header: 'Bác sĩ & Chuyên khoa',
+      flex: 1.3,
+      render: (item) => (
+        <View>
+          <ThemedText type="smallBold" numberOfLines={1}>
+            {item.doctor.profile.full_name}
+          </ThemedText>
+          <ThemedText type="caption" themeColor="textSecondary" numberOfLines={1}>
+            {item.doctor.specialty?.name ?? '—'}
+          </ThemedText>
+        </View>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Trạng thái',
+      width: 140,
+      render: (item) => <StatusBadge status={item.appointment.status} />,
+    },
+  ];
+
   return (
     <Screen>
-      <SectionList
-        sections={sections}
-        keyExtractor={(v) => v.appointment.id}
-        ListHeaderComponent={header}
-        contentContainerStyle={styles.content}
-        keyboardShouldPersistTaps="handled"
-        stickySectionHeadersEnabled={false}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={reload} />}
-        renderSectionHeader={({ section }) => (
-          <ThemedText type="smallBold" themeColor="textSecondary" style={styles.sectionHead}>
-            {WEEKDAY_LONG[weekdayOf(section.date)]}, {fmtDate(section.date)} · {section.data.length} lịch
-          </ThemedText>
-        )}
-        renderItem={({ item }) => (
-          <View style={styles.item}>
-            <AdminAppointmentRow
-              view={item}
-              onPress={() => router.push({ pathname: '/admin/appointment/[id]', params: { id: item.appointment.id } })}
-              selected={selected.has(item.appointment.id)}
-              onToggleSelect={item.appointment.status === 'pending' ? () => toggle(item.appointment.id) : undefined}
-            />
-          </View>
-        )}
-        ListEmptyComponent={
-          <EmptyState
-            icon="search-outline"
-            title={filtered ? 'Không tìm thấy lịch hẹn' : 'Chưa có lịch hẹn'}
-            description={filtered ? 'Thử đổi từ khóa hoặc bộ lọc.' : 'Tạo lịch hẹn đầu tiên cho bệnh nhân.'}
-            action={
-              filtered ? (
-                <Button title="Xóa bộ lọc" variant="secondary" size="sm" onPress={() => setF(EMPTY_APPOINTMENT_FILTERS)} />
-              ) : (
-                <Button title="Tạo lịch hẹn" size="sm" onPress={() => router.push('/admin/appointment-new')} />
-              )
-            }
+      {isDesktop ? (
+        <ScrollView
+          contentContainerStyle={contentStyle}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={<RefreshControl refreshing={loading} onRefresh={reload} />}>
+          {header}
+          <DataTable
+            data={list}
+            columns={tableColumns}
+            keyExtractor={(v) => v.appointment.id}
+            onRowPress={(item) => router.push({ pathname: '/admin/appointment/[id]', params: { id: item.appointment.id } })}
+            empty={emptyEl}
           />
-        }
-      />
+        </ScrollView>
+      ) : (
+        <SectionList
+          sections={sections}
+          keyExtractor={(v) => v.appointment.id}
+          ListHeaderComponent={header}
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={[styles.content, { paddingHorizontal: contentStyle.paddingHorizontal }]}
+          keyboardShouldPersistTaps="handled"
+          stickySectionHeadersEnabled={false}
+          refreshControl={<RefreshControl refreshing={loading} onRefresh={reload} />}
+          renderSectionHeader={({ section }) => (
+            <ThemedText type="smallBold" themeColor="textSecondary" style={styles.sectionHead}>
+              {WEEKDAY_LONG[weekdayOf(section.date)]}, {fmtDate(section.date)} · {section.data.length} lịch
+            </ThemedText>
+          )}
+          renderItem={({ item }) => (
+            <View style={styles.item}>
+              <AdminAppointmentRow
+                view={item}
+                onPress={() => router.push({ pathname: '/admin/appointment/[id]', params: { id: item.appointment.id } })}
+                selected={selected.has(item.appointment.id)}
+                onToggleSelect={item.appointment.status === 'pending' ? () => toggle(item.appointment.id) : undefined}
+              />
+            </View>
+          )}
+          ListEmptyComponent={emptyEl}
+        />
+      )}
+
       <ConfirmDialog
         open={confirming}
         title="Xác nhận hàng loạt"
@@ -241,13 +342,13 @@ export default function AdminAppointmentsScreen() {
 }
 
 const styles = StyleSheet.create({
-  header: { gap: Spacing.three - 4, marginBottom: Spacing.two },
-  between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
-  row: { flexDirection: 'row', gap: Spacing.two + 2 },
-  wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two, alignItems: 'center' },
+  header: { gap: Spacing.md, marginBottom: Spacing.sm },
+  between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.sm },
+  row: { flexDirection: 'row', gap: Spacing.md },
+  wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm, alignItems: 'center' },
   flex: { flex: 1 },
-  bulk: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two, borderRadius: 12, padding: Spacing.two },
-  content: { padding: Spacing.three, paddingBottom: Spacing.five },
-  sectionHead: { marginTop: Spacing.three },
-  item: { marginTop: Spacing.two },
+  bulk: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, borderRadius: Radius.md, padding: Spacing.sm },
+  content: { paddingTop: Spacing.lg, paddingBottom: Spacing.xxxl },
+  sectionHead: { marginTop: Spacing.lg },
+  item: { marginTop: Spacing.sm },
 });

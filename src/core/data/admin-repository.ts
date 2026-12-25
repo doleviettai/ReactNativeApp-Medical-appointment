@@ -6,7 +6,8 @@
  * admin_save_doctor, admin_set_doctor_active, admin_delete_doctor, admin_save_specialty,
  * admin_set_user_role) and the time_slots / appointments table writes.
  */
-import { isActive, isSlotPast } from '../domain/appointment-rules';
+import { isSlotCoveredByAbsence } from '../domain/absence-rules';
+import { isActive, isSlotPast, slotInstant } from '../domain/appointment-rules';
 import { slotLock } from '../domain/slot-rules';
 import type {
   Appointment,
@@ -123,7 +124,16 @@ export async function adminNoShow(adminId: string, id: string): Promise<void> {
   await delay(300);
   requireAdmin(adminId);
   const a = requireAppointment(id);
-  if (a.status !== 'confirmed' || a.started_at) throw new AppError('ACTION_NOT_ALLOWED');
+  const slot = db.slots.find((s) => s.id === a.slot_id);
+  if (
+    a.status !== 'confirmed' ||
+    a.started_at ||
+    a.checked_in_at ||
+    !slot ||
+    slotInstant(slot) > Date.now()
+  ) {
+    throw new AppError('ACTION_NOT_ALLOWED');
+  }
   a.status = 'no_show';
   a.updated_at = nowIso();
   logEvent(a, 'no_show', 'admin');
@@ -149,15 +159,20 @@ export async function adminCreateAppointment(
   if (!patient || !slot) throw new AppError('NOT_FOUND');
   const doctor = db.doctors.find((d) => d.id === slot.doctor_id);
   if (!doctor?.is_active) throw new AppError('ACTION_NOT_ALLOWED');
+  if (slot.is_locked) throw new AppError('SLOT_LOCKED');
+  if (isSlotCoveredByAbsence(slot, db.absences)) throw new AppError('DOCTOR_ABSENT');
   if (isSlotPast(slot)) throw new AppError('SLOT_PAST');
   if (slot.is_booked) throw new AppError('SLOT_TAKEN');
   if (patientOverlaps(patient.id, slot)) throw new AppError('SELF_OVERLAP');
   if (!input.reason.trim()) throw new AppError('REASON_REQUIRED');
   const ts = nowIso();
+  const id = nextAppointmentId();
+  const qrExpires = new Date(slotInstant(slot, true) + 30 * 60_000).toISOString();
   const a: Appointment = {
-    id: nextAppointmentId(),
+    id,
     patient_id: patient.id,
     doctor_id: slot.doctor_id,
+    branch_id: slot.branch_id ?? doctor.branch_id ?? 'b1',
     slot_id: slot.id,
     status: input.status,
     reason: input.reason.trim().slice(0, 1000),
@@ -166,6 +181,12 @@ export async function adminCreateAppointment(
     checked_in_at: null,
     started_at: null,
     completed_at: null,
+    checkin_qr_token: `QR-CC-${id}-${slot.slot_date.replace(/-/g, '')}`,
+    checkin_qr_expires_at: qrExpires,
+    payment_status: 'unpaid',
+    needs_manual_reschedule: false,
+    patient_reselect_required: false,
+    follow_up_of_id: null,
     created_at: ts,
     updated_at: ts,
   };
@@ -250,6 +271,7 @@ export async function adminSaveDoctor(adminId: string, input: DoctorInput, docto
       id: 'd-' + uid(),
       profile_id: account.id,
       specialty_id: input.specialty_id,
+      branch_id: db.branches.find((b) => b.is_active)?.id ?? 'b1',
       bio: '',
       room: '',
       years_experience: 0,
@@ -386,6 +408,7 @@ export async function adminSetUserRole(
       id: 'd-' + uid(),
       profile_id: profileId,
       specialty_id: doctorInfo.specialty_id,
+      branch_id: db.branches.find((b) => b.is_active)?.id ?? 'b1',
       bio: '',
       room: doctorInfo.room.trim(),
       years_experience: 0,

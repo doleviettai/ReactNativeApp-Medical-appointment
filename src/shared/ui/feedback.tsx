@@ -78,6 +78,24 @@ export function SkeletonList({ count = 3, height = 120 }: { count?: number; heig
   );
 }
 
+function isInlineTextNode(node: ReactNode): boolean {
+  if (typeof node === 'string' || typeof node === 'number') return true;
+  if (Array.isArray(node)) {
+    return (
+      node.length > 0 &&
+      node.every(
+        (n) =>
+          n === null ||
+          n === undefined ||
+          typeof n === 'boolean' ||
+          typeof n === 'string' ||
+          typeof n === 'number',
+      )
+    );
+  }
+  return false;
+}
+
 /** Inline colored notice box (info / warning / success / danger). */
 export function Notice({
   tone = 'info',
@@ -106,7 +124,7 @@ export function Notice({
             {title}
           </ThemedText>
         ) : null}
-        {typeof children === 'string' ? <ThemedText type="small">{children}</ThemedText> : children}
+        {isInlineTextNode(children) ? <ThemedText type="small">{children}</ThemedText> : children}
       </View>
     </View>
   );

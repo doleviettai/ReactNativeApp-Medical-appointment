@@ -9,13 +9,15 @@ import { splitAppointments } from '@/features/patient/model/patient-selectors';
 import { PatientAppointmentCard } from '@/features/patient/ui/appointment-card';
 import { useColumns } from '@/shared/hooks/use-columns';
 import { ERROR_MESSAGE } from '@/shared/i18n/vi';
+import { useOffline } from '@/shared/offline/offline-context';
 import { useSession } from '@/shared/session/session';
 import { Spacing } from '@/shared/theme/theme';
 import { Button } from '@/shared/ui/button';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { EmptyState, ErrorState, SkeletonList } from '@/shared/ui/feedback';
-import { listContentStyle, Screen } from '@/shared/ui/screen';
+import { Screen, useListContentStyle } from '@/shared/ui/screen';
 import { Segmented } from '@/shared/ui/segmented';
+import { SyncStatusBanner } from '@/shared/ui/sync-status-banner';
 import { TextField } from '@/shared/ui/text-field';
 import { ThemedText } from '@/shared/ui/themed-text';
 import { useToast } from '@/shared/ui/toast';
@@ -23,25 +25,43 @@ import { useToast } from '@/shared/ui/toast';
 type Group = 'upcoming' | 'past';
 
 /**
- * FR-07: appointment history + cancel (web: /client/appointments). Two plain groups,
- * "Sắp tới" and "Đã qua", replace the web's five status filters; the status is on each card.
+ * FR-07: appointment history + cancel (web: /client/appointments).
  */
 export default function MyAppointmentsScreen() {
   const { user } = useSession();
   const toast = useToast();
-  const columns = useColumns();
+  const columns = useColumns(2);
+  const contentStyle = useListContentStyle();
   const { data, loading, error, reload } = usePatientAppointments(user?.id);
+  const { isOnline, patientBundle, enqueueMutation } = useOffline();
   const cancel = useCancelAppointment();
   const [group, setGroup] = useState<Group>('upcoming');
   const [cancelling, setCancelling] = useState<AppointmentView | null>(null);
   const [cancelReason, setCancelReason] = useState('');
 
-  const { upcoming, past } = splitAppointments(data ?? []);
+  const sourceList = !isOnline && patientBundle ? patientBundle.upcomingAppointments : (data ?? []);
+  const { upcoming, past } = splitAppointments(sourceList);
   const items = group === 'upcoming' ? upcoming : past;
 
   async function confirmCancel() {
     if (!user || !cancelling) return;
-    const result = await cancel.run(user.id, cancelling.appointment.id, cancelReason.trim() || 'Bệnh nhân yêu cầu hủy lịch');
+    const reasonText = cancelReason.trim() || 'Bệnh nhân yêu cầu hủy lịch';
+    if (!isOnline) {
+      await enqueueMutation({
+        idempotencyKey: `cancel-${user.id}-${cancelling.appointment.id}`,
+        type: 'cancel_appointment',
+        payload: { appointmentId: cancelling.appointment.id, reason: reasonText },
+      });
+      toast({
+        tone: 'info',
+        title: 'Đã lưu vào hàng đợi đồng bộ',
+        description: 'Yêu cầu hủy lịch sẽ được gửi tới máy chủ ngay khi có Internet.',
+      });
+      setCancelling(null);
+      setCancelReason('');
+      return;
+    }
+    const result = await cancel.run(user.id, cancelling.appointment.id, reasonText);
     if (result.ok) {
       toast({ tone: 'success', title: 'Đã hủy lịch hẹn', description: 'Bạn có thể đặt lịch khác bất cứ lúc nào.' });
     } else {
@@ -53,6 +73,7 @@ export default function MyAppointmentsScreen() {
 
   const header = (
     <View style={styles.header}>
+      <SyncStatusBanner />
       <Segmented
         value={group}
         onChange={setGroup}
@@ -61,19 +82,26 @@ export default function MyAppointmentsScreen() {
           { id: 'past', label: 'Đã qua', count: past.length },
         ]}
       />
-      <Button title="Đặt lịch khám mới" icon="add-circle-outline" variant="secondary" onPress={() => router.navigate('/client/booking')} />
+      <Button
+        title="Đặt lịch khám mới"
+        icon="add-circle-outline"
+        variant="soft"
+        onPress={() => router.navigate('/client/booking')}
+      />
     </View>
   );
 
+  const hasOfflineCache = !isOnline && !!patientBundle;
+
   return (
     <Screen>
-      {loading && !data ? (
-        <View style={listContentStyle}>
+      {loading && !data && !hasOfflineCache ? (
+        <View style={contentStyle}>
           {header}
-          <SkeletonList count={2} height={260} />
+          <SkeletonList count={2} height={240} />
         </View>
-      ) : error ? (
-        <View style={listContentStyle}>
+      ) : error && !hasOfflineCache ? (
+        <View style={contentStyle}>
           <ErrorState onRetry={reload} />
         </View>
       ) : (
@@ -83,18 +111,24 @@ export default function MyAppointmentsScreen() {
           numColumns={columns}
           keyExtractor={(v) => v.appointment.id}
           ListHeaderComponent={header}
-          contentContainerStyle={listContentStyle}
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={contentStyle}
           columnWrapperStyle={columns > 1 ? styles.columns : undefined}
           refreshControl={<RefreshControl refreshing={loading} onRefresh={reload} />}
           renderItem={({ item }) => (
             <View style={styles.cell}>
-              <PatientAppointmentCard view={item} onCancel={() => setCancelling(item)} />
+              <PatientAppointmentCard view={item} isOffline={!isOnline} onCancel={() => setCancelling(item)} />
             </View>
           )}
           ListEmptyComponent={
             <EmptyState
               icon="calendar-outline"
               title={group === 'upcoming' ? 'Bạn chưa có lịch khám nào sắp tới' : 'Chưa có lịch khám nào trước đây'}
+              description={
+                group === 'upcoming'
+                  ? 'Chọn bác sĩ và khung giờ phù hợp để đặt lịch khám.'
+                  : 'Các lịch khám đã hoàn thành hoặc đã hủy sẽ hiển thị tại đây.'
+              }
               action={
                 group === 'upcoming' ? (
                   <Button title="Đặt lịch khám" size="lg" icon="add-circle" onPress={() => router.navigate('/client/booking')} />
@@ -140,7 +174,7 @@ export default function MyAppointmentsScreen() {
 }
 
 const styles = StyleSheet.create({
-  header: { gap: Spacing.three },
-  columns: { gap: Spacing.three },
+  header: { gap: Spacing.md },
+  columns: { gap: Spacing.lg },
   cell: { flex: 1 },
 });

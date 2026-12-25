@@ -9,9 +9,21 @@ import type {
   Appointment,
   AppointmentEvent,
   AppointmentStatus,
+  AppNotification,
+  AuditLog,
+  Branch,
   Doctor,
+  DoctorAbsence,
   EventAction,
+  FollowUp,
+  MedicationReminder,
+  NoShowPolicy,
+  PatientRiskFlag,
+  PatientRiskFlagHistory,
+  Payment,
+  Prescription,
   Profile,
+  RescheduleBatch,
   Role,
   Specialty,
   TimeSlot,
@@ -20,10 +32,24 @@ import type {
 export interface MockDb {
   profiles: Profile[];
   specialties: Specialty[];
+  branches: Branch[];
   doctors: Doctor[];
   slots: TimeSlot[];
   appointments: Appointment[];
   events: AppointmentEvent[];
+  absences: DoctorAbsence[];
+  rescheduleBatches: RescheduleBatch[];
+  prescriptions: Prescription[];
+  medicationReminders: MedicationReminder[];
+  followUps: FollowUp[];
+  payments: Payment[];
+  noShowPolicy: NoShowPolicy;
+  patientRiskFlags: PatientRiskFlag[];
+  patientRiskFlagHistory: PatientRiskFlagHistory[];
+  notifications: AppNotification[];
+  auditLogs: AuditLog[];
+  /** idempotency key → resource id (prevents duplicate mutations on retry). */
+  idempotencyKeys: Record<string, { userId: string; operation: string; resourceId: string; createdAt: string }>;
   /** profile id → password (mock only; real auth lives in Supabase). */
   passwords: Record<string, string>;
 }
@@ -157,10 +183,66 @@ export function createMockDb(now: Date = new Date()): MockDb {
     ),
   ];
 
+  const branches: Branch[] = [
+    {
+      id: 'b1',
+      name: 'ClinicCare Quận 1 (Trụ sở chính)',
+      address: '125 Nguyễn Trãi, Phường Bến Thành, Quận 1, TP. Hồ Chí Minh',
+      latitude: 10.7719,
+      longitude: 106.6938,
+      phone: '028 3822 1001',
+      emergency_phone: '1900 6868',
+      operating_hours: '07:30 - 18:00 (Thứ 2 - Thứ 7)',
+      contact_email: 'q1@cliniccare.vn',
+      is_active: true,
+      created_at: stamp(24 * 365),
+      updated_at: stamp(24 * 10),
+    },
+    {
+      id: 'b2',
+      name: 'ClinicCare Quận 3',
+      address: '240 Võ Văn Tần, Phường 5, Quận 3, TP. Hồ Chí Minh',
+      latitude: 10.7756,
+      longitude: 106.6872,
+      phone: '028 3930 2002',
+      emergency_phone: '1900 6868',
+      operating_hours: '08:00 - 17:30 (Thứ 2 - Thứ 7)',
+      contact_email: 'q3@cliniccare.vn',
+      is_active: true,
+      created_at: stamp(24 * 300),
+      updated_at: stamp(24 * 10),
+    },
+    {
+      id: 'b3',
+      name: 'ClinicCare Thủ Đức',
+      address: '18 Võ Văn Ngân, Phường Trường Thọ, TP. Thủ Đức, TP. Hồ Chí Minh',
+      latitude: 10.8505,
+      longitude: 106.7623,
+      phone: '028 3722 3003',
+      emergency_phone: '1900 6868',
+      operating_hours: '07:30 - 17:00 (Thứ 2 - Chủ nhật)',
+      contact_email: 'thuduc@cliniccare.vn',
+      is_active: true,
+      created_at: stamp(24 * 200),
+      updated_at: stamp(24 * 5),
+    },
+  ];
+
+  const doctorBranchMap: Record<string, string> = {
+    d1: 'b1',
+    d2: 'b1',
+    d3: 'b2',
+    d4: 'b2',
+    d5: 'b3',
+    d6: 'b1',
+    d7: 'b1',
+  };
+
   const doctors: Doctor[] = doctorRows.map(([id, , specialty_id, years_experience, consultation_fee, room, bio]) => ({
     id,
     profile_id: 'u-' + id,
     specialty_id,
+    branch_id: doctorBranchMap[id] ?? 'b1',
     bio,
     room,
     years_experience,
@@ -178,10 +260,14 @@ export function createMockDb(now: Date = new Date()): MockDb {
         slots.push({
           id: `${doctor.id}-${date}-${start.replace(':', '')}`,
           doctor_id: doctor.id,
+          branch_id: doctor.branch_id ?? 'b1',
           slot_date: date,
           start_time: start + ':00',
           end_time: plus30(start) + ':00',
           is_booked: false,
+          is_locked: false,
+          locked_reason: '',
+          absence_id: null,
         });
       }
     }
@@ -210,11 +296,14 @@ export function createMockDb(now: Date = new Date()): MockDb {
     if (clash) return;
     slot.is_booked = status !== 'cancelled';
     const created = stamp(24 * Math.max(1, 3 - dayOffset));
+    const apptId = String(++seq);
+    const qrExpires = new Date(slotInstant(slot, true) + 30 * 60_000).toISOString();
     appointments.push({
-      id: String(++seq),
+      id: apptId,
       patient_id: patient,
       doctor_id: doctor,
       slot_id: slot.id,
+      branch_id: slot.branch_id ?? 'b1',
       status,
       reason: '',
       doctor_note: '',
@@ -222,6 +311,12 @@ export function createMockDb(now: Date = new Date()): MockDb {
       checked_in_at: null,
       started_at: null,
       completed_at: null,
+      checkin_qr_token: status === 'confirmed' || status === 'pending' ? `QR-CC-${apptId}-${slot.slot_date.replace(/-/g, '')}` : undefined,
+      checkin_qr_expires_at: status === 'confirmed' || status === 'pending' ? qrExpires : null,
+      payment_status: status === 'completed' ? 'paid' : 'unpaid',
+      needs_manual_reschedule: false,
+      patient_reselect_required: false,
+      follow_up_of_id: null,
       created_at: created,
       updated_at: created,
       ...extra,
@@ -272,6 +367,7 @@ export function createMockDb(now: Date = new Date()): MockDb {
   const times = [...MORNING, ...AFTERNOON];
   for (let offset = -28; offset < 14; offset++) {
     for (const doctor of doctors) {
+      if (!doctor.is_active && offset >= 0) continue;
       if (doctor.id === 'd1' && offset >= -2 && offset <= 3) continue;
       const count = Math.floor(rnd() * (offset < 0 ? 4 : 3));
       for (let i = 0; i < count; i++) {
@@ -304,13 +400,208 @@ export function createMockDb(now: Date = new Date()): MockDb {
     a.updated_at = a.completed_at ?? a.created_at;
   }
 
+  // Seed prescriptions & medication reminders for demo patient (u-p1)
+  const completedP1 = appointments.find((a) => a.patient_id === 'u-p1' && a.status === 'completed');
+  const rxStart = today;
+  const rxEnd = addDays(today, 4);
+  const prescriptions: Prescription[] = completedP1
+    ? [
+        {
+          id: 'rx-1001',
+          appointment_id: completedP1.id,
+          patient_id: 'u-p1',
+          doctor_id: completedP1.doctor_id,
+          diagnosis: 'Rối loạn giấc ngủ nhẹ, mệt mỏi do căng thẳng',
+          instructions: 'Uống đủ 2 lít nước/ngày, hạn chế cà phê sau 14:00, tái khám theo hẹn.',
+          status: 'active',
+          version: 1,
+          created_at: completedP1.completed_at ?? completedP1.updated_at,
+          updated_at: completedP1.completed_at ?? completedP1.updated_at,
+          items: [
+            {
+              id: 'rxi-1001-1',
+              prescription_id: 'rx-1001',
+              medication_name: 'Magnesium B6',
+              strength: '470mg / 5mg',
+              dosage: '1 viên/lần',
+              times_per_day: 2,
+              intake_times: ['08:00', '20:00'],
+              duration_days: 5,
+              instructions: 'Uống sau ăn sáng và tối',
+              start_date: rxStart,
+              end_date: rxEnd,
+            },
+            {
+              id: 'rxi-1001-2',
+              prescription_id: 'rx-1001',
+              medication_name: 'Vitamin tổng hợp',
+              strength: '500mg',
+              dosage: '1 viên/lần',
+              times_per_day: 1,
+              intake_times: ['08:30'],
+              duration_days: 5,
+              instructions: 'Uống sau bữa sáng',
+              start_date: rxStart,
+              end_date: rxEnd,
+            },
+          ],
+        },
+      ]
+    : [];
+
+  const medicationReminders: MedicationReminder[] = [];
+  for (const rx of prescriptions) {
+    for (const item of rx.items) {
+      for (let d = 0; d < item.duration_days; d++) {
+        const scheduledDate = addDays(item.start_date, d);
+        for (const time of item.intake_times) {
+          medicationReminders.push({
+            id: `mr-${item.id}-${scheduledDate}-${time.replace(':', '')}`,
+            prescription_id: rx.id,
+            prescription_item_id: item.id,
+            patient_id: rx.patient_id,
+            medication_name: item.medication_name,
+            dosage: item.dosage,
+            scheduled_date: scheduledDate,
+            scheduled_time: time,
+            timezone: 'Asia/Ho_Chi_Minh',
+            status: 'pending',
+            taken_at: null,
+            paused_at: null,
+            updated_at: rx.updated_at,
+          });
+        }
+      }
+    }
+  }
+
+  // Seed follow-up recommendation for demo patient (u-p1)
+  const followUpDate = addDays(today, 3);
+  const followUps: FollowUp[] = completedP1
+    ? [
+        {
+          id: 'fu-1001',
+          appointment_id: completedP1.id,
+          patient_id: 'u-p1',
+          doctor_id: completedP1.doctor_id,
+          specialty_id: 's2',
+          recommended_date: followUpDate,
+          reminder_date: addDays(followUpDate, -3),
+          reason: 'Tái khám kiểm tra lại huyết áp và kết quả xét nghiệm tổng quát.',
+          status: 'pending',
+          booked_appointment_id: null,
+          created_at: completedP1.completed_at ?? completedP1.updated_at,
+          updated_at: completedP1.completed_at ?? completedP1.updated_at,
+        },
+      ]
+    : [];
+
+  // Seed realistic payments (paid, pending, failed, refunded, deposit) linked to appointments
+  const payments: Payment[] = [];
+  let paySeq = 1;
+  const docFeeById = new Map(doctors.map((d) => [d.id, d.consultation_fee]));
+  for (const a of appointments) {
+    const fee = docFeeById.get(a.doctor_id) ?? 250_000;
+    if (a.status === 'completed') {
+      payments.push({
+        id: `pay-${paySeq++}`,
+        appointment_id: a.id,
+        patient_id: a.patient_id,
+        amount: fee,
+        refunded_amount: 0,
+        payment_type: 'consultation',
+        status: 'paid',
+        method: paySeq % 2 === 0 ? 'card' : 'bank_transfer',
+        idempotency_key: `seed-pay-${a.id}`,
+        paid_at: a.completed_at ?? a.updated_at,
+        refunded_at: null,
+        created_at: a.created_at,
+      });
+    } else if (a.status === 'cancelled' && paySeq % 3 === 0) {
+      const dep = Math.round(fee * 0.3);
+      payments.push({
+        id: `pay-${paySeq++}`,
+        appointment_id: a.id,
+        patient_id: a.patient_id,
+        amount: dep,
+        refunded_amount: dep,
+        payment_type: 'deposit',
+        status: 'refunded',
+        method: 'ewallet',
+        idempotency_key: `seed-pay-${a.id}`,
+        paid_at: a.created_at,
+        refunded_at: a.updated_at,
+        created_at: a.created_at,
+      });
+      a.payment_status = 'refunded';
+    } else if (a.status === 'confirmed' && Number(a.id) % 4 === 0) {
+      const currentSeq = paySeq++;
+      const isPending = Number(a.id) % 8 === 0;
+      payments.push({
+        id: `pay-${currentSeq}`,
+        appointment_id: a.id,
+        patient_id: a.patient_id,
+        amount: Math.round(fee * 0.3),
+        refunded_amount: 0,
+        payment_type: 'deposit',
+        status: isPending ? 'pending' : 'paid',
+        method: 'bank_transfer',
+        idempotency_key: `seed-pay-${a.id}`,
+        paid_at: isPending ? null : a.created_at,
+        refunded_at: null,
+        created_at: a.created_at,
+      });
+      a.payment_status = isPending ? 'unpaid' : 'deposit_paid';
+    } else if (a.status === 'no_show' && paySeq % 2 === 0) {
+      payments.push({
+        id: `pay-${paySeq++}`,
+        appointment_id: a.id,
+        patient_id: a.patient_id,
+        amount: Math.round(fee * 0.3),
+        refunded_amount: 0,
+        payment_type: 'deposit',
+        status: 'failed',
+        method: 'card',
+        idempotency_key: `seed-pay-${a.id}`,
+        paid_at: null,
+        refunded_at: null,
+        created_at: a.created_at,
+      });
+    }
+  }
+
+  const noShowPolicy: NoShowPolicy = {
+    id: 'default',
+    enabled: false,
+    no_show_threshold_count: 2,
+    no_show_threshold_rate: 0.25,
+    deposit_amount_vnd: 100_000,
+    deposit_percent: 30,
+    excuse_valid_cancellations: true,
+    updated_by: 'u-admin',
+    updated_at: stamp(24 * 5),
+  };
+
   return {
     profiles,
     specialties,
+    branches,
     doctors,
     slots,
     appointments,
-    events: seedEvents(appointments, slots),
+    events: seedEvents(appointments, slots, now),
+    absences: [],
+    rescheduleBatches: [],
+    prescriptions,
+    medicationReminders,
+    followUps,
+    payments,
+    noShowPolicy,
+    patientRiskFlags: [],
+    patientRiskFlagHistory: [],
+    notifications: [],
+    auditLogs: [],
+    idempotencyKeys: {},
     passwords: {
       'u-p1': DEMO_ACCOUNTS.patient.password,
       'u-d1': DEMO_ACCOUNTS.doctor.password,
@@ -320,14 +611,15 @@ export function createMockDb(now: Date = new Date()): MockDb {
 }
 
 /** Rebuilds a plausible audit trail from each seeded appointment's final state. */
-function seedEvents(appointments: readonly Appointment[], slots: readonly TimeSlot[]): AppointmentEvent[] {
+function seedEvents(appointments: readonly Appointment[], slots: readonly TimeSlot[], now: Date = new Date()): AppointmentEvent[] {
+  const nowMs = now.getTime();
   const events: AppointmentEvent[] = [];
   let seq = 0;
   for (const a of appointments) {
     const slot = slots.find((s) => s.id === a.slot_id);
     if (!slot) continue;
     const startMs = slotInstant(slot);
-    const createdMs = Date.parse(a.created_at);
+    const createdMs = Math.min(nowMs, Date.parse(a.created_at));
     const push = (action: EventAction, actor: Role, atMs: number, reason = '') =>
       events.push({
         id: `e${++seq}`,
@@ -339,7 +631,7 @@ function seedEvents(appointments: readonly Appointment[], slots: readonly TimeSl
         reason,
         old_slot_id: null,
         new_slot_id: a.slot_id,
-        created_at: new Date(Math.max(createdMs, atMs)).toISOString(),
+        created_at: new Date(Math.min(nowMs, Math.max(createdMs, atMs))).toISOString(),
       });
     push('created', 'patient', createdMs);
     const confirmed = a.status !== 'pending' && !(a.status === 'cancelled' && !a.checked_in_at && Number(a.id) % 2 === 0);

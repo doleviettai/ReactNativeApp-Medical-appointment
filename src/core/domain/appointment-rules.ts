@@ -18,7 +18,8 @@ export function isSlotPast(slot: TimeSlot, now: Date = new Date()): boolean {
   return slot.start_time.slice(0, 5) <= time;
 }
 
-export const isSlotBookable = (slot: TimeSlot, now: Date = new Date()) => !slot.is_booked && !isSlotPast(slot, now);
+export const isSlotBookable = (slot: TimeSlot, now: Date = new Date()) =>
+  !slot.is_booked && !slot.is_locked && !isSlotPast(slot, now);
 
 export function slotsOverlap(a: TimeSlot, b: TimeSlot): boolean {
   return a.slot_date === b.slot_date && a.start_time < b.end_time && a.end_time > b.start_time;

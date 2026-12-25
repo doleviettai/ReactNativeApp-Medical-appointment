@@ -8,6 +8,7 @@ import { useDoctorAction, useDoctorWorkspace } from '@/features/doctor/hooks/use
 import { doctorDashboard, hasOtherOngoing, type DoctorTab } from '@/features/doctor/model/workspace';
 import { DoctorAppointmentRow, MetricCard } from '@/features/doctor/ui/doctor-parts';
 import { ERROR_MESSAGE, WEEKDAY_LONG } from '@/shared/i18n/vi';
+import { useOffline } from '@/shared/offline/offline-context';
 import { Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Avatar } from '@/shared/ui/avatar';
@@ -16,6 +17,7 @@ import { Card } from '@/shared/ui/card';
 import { EmptyState, ErrorState, SkeletonList } from '@/shared/ui/feedback';
 import { StatusBadge } from '@/shared/ui/misc';
 import { Screen } from '@/shared/ui/screen';
+import { SyncStatusBanner } from '@/shared/ui/sync-status-banner';
 import { ThemedText } from '@/shared/ui/themed-text';
 import { useToast } from '@/shared/ui/toast';
 
@@ -27,17 +29,20 @@ export default function DoctorTodayScreen() {
   const theme = useTheme();
   const toast = useToast();
   const { user } = useSession();
+  const { isOnline, doctorBundle } = useOffline();
   const { data, loading, error, reload } = useDoctorWorkspace(user?.id);
   const action = useDoctorAction(user?.id);
 
-  if (loading && !data) {
+  const views = !isOnline && doctorBundle ? doctorBundle.todayAppointments : data?.appointments;
+
+  if (loading && !views) {
     return (
       <Screen scroll>
         <SkeletonList count={4} height={110} />
       </Screen>
     );
   }
-  if (error || !data) {
+  if ((error || !data) && !views) {
     return (
       <Screen scroll>
         <ErrorState onRetry={reload} />
@@ -45,11 +50,15 @@ export default function DoctorTodayScreen() {
     );
   }
 
-  const views = data.appointments;
-  const d = doctorDashboard(views);
+  const effectiveViews = views ?? [];
+  const d = doctorDashboard(effectiveViews);
   const today = clinicDate();
 
   async function quick(view: AppointmentView, act: DoctorAction) {
+    if (!isOnline) {
+      toast({ tone: 'error', ...ERROR_MESSAGE.OFFLINE_NOT_ALLOWED });
+      return;
+    }
     const result = await action.run(view.appointment.id, act);
     if (!result.ok) toast({ tone: 'error', ...ERROR_MESSAGE[result.code] });
     else if (act === 'start') openDetail(view.appointment.id);
@@ -60,7 +69,7 @@ export default function DoctorTodayScreen() {
       <DoctorAppointmentRow
         key={v.appointment.id}
         view={v}
-        otherOngoing={hasOtherOngoing(views, v.appointment.id)}
+        otherOngoing={hasOtherOngoing(effectiveViews, v.appointment.id)}
         busy={action.pendingId === v.appointment.id}
         onOpen={() => openDetail(v.appointment.id)}
         onAction={(act) => quick(v, act)}
@@ -78,14 +87,15 @@ export default function DoctorTodayScreen() {
 
   return (
     <Screen scroll refreshControl={<RefreshControl refreshing={loading} onRefresh={reload} />}>
+      <SyncStatusBanner />
       <View>
-        <ThemedText type="caption" themeColor="primary">
-          KHÔNG GIAN BÁC SĨ
+        <ThemedText type="label" themeColor="primary">
+          Không gian bác sĩ
         </ThemedText>
-        <ThemedText type="title">Xin chào, {data.me.profile.full_name}</ThemedText>
+        <ThemedText type="title">Xin chào, {data?.me.profile.full_name ?? user?.full_name ?? ''}</ThemedText>
         <ThemedText themeColor="textSecondary">
           {WEEKDAY_LONG[weekdayOf(today)]}, {fmtDate(today)}
-          {data.me.doctor.room ? ` · ${data.me.doctor.room}` : ''}
+          {data?.me.doctor.room ? ` · ${data.me.doctor.room}` : ''}
         </ThemedText>
       </View>
 
@@ -190,7 +200,7 @@ function Section({
 const styles = StyleSheet.create({
   flex: { flex: 1, gap: 2 },
   gap: { gap: Spacing.two + 2 },
-  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two + 2 },
+  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.md },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
   person: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
 });

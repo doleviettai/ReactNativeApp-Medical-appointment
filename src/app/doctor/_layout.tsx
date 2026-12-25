@@ -1,17 +1,53 @@
 import { Stack } from 'expo-router';
 
-/** Doctor portal (web: /doctor, guarded by role "doctor" in the root layout). */
+import { useDoctorWorkspace } from '@/features/doctor/hooks/use-doctor';
+import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
+import { useSession } from '@/shared/session/session';
+import { useTheme } from '@/shared/theme/use-theme';
+import { DesktopShell, type SidebarNavItem } from '@/shared/ui/desktop-shell';
+
+/**
+ * Doctor portal (web: /doctor, guarded by role "doctor" in the root layout).
+ * - Mobile / Tablet / Native App: native Stack + Bottom Tabs.
+ * - Desktop Web (>= 1024px): fixed left Sidebar via DesktopShell.
+ */
 export default function DoctorLayout() {
+  const theme = useTheme();
+  const { isDesktopWeb } = useResponsiveLayout();
+  const { user } = useSession();
+  const { data } = useDoctorWorkspace(user?.id);
+  const pending = data?.appointments.filter((v) => v.appointment.status === 'pending').length ?? 0;
+
+  const sidebarItems: SidebarNavItem[] = [
+    { href: '/doctor', match: '/doctor', exact: true, label: 'Tổng quan hôm nay', icon: 'grid-outline' },
+    { href: '/doctor/appointments', match: '/doctor/appointments', label: 'Lịch hẹn của tôi', icon: 'calendar-outline', badge: pending },
+    { href: '/doctor/schedule', match: '/doctor/schedule', label: 'Lịch làm việc', icon: 'time-outline' },
+    { href: '/doctor/patients', match: '/doctor/patients', label: 'Bệnh nhân', icon: 'people-outline' },
+    { href: '/doctor/reports', match: '/doctor/reports', label: 'Báo cáo', icon: 'bar-chart-outline' },
+    { href: '/doctor/activity', match: '/doctor/activity', label: 'Nhật ký hoạt động', icon: 'list-outline' },
+    { href: '/doctor/profile', match: '/doctor/profile', label: 'Hồ sơ bác sĩ', icon: 'person-circle-outline' },
+  ];
+
   return (
-    <Stack screenOptions={{ headerBackTitle: 'Quay lại' }}>
-      <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-      <Stack.Screen name="appointment/[id]" options={{ title: 'Chi tiết lịch hẹn' }} />
-      <Stack.Screen name="patient/[id]" options={{ title: 'Hồ sơ bệnh nhân' }} />
-      <Stack.Screen name="reschedule" options={{ title: 'Đổi lịch hẹn' }} />
-      <Stack.Screen name="slot-generator" options={{ title: 'Tạo khung giờ' }} />
-      <Stack.Screen name="professional-form" options={{ title: 'Thông tin chuyên môn' }} />
-      <Stack.Screen name="reports" options={{ title: 'Báo cáo' }} />
-      <Stack.Screen name="activity" options={{ title: 'Nhật ký hoạt động' }} />
-    </Stack>
+    <DesktopShell portalLabel="Không gian Bác sĩ" items={sidebarItems}>
+      <Stack
+        screenOptions={{
+          headerBackTitle: 'Quay lại',
+          headerShadowVisible: false,
+          headerStyle: { backgroundColor: theme.surface },
+          headerTintColor: theme.text,
+          headerTitleStyle: { fontWeight: '700', fontSize: 18 },
+          contentStyle: { backgroundColor: theme.background },
+        }}>
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="appointment/[id]" options={{ title: 'Chi tiết lịch hẹn' }} />
+        <Stack.Screen name="patient/[id]" options={{ title: 'Hồ sơ bệnh nhân' }} />
+        <Stack.Screen name="reschedule" options={{ title: 'Đổi lịch hẹn' }} />
+        <Stack.Screen name="slot-generator" options={{ title: 'Tạo khung giờ' }} />
+        <Stack.Screen name="professional-form" options={{ title: 'Thông tin chuyên môn' }} />
+        <Stack.Screen name="reports" options={{ title: 'Báo cáo', headerShown: !isDesktopWeb }} />
+        <Stack.Screen name="activity" options={{ title: 'Nhật ký hoạt động', headerShown: !isDesktopWeb }} />
+      </Stack>
+    </DesktopShell>
   );
 }

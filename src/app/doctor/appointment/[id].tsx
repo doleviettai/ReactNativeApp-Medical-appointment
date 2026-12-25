@@ -2,13 +2,17 @@ import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Linking, StyleSheet, View } from 'react-native';
 
+import { assertOnlineForCheckIn } from '@/core/data/offline-repository';
 import { allowedDoctorActions, doctorStage } from '@/core/domain/appointment-rules';
 import type { AppointmentEvent, AppointmentView, DoctorAction, DoctorCard, TimeSlot } from '@/core/domain/types';
-import { ageOf, fmtDate, timeLabel } from '@/core/utils/format';
+import { errorCode } from '@/core/errors';
+import { addDays, ageOf, clinicDate, fmtDate, timeLabel } from '@/core/utils/format';
+import { useOffline } from '@/shared/offline/offline-context';
 import { useSession } from '@/shared/session/session';
 import { useDoctorAction, useDoctorWorkspace } from '@/features/doctor/hooks/use-doctor';
 import { canReschedule } from '@/features/doctor/model/insights';
 import { hasOtherOngoing } from '@/features/doctor/model/workspace';
+import { useCreateFollowUp, useCreatePrescription } from '@/features/medications/hooks/use-medications';
 import { ERROR_MESSAGE, GENDER_LABEL } from '@/shared/i18n/vi';
 import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
@@ -28,17 +32,20 @@ import { useToast } from '@/shared/ui/toast';
 export default function DoctorAppointmentDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { user } = useSession();
+  const { isOnline, doctorBundle } = useOffline();
   const { data, loading, error, reload } = useDoctorWorkspace(user?.id);
 
-  if (loading && !data) {
+  const fallbackView = !isOnline && doctorBundle ? doctorBundle.todayAppointments.find((v) => v.appointment.id === id) : undefined;
+  const view = data?.appointments.find((v) => v.appointment.id === id) ?? fallbackView;
+
+  if (loading && !data && !fallbackView) {
     return (
       <Screen scroll>
         <SkeletonList count={3} height={140} />
       </Screen>
     );
   }
-  const view = data?.appointments.find((v) => v.appointment.id === id);
-  if (error || !data || !view) {
+  if ((error && !fallbackView) || !view || !user) {
     return (
       <Screen scroll>
         <ErrorState onRetry={reload} description="Không tải đủ dữ liệu lịch hẹn. Vui lòng tải lại danh sách." />
@@ -50,11 +57,11 @@ export default function DoctorAppointmentDetailScreen() {
     <Detail
       key={view.appointment.id}
       view={view}
-      me={data.me}
-      all={data.appointments}
-      slots={data.slots}
-      events={data.events.filter((e) => e.appointment_id === view.appointment.id)}
-      userId={user!.id}
+      me={data?.me ?? view.doctor}
+      all={data?.appointments ?? doctorBundle?.todayAppointments ?? [view]}
+      slots={data?.slots ?? doctorBundle?.todaySlots ?? [view.slot]}
+      events={(data?.events ?? []).filter((e) => e.appointment_id === view.appointment.id)}
+      userId={user.id}
     />
   );
 }
@@ -78,11 +85,21 @@ function Detail({
 }) {
   const theme = useTheme();
   const toast = useToast();
+  const { isOnline } = useOffline();
   const action = useDoctorAction(userId);
+  const createRx = useCreatePrescription();
+  const createFollowUp = useCreateFollowUp();
   const { appointment: a, slot, patient } = view;
   const [note, setNote] = useState(a.doctor_note);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [reason, setReason] = useState('');
+  const [rxDiagnosis, setRxDiagnosis] = useState('');
+  const [rxMedName, setRxMedName] = useState('');
+  const [rxDosage, setRxDosage] = useState('1 viên/lần');
+  const [rxTimes, setRxTimes] = useState('08:00, 12:00, 20:00');
+  const [rxDays, setRxDays] = useState('5');
+  const [followUpDate, setFollowUpDate] = useState(addDays(clinicDate(), 7));
+  const [followUpReason, setFollowUpReason] = useState('');
 
   const busy = action.pendingId !== null;
   const dirty = note !== a.doctor_note;
@@ -96,6 +113,14 @@ function Detail({
   };
 
   async function run(act: DoctorAction, input?: { note?: string; reason?: string }, success?: string) {
+    if (!isOnline) {
+      try {
+        assertOnlineForCheckIn(false);
+      } catch (err) {
+        toast({ tone: 'error', ...ERROR_MESSAGE[errorCode(err)] });
+      }
+      return;
+    }
     const result = await action.run(a.id, act, input);
     if (result.ok) {
       if (success) toast({ tone: 'success', title: success });
@@ -231,6 +256,115 @@ function Detail({
           </ThemedText>
         ) : null}
       </Card>
+
+      {a.status === 'confirmed' || a.status === 'completed' ? (
+        <>
+          <Card style={styles.gap}>
+            <ThemedText type="heading">Kê đơn thuốc & Tạo nhắc uống thuốc</ThemedText>
+            <TextField label="Chẩn đoán" value={rxDiagnosis} onChangeText={setRxDiagnosis} placeholder="Ví dụ: Viêm họng cấp" />
+            <TextField label="Tên thuốc & hàm lượng" value={rxMedName} onChangeText={setRxMedName} placeholder="Ví dụ: Paracetamol 500mg" />
+            <TextField label="Liều dùng" value={rxDosage} onChangeText={setRxDosage} placeholder="1 viên/lần" />
+            <TextField
+              label="Khung giờ uống (HH:mm, cách nhau bằng dấu phẩy)"
+              value={rxTimes}
+              onChangeText={setRxTimes}
+              placeholder="08:00, 12:00, 20:00"
+            />
+            <TextField label="Số ngày uống" value={rxDays} onChangeText={setRxDays} keyboardType="number-pad" placeholder="5" />
+            <Button
+              title="Lưu đơn thuốc & Tạo lịch nhắc"
+              icon="medkit-outline"
+              loading={createRx.busy}
+              disabled={!rxMedName.trim() || !rxDiagnosis.trim() || !rxTimes.trim()}
+              onPress={async () => {
+                if (!isOnline) {
+                  toast({ tone: 'error', ...ERROR_MESSAGE.OFFLINE_NOT_ALLOWED });
+                  return;
+                }
+                const times = rxTimes
+                  .split(',')
+                  .map((t) => t.trim())
+                  .filter(Boolean);
+                const hhmmRe = /^([01]\d|2[0-3]):([0-5]\d)$/;
+                if (times.length === 0 || times.some((t) => !hhmmRe.test(t))) {
+                  toast({ tone: 'error', title: 'Khung giờ uống không hợp lệ', description: 'Nhập dạng HH:mm, ví dụ: 08:00, 12:00, 20:00.' });
+                  return;
+                }
+                const days = Math.max(1, Number(rxDays) || 1);
+                const res = await createRx.run(userId, {
+                  appointmentId: a.id,
+                  diagnosis: rxDiagnosis,
+                  instructions: note || 'Uống đúng giờ theo chỉ định bác sĩ.',
+                  items: [
+                    {
+                      medication_name: rxMedName,
+                      strength: '',
+                      dosage: rxDosage,
+                      intake_times: times,
+                      duration_days: days,
+                      instructions: 'Uống sau ăn',
+                    },
+                  ],
+                });
+                if (res.ok) {
+                  toast({
+                    tone: 'success',
+                    title: 'Đã kê đơn thuốc',
+                    description: `Tự động tạo ${res.value.reminders.length} lịch nhắc uống thuốc cho bệnh nhân.`,
+                  });
+                  setRxMedName('');
+                } else {
+                  toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+                }
+              }}
+            />
+          </Card>
+
+          <Card style={styles.gap}>
+            <ThemedText type="heading">Hẹn lịch tái khám (Nhắc trước 3 ngày)</ThemedText>
+            <TextField
+              label="Ngày tái khám (YYYY-MM-DD)"
+              value={followUpDate}
+              onChangeText={setFollowUpDate}
+              placeholder="2026-12-31"
+            />
+            <TextField
+              label="Nội dung tái khám"
+              value={followUpReason}
+              onChangeText={setFollowUpReason}
+              placeholder="Ví dụ: Đọc kết quả xét nghiệm, kiểm tra huyết áp"
+            />
+            <Button
+              title="Tạo nhắc lịch tái khám"
+              icon="calendar-outline"
+              variant="secondary"
+              loading={createFollowUp.busy}
+              disabled={!/^\d{4}-\d{2}-\d{2}$/.test(followUpDate.trim()) || !followUpReason.trim()}
+              onPress={async () => {
+                if (!isOnline) {
+                  toast({ tone: 'error', ...ERROR_MESSAGE.OFFLINE_NOT_ALLOWED });
+                  return;
+                }
+                const res = await createFollowUp.run(userId, {
+                  appointmentId: a.id,
+                  recommendedDate: followUpDate.trim(),
+                  reason: followUpReason,
+                });
+                if (res.ok) {
+                  toast({
+                    tone: 'success',
+                    title: 'Đã tạo lịch tái khám',
+                    description: `Hệ thống sẽ nhắc bệnh nhân từ ngày ${fmtDate(res.value.reminder_date)}.`,
+                  });
+                  setFollowUpReason('');
+                } else {
+                  toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+                }
+              }}
+            />
+          </Card>
+        </>
+      ) : null}
 
       <Card style={styles.gap}>
         <ThemedText type="heading">Nhật ký</ThemedText>

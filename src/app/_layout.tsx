@@ -2,6 +2,7 @@ import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { OfflineProvider } from '@/shared/offline/offline-context';
 import { SessionProvider, useSession } from '@/shared/session/session';
 import { useColorScheme } from '@/shared/theme/use-color-scheme';
 import { useTheme } from '@/shared/theme/use-theme';
@@ -20,9 +21,11 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <ThemeProvider value={navigationTheme}>
         <SessionProvider>
-          <ToastProvider>
-            <RootNavigator />
-          </ToastProvider>
+          <OfflineProvider>
+            <ToastProvider>
+              <RootNavigator />
+            </ToastProvider>
+          </OfflineProvider>
         </SessionProvider>
         <StatusBar style="auto" />
       </ThemeProvider>

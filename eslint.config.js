@@ -37,7 +37,7 @@ const BROWSER_GLOBALS = [
 
 module.exports = defineConfig([
   expoConfig,
-  { ignores: ['dist/*', '.expo/*', 'node_modules/*', 'ios/*', 'android/*'] },
+  { ignores: ['dist/*', '.expo/*', 'node_modules/*', 'ios/*', 'android/*', '.test-dist/*'] },
   {
     files: ['src/**/*.{ts,tsx}'],
     rules: {

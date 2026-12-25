@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
+import { Platform, Pressable, StyleSheet, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
 
 import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
@@ -20,8 +20,18 @@ type CardProps = ViewProps & {
   footer?: ReactNode;
 };
 
-/** White rounded surface with hairline border — the web app's `<Card>`. */
-export function Card({ onPress, accent, padded = true, style, children, accessibilityLabel, leading, footer, ...rest }: CardProps) {
+/** Clean white surface with continuous soft corners and crisp hairline border (no harsh shadows). */
+export function Card({
+  onPress,
+  accent,
+  padded = true,
+  style,
+  children,
+  accessibilityLabel,
+  leading,
+  footer,
+  ...rest
+}: CardProps) {
   const theme = useTheme();
   const base = [
     styles.card,
@@ -49,7 +59,13 @@ export function Card({ onPress, accent, padded = true, style, children, accessib
             accessibilityRole="button"
             accessibilityLabel={accessibilityLabel}
             onPress={onPress}
-            style={({ pressed }) => [styles.body, { gap }, pressed && styles.pressed]}>
+            style={({ pressed, hovered }) => [
+              styles.body,
+              { gap },
+              Platform.OS === 'web' && styles.pointer,
+              Platform.OS === 'web' && hovered && { opacity: 0.95 },
+              pressed && styles.pressed,
+            ]}>
             {children}
           </Pressable>
         </View>
@@ -62,7 +78,12 @@ export function Card({ onPress, accent, padded = true, style, children, accessib
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       onPress={onPress}
-      style={({ pressed }) => [base, pressed && [{ borderColor: theme.primary }, styles.pressed]]}
+      style={({ pressed, hovered }) => [
+        base,
+        Platform.OS === 'web' && styles.pointer,
+        Platform.OS === 'web' && hovered && { borderColor: theme.primary },
+        pressed && [{ borderColor: theme.primary, backgroundColor: theme.surfaceSubtle }, styles.pressed],
+      ]}
       {...rest}>
       {children}
     </Pressable>
@@ -72,11 +93,12 @@ export function Card({ onPress, accent, padded = true, style, children, accessib
 const styles = StyleSheet.create({
   card: {
     borderRadius: Radius.lg,
-    borderWidth: StyleSheet.hairlineWidth * 2,
-    boxShadow: '0 1px 3px rgba(15, 23, 42, 0.06)',
+    borderCurve: 'continuous',
+    borderWidth: 1,
   },
-  padded: { padding: Spacing.three },
-  pressed: { opacity: 0.9 },
-  main: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.two },
+  padded: { padding: Spacing.lg },
+  pressed: { opacity: 0.94 },
+  pointer: { cursor: 'pointer' },
+  main: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.sm },
   body: { flex: 1 },
 });

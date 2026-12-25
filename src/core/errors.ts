@@ -28,6 +28,22 @@ export type AppErrorCode =
   | 'SELF_ROLE'
   /** Doctor with appointments cannot lose the doctor role (deactivate instead). */
   | 'ROLE_BLOCKED'
+  /** Slot is locked due to doctor absence. */
+  | 'SLOT_LOCKED'
+  /** Doctor is absent during the target date/session. */
+  | 'DOCTOR_ABSENT'
+  /** Deposit payment is required by no-show risk policy before booking. */
+  | 'DEPOSIT_REQUIRED'
+  /** Operation cannot be completed while offline (requires server verification). */
+  | 'OFFLINE_NOT_ALLOWED'
+  /** Duplicate request suppressed by idempotency key. */
+  | 'DUPLICATE_REQUEST'
+  /** Invalid coordinates or branch data. */
+  | 'INVALID_COORDINATES'
+  /** Prescription schedule not explicitly specified by doctor. */
+  | 'PRESCRIPTION_SCHEDULE_INCOMPLETE'
+  /** Network failure (retryable). */
+  | 'NETWORK_ERROR'
   | 'UNKNOWN';
 
 export class AppError extends Error {

@@ -7,7 +7,8 @@
  * and read the URL/key from `@/core/config/env`. Keep the signatures so hooks/UI do not change.
  */
 import { AppError } from '../errors';
-import { allowedDoctorActions, canPatientCancel, isSlotPast } from '../domain/appointment-rules';
+import { isSlotCoveredByAbsence } from '../domain/absence-rules';
+import { allowedDoctorActions, canPatientCancel, isSlotPast, slotInstant } from '../domain/appointment-rules';
 import { slotLock } from '../domain/slot-rules';
 import { validateProfile } from '../domain/profile-rules';
 import type {
@@ -68,7 +69,7 @@ export async function registerPatient(input: {
     id: 'u-' + uid(),
     email,
     full_name: input.fullName.trim(),
-    phone: input.phone,
+    phone: input.phone.trim(),
     role: 'patient',
     date_of_birth: '',
     gender: '',
@@ -151,22 +152,41 @@ export async function listPatientAppointments(userId: string): Promise<Appointme
   );
 }
 
-/** FR-06: book a free slot. Rejects taken/past slots and overlaps with the patient's own active appointments. */
-export async function bookAppointment(userId: string, slotId: string, reason: string): Promise<AppointmentView> {
+/** FR-06: book a free slot. Rejects locked/taken/past slots, doctor absences, and overlaps with the patient's own active appointments. */
+export async function bookAppointment(
+  userId: string,
+  slotId: string,
+  reason: string,
+  options: { depositPaid?: boolean; followUpOfId?: string | null } = {},
+): Promise<AppointmentView> {
   await delay(500);
   requireProfile(userId);
   const slot = db.slots.find((s) => s.id === slotId);
   // Inactive doctors are hidden from the catalog and cannot be booked by patients.
-  if (!slot || !db.doctors.find((d) => d.id === slot.doctor_id)?.is_active) throw new AppError('NOT_FOUND');
+  const doctor = slot && db.doctors.find((d) => d.id === slot.doctor_id);
+  if (!slot || !doctor?.is_active) throw new AppError('NOT_FOUND');
+  if (slot.is_locked) throw new AppError('SLOT_LOCKED');
+  if (isSlotCoveredByAbsence(slot, db.absences)) throw new AppError('DOCTOR_ABSENT');
   if (isSlotPast(slot)) throw new AppError('SLOT_PAST');
   if (slot.is_booked) throw new AppError('SLOT_TAKEN');
   if (patientOverlaps(userId, slot)) throw new AppError('SELF_OVERLAP');
 
+  // Enforce no-show deposit policy only when enabled by Admin and patient is flagged
+  if (db.noShowPolicy.enabled) {
+    const flag = db.patientRiskFlags.find((f) => f.patient_id === userId && f.require_deposit);
+    if (flag && !options.depositPaid) {
+      throw new AppError('DEPOSIT_REQUIRED');
+    }
+  }
+
   const ts = nowIso();
+  const id = nextAppointmentId();
+  const qrExpires = new Date(slotInstant(slot, true) + 30 * 60_000).toISOString();
   const appointment: Appointment = {
-    id: nextAppointmentId(),
+    id,
     patient_id: userId,
     doctor_id: slot.doctor_id,
+    branch_id: slot.branch_id ?? doctor.branch_id ?? 'b1',
     slot_id: slot.id,
     status: 'pending',
     reason: reason.trim(),
@@ -175,14 +195,55 @@ export async function bookAppointment(userId: string, slotId: string, reason: st
     checked_in_at: null,
     started_at: null,
     completed_at: null,
+    checkin_qr_token: `QR-CC-${id}-${slot.slot_date.replace(/-/g, '')}`,
+    checkin_qr_expires_at: qrExpires,
+    payment_status: options.depositPaid ? 'deposit_paid' : 'unpaid',
+    needs_manual_reschedule: false,
+    patient_reselect_required: false,
+    follow_up_of_id: options.followUpOfId ?? null,
     created_at: ts,
     updated_at: ts,
   };
   db.appointments.push(appointment);
   slot.is_booked = true; // mirrors DB trigger trg_sync_slot_booked
+
+  // If deposit was paid at booking time, record payment linked to existing payment system
+  if (options.depositPaid) {
+    db.payments.push({
+      id: 'pay-' + uid(),
+      appointment_id: appointment.id,
+      patient_id: userId,
+      amount: db.noShowPolicy.deposit_amount_vnd,
+      refunded_amount: 0,
+      payment_type: 'deposit',
+      status: 'paid',
+      method: 'ewallet',
+      idempotency_key: `dep-${appointment.id}`,
+      paid_at: ts,
+      refunded_at: null,
+      created_at: ts,
+    });
+  }
+
   logEvent(appointment, 'created', 'patient');
   emitChange();
   return appointmentView(appointment)!;
+}
+
+/** Returns whether the patient is currently required to pay a deposit under active no-show policy. */
+export async function getPatientDepositRequirement(
+  userId: string,
+): Promise<{ required: boolean; depositAmountVnd: number; reason: string }> {
+  requireProfile(userId);
+  if (!db.noShowPolicy.enabled) {
+    return { required: false, depositAmountVnd: db.noShowPolicy.deposit_amount_vnd, reason: '' };
+  }
+  const flag = db.patientRiskFlags.find((f) => f.patient_id === userId && f.require_deposit);
+  return {
+    required: !!flag,
+    depositAmountVnd: db.noShowPolicy.deposit_amount_vnd,
+    reason: flag?.reason ?? '',
+  };
 }
 
 /** FR-07: patient cancels; the slot is released. */

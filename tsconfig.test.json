@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "ignoreDeprecations": "6.0",
+    "esModuleInterop": true,
+    "strict": false,
+    "skipLibCheck": true,
+    "outDir": "./.test-dist",
+    "rootDir": "."
+  },
+  "include": [
+    "src/core/**/*.ts",
+    "tests/**/*.ts"
+  ]
+}

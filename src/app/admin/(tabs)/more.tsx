@@ -43,6 +43,12 @@ export default function AdminMoreScreen() {
           onPress={() => router.push('/admin/slots')}
         />
         <MenuRow
+          icon="medkit-outline"
+          label="Bác sĩ nghỉ & Điều phối"
+          hint="Khóa lịch đột xuất và chuyển lịch hàng loạt"
+          onPress={() => router.push('/admin/doctor-absence')}
+        />
+        <MenuRow
           icon="layers-outline"
           label="Chuyên khoa"
           hint={data ? `${data.specialties.length} chuyên khoa` : undefined}
@@ -56,6 +62,7 @@ export default function AdminMoreScreen() {
       <Card padded={false} style={styles.group}>
         <MenuRow icon="shield-checkmark-outline" label="Tài khoản và vai trò" hint="Phân quyền bệnh nhân, bác sĩ, quản trị viên" onPress={() => router.push('/admin/accounts')} />
         <MenuRow icon="bar-chart-outline" label="Báo cáo" hint="Theo ngày, bác sĩ, chuyên khoa và lý do hủy" onPress={() => router.push('/admin/reports')} />
+        <MenuRow icon="analytics-outline" label="Phân tích No-Show & Rủi ro" hint="Tỷ lệ vắng mặt, doanh thu thực thu và chính sách đặt cọc" onPress={() => router.push('/admin/no-show-analytics')} />
         <MenuRow icon="person-circle-outline" label="Hồ sơ cá nhân" onPress={() => router.push('/admin/profile')} />
       </Card>
 

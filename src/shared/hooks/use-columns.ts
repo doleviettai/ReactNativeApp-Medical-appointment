@@ -1,9 +1,14 @@
-import { useWindowDimensions } from 'react-native';
+import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
 
-import { WideBreakpoint } from '@/shared/theme/theme';
-
-/** 1 column on phones, 2 on tablets / desktop web (replaces `md:grid-cols-2`). */
-export function useColumns(): 1 | 2 {
-  const { width } = useWindowDimensions();
-  return width >= WideBreakpoint ? 2 : 1;
+/**
+ * Responsive column count:
+ * - Mobile (< 768px): 1 column
+ * - Tablet (768px – 1023px): 2 columns
+ * - Desktop (>= 1024px): `max` columns (2 or 3)
+ */
+export function useColumns(max: 2 | 3 = 2): 1 | 2 | 3 {
+  const { isMobile, isDesktop } = useResponsiveLayout();
+  if (isMobile) return 1;
+  if (isDesktop && max === 3) return 3;
+  return 2;
 }
