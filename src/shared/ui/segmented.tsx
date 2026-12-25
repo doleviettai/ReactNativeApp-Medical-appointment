@@ -1,11 +1,11 @@
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
 
-import { Radius, Spacing } from '@/shared/theme/theme';
+import { MinTouchTarget, Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Icon, type IconName } from '@/shared/ui/icon';
 import { ThemedText } from '@/shared/ui/themed-text';
 
-/** Two-to-four way toggle (web `<Segmented>` / `.segmented` button group). */
+/** Clean two-to-four way segmented control with >= 44pt touch targets and border-led active pill. */
 export function Segmented<T extends string>({
   value,
   options,
@@ -17,7 +17,9 @@ export function Segmented<T extends string>({
 }) {
   const theme = useTheme();
   return (
-    <View accessibilityRole="tablist" style={[styles.wrap, { backgroundColor: theme.backgroundElement }]}>
+    <View
+      accessibilityRole="tablist"
+      style={[styles.wrap, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
       {options.map((o) => {
         const active = o.id === value;
         return (
@@ -26,8 +28,17 @@ export function Segmented<T extends string>({
             accessibilityRole="tab"
             accessibilityState={{ selected: active }}
             onPress={() => onChange(o.id)}
-            style={[styles.item, active && { backgroundColor: theme.surface, boxShadow: '0 1px 2px rgba(15,23,42,0.12)' }]}>
-            {o.icon ? <Icon name={o.icon} size={15} color={active ? 'primary' : 'textSecondary'} /> : null}
+            style={({ pressed, hovered }) => [
+              styles.item,
+              Platform.OS === 'web' && styles.pointer,
+              active && {
+                backgroundColor: theme.surface,
+                borderColor: theme.border,
+              },
+              !active && Platform.OS === 'web' && hovered && { backgroundColor: theme.surfaceSubtle },
+              pressed && { opacity: 0.85 },
+            ]}>
+            {o.icon ? <Icon name={o.icon} size={16} color={active ? 'primary' : 'textSecondary'} /> : null}
             <ThemedText type="label" themeColor={active ? 'primary' : 'textSecondary'} numberOfLines={1}>
               {o.label}
               {o.count !== undefined ? ` (${o.count})` : ''}
@@ -40,15 +51,26 @@ export function Segmented<T extends string>({
 }
 
 const styles = StyleSheet.create({
-  wrap: { flexDirection: 'row', borderRadius: Radius.md, padding: 3, gap: 3 },
+  wrap: {
+    flexDirection: 'row',
+    borderRadius: Radius.md,
+    borderCurve: 'continuous',
+    borderWidth: 1,
+    padding: Spacing.xs,
+    gap: Spacing.xs,
+  },
   item: {
     flex: 1,
     flexDirection: 'row',
     gap: 6,
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: 36,
+    minHeight: MinTouchTarget,
     borderRadius: Radius.sm,
-    paddingHorizontal: Spacing.two,
+    borderCurve: 'continuous',
+    borderWidth: 1,
+    borderColor: 'transparent',
+    paddingHorizontal: Spacing.sm,
   },
+  pointer: { cursor: 'pointer' },
 });

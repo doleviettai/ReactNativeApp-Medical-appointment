@@ -4,19 +4,21 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 import type { DoctorStage } from '@/core/domain/appointment-rules';
 import type { AppointmentStatus } from '@/core/domain/types';
 import { DOCTOR_STAGE_META, STATUS_META } from '@/shared/i18n/vi';
-import { Radius, Spacing, type ThemeColor } from '@/shared/theme/theme';
+import { Radius, Spacing, statusPalette, type ThemeColor } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { FilterChip } from '@/shared/ui/chip';
 import { Icon, type IconName } from '@/shared/ui/icon';
 import { ThemedText } from '@/shared/ui/themed-text';
 
-/** Colored status pill with dot (web `PatientStatusBadge` / doctor `StatusBadge`). */
+/** Colored status pill with indicator dot — adapts automatically to light/dark theme tokens. */
 export function StatusBadge({ status, stage }: { status?: AppointmentStatus; stage?: DoctorStage }) {
+  const theme = useTheme();
   const meta = stage ? DOCTOR_STAGE_META[stage] : STATUS_META[status ?? 'pending'];
+  const palette = statusPalette(theme, meta.tone);
   return (
-    <View style={[styles.badge, { backgroundColor: meta.bg }]}>
-      <View style={[styles.dot, { backgroundColor: meta.color }]} />
-      <ThemedText type="smallBold" style={{ color: meta.text, fontSize: 12 }} numberOfLines={1}>
+    <View style={[styles.badge, { backgroundColor: palette.bg }]}>
+      <View style={[styles.dot, { backgroundColor: palette.dot }]} />
+      <ThemedText type="caption" style={[styles.badgeText, { color: palette.text }]} numberOfLines={1}>
         {meta.label}
       </ThemedText>
     </View>
@@ -56,7 +58,7 @@ export function InfoRow({
   );
 }
 
-/** Section title + optional description and right-side action (web `PageHeader` / section headings). */
+/** Section title + optional description and right-side action. */
 export function SectionHeader({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {
   return (
     <View style={styles.section}>
@@ -73,7 +75,7 @@ export function SectionHeader({ title, description, action }: { title: string; d
   );
 }
 
-/** Horizontally scrolling filter pills (web `<Tabs>` with counts). */
+/** Horizontally scrolling filter pills. */
 export function FilterBar<T extends string>({
   options,
   value,
@@ -92,8 +94,8 @@ export function FilterBar<T extends string>({
   );
 }
 
-/** Soft rounded box (slate-50 info box in the web cards). */
-export function InfoBox({ children, tone = 'backgroundElement' }: { children: ReactNode; tone?: ThemeColor }) {
+/** Soft rounded surface container for supporting details. */
+export function InfoBox({ children, tone = 'surfaceSubtle' }: { children: ReactNode; tone?: ThemeColor }) {
   const theme = useTheme();
   return (
     <View style={[styles.infoBox, { backgroundColor: theme[tone] }]}>
@@ -113,7 +115,7 @@ export function IconTile({ icon, color, background, size = 48 }: { icon: IconNam
 
 export function Divider() {
   const theme = useTheme();
-  return <View style={{ height: StyleSheet.hairlineWidth * 2, backgroundColor: theme.border }} />;
+  return <View style={{ height: 1, backgroundColor: theme.borderSubtle }} />;
 }
 
 const styles = StyleSheet.create({
@@ -123,16 +125,17 @@ const styles = StyleSheet.create({
     gap: 6,
     alignSelf: 'flex-start',
     borderRadius: Radius.full,
-    paddingHorizontal: Spacing.two + 2,
-    paddingVertical: 3,
+    paddingHorizontal: Spacing.md - 2,
+    paddingVertical: Spacing.xs,
   },
-  dot: { width: 6, height: 6, borderRadius: 3 },
-  infoRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
-  infoLabel: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 },
+  badgeText: { fontWeight: '600' },
+  dot: { width: 7, height: 7, borderRadius: 4 },
+  infoRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.sm },
+  infoLabel: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm - 2, flexShrink: 1 },
   infoValue: { textAlign: 'right', flexShrink: 1 },
-  section: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: Spacing.three, flexWrap: 'wrap' },
+  section: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: Spacing.md, flexWrap: 'wrap' },
   sectionText: { flex: 1, minWidth: 200, gap: 2 },
-  filterBar: { gap: Spacing.two, paddingVertical: Spacing.one },
-  infoBox: { borderRadius: Radius.md, padding: Spacing.three - 4, gap: Spacing.two },
-  tile: { borderRadius: Radius.lg, alignItems: 'center', justifyContent: 'center' },
+  filterBar: { gap: Spacing.sm, paddingVertical: Spacing.xs },
+  infoBox: { borderRadius: Radius.md, borderCurve: 'continuous', padding: Spacing.md, gap: Spacing.sm },
+  tile: { borderRadius: Radius.md, borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center' },
 });

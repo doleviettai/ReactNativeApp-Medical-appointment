@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Pressable, StyleSheet, TextInput, View, type TextInputProps } from 'react-native';
 
-import { Fonts, Radius, Spacing } from '@/shared/theme/theme';
+import { Fonts, MinTouchTarget, Radius, Spacing } from '@/shared/theme/theme';
 import { useTextScale } from '@/shared/theme/text-scale';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Icon, type IconName } from '@/shared/ui/icon';
@@ -17,7 +17,7 @@ export type TextFieldProps = TextInputProps & {
   password?: boolean;
 };
 
-/** Label + input + hint/error — the web app's `<Field>` + `<input>/<textarea>`. */
+/** Label + input + hint/error with clear focus border and >= 44pt touch height. */
 export function TextField({
   label,
   required,
@@ -41,18 +41,27 @@ export function TextField({
       {label ? (
         <ThemedText type="label" themeColor="textSecondary">
           {label}
-          {required ? <ThemedText type="label" themeColor="danger"> *</ThemedText> : null}
+          {required ? (
+            <ThemedText type="label" themeColor="danger">
+              {' '}
+              *
+            </ThemedText>
+          ) : null}
         </ThemedText>
       ) : null}
       <View
         style={[
           styles.box,
           multiline && styles.multiline,
-          { borderColor, backgroundColor: editable ? theme.surface : theme.backgroundElement },
+          {
+            borderColor,
+            borderWidth: focused || error ? 1.5 : 1,
+            backgroundColor: editable ? theme.surface : theme.surfaceSubtle,
+          },
         ]}>
-        {icon ? <Icon name={icon} size={17} color="textTertiary" /> : null}
+        {icon ? <Icon name={icon} size={18} color={focused ? 'primary' : 'textTertiary'} /> : null}
         <TextInput
-          accessibilityLabel={label}
+          accessibilityLabel={label ?? rest.placeholder}
           {...rest}
           editable={editable}
           multiline={multiline}
@@ -74,7 +83,8 @@ export function TextField({
             accessibilityRole="button"
             accessibilityLabel={hidden ? 'Hiện mật khẩu' : 'Ẩn mật khẩu'}
             onPress={() => setHidden((h) => !h)}
-            hitSlop={10}>
+            hitSlop={10}
+            style={styles.eyeBtn}>
             <Icon name={hidden ? 'eye-outline' : 'eye-off-outline'} size={18} color="textTertiary" />
           </Pressable>
         ) : null}
@@ -89,17 +99,18 @@ export function TextField({
 }
 
 const styles = StyleSheet.create({
-  field: { gap: Spacing.one + 2 },
+  field: { gap: Spacing.xs + 2 },
   box: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.two,
-    borderWidth: 1,
+    gap: Spacing.sm,
     borderRadius: Radius.md,
-    paddingHorizontal: Spacing.three - 4,
-    minHeight: 46,
+    borderCurve: 'continuous',
+    paddingHorizontal: Spacing.md,
+    minHeight: MinTouchTarget + 4,
   },
-  multiline: { alignItems: 'flex-start', paddingVertical: Spacing.two },
-  input: { flex: 1, fontSize: 15, fontFamily: Fonts.sans, paddingVertical: Spacing.two },
-  multilineInput: { minHeight: 84 },
+  multiline: { alignItems: 'flex-start', paddingVertical: Spacing.sm },
+  input: { flex: 1, fontSize: 15, fontFamily: Fonts.sans, paddingVertical: Spacing.sm },
+  multilineInput: { minHeight: 88 },
+  eyeBtn: { minWidth: 32, minHeight: 32, alignItems: 'center', justifyContent: 'center' },
 });

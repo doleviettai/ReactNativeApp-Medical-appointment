@@ -1,16 +1,17 @@
-import { ActivityIndicator, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 
-import { Radius, Spacing, type ThemeColor } from '@/shared/theme/theme';
+import { MinTouchTarget, Radius, Spacing, type ThemeColor } from '@/shared/theme/theme';
 import { useTextScale } from '@/shared/theme/text-scale';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Icon, type IconName } from '@/shared/ui/icon';
 import { ThemedText } from '@/shared/ui/themed-text';
 
-type Variant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'success' | 'onPrimary';
+type Variant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'success' | 'onPrimary' | 'soft';
 type Size = 'sm' | 'md' | 'lg';
 
 const VARIANT: Record<Variant, { bg: ThemeColor | 'transparent'; fg: ThemeColor; border?: ThemeColor }> = {
   primary: { bg: 'primary', fg: 'onPrimary' },
+  soft: { bg: 'primarySoft', fg: 'primary' },
   success: { bg: 'success', fg: 'onPrimary' },
   danger: { bg: 'danger', fg: 'onPrimary' },
   secondary: { bg: 'surface', fg: 'text', border: 'border' },
@@ -19,9 +20,9 @@ const VARIANT: Record<Variant, { bg: ThemeColor | 'transparent'; fg: ThemeColor;
 };
 
 const SIZE: Record<Size, { height: number; paddingHorizontal: number; icon: number }> = {
-  sm: { height: 36, paddingHorizontal: Spacing.three - 4, icon: 15 },
-  md: { height: 44, paddingHorizontal: Spacing.three, icon: 17 },
-  lg: { height: 50, paddingHorizontal: Spacing.four, icon: 18 },
+  sm: { height: 40, paddingHorizontal: Spacing.md, icon: 16 },
+  md: { height: MinTouchTarget, paddingHorizontal: Spacing.lg, icon: 18 },
+  lg: { height: 50, paddingHorizontal: Spacing.xl, icon: 19 },
 };
 
 export type ButtonProps = {
@@ -63,17 +64,19 @@ export function Button({
       accessibilityState={{ disabled: !!inactive, busy: !!loading }}
       disabled={inactive}
       onPress={onPress}
-      hitSlop={size === 'sm' ? 6 : 0}
-      style={({ pressed }) => [
+      hitSlop={size === 'sm' ? { top: 4, bottom: 4, left: 4, right: 4 } : undefined}
+      style={({ pressed, hovered }) => [
         styles.base,
+        Platform.OS === 'web' && !inactive && styles.pointer,
         {
           // minHeight (not height) so larger text can grow the button instead of clipping it.
-          minHeight: s.height * scale,
+          minHeight: Math.max(size === 'sm' ? 40 : MinTouchTarget, Math.round(s.height * scale)),
           paddingHorizontal: s.paddingHorizontal,
           backgroundColor: v.bg === 'transparent' ? 'transparent' : theme[v.bg],
           borderColor: v.border ? theme[v.border] : 'transparent',
         },
         fullWidth && styles.fullWidth,
+        Platform.OS === 'web' && hovered && !inactive && styles.hovered,
         pressed && !inactive && styles.pressed,
         inactive && styles.disabled,
         style,
@@ -82,23 +85,35 @@ export function Button({
         {loading ? (
           <ActivityIndicator size="small" color={theme[v.fg]} />
         ) : icon ? (
-          <Icon name={icon} size={s.icon * scale} color={v.fg} />
+          <Icon name={icon} size={Math.round(s.icon * scale)} color={v.fg} />
         ) : null}
-        <ThemedText type="label" themeColor={v.fg} numberOfLines={scale > 1 ? 2 : 1} style={[styles.text, size === 'lg' && styles.lgText]}>
+        <ThemedText
+          type="label"
+          themeColor={v.fg}
+          numberOfLines={scale > 1 ? 2 : 1}
+          style={[styles.text, size === 'lg' && styles.lgText]}>
           {title}
         </ThemedText>
-        {iconRight && !loading ? <Icon name={iconRight} size={s.icon * scale} color={v.fg} /> : null}
+        {iconRight && !loading ? <Icon name={iconRight} size={Math.round(s.icon * scale)} color={v.fg} /> : null}
       </View>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  base: { borderRadius: Radius.md, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two, paddingVertical: 4 },
+  base: {
+    borderRadius: Radius.md,
+    borderCurve: 'continuous',
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, paddingVertical: Spacing.xs },
   text: { flexShrink: 1, textAlign: 'center' },
   fullWidth: { alignSelf: 'stretch' },
-  pressed: { opacity: 0.85 },
-  disabled: { opacity: 0.5 },
+  pressed: { opacity: 0.84 },
+  hovered: { opacity: 0.92 },
+  pointer: { cursor: 'pointer' },
+  disabled: { opacity: 0.45 },
   lgText: { fontSize: 15 },
 });

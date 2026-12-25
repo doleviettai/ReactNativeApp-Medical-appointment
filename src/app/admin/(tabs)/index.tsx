@@ -8,6 +8,7 @@ import { useAdminAction, useAdminSnapshot } from '@/features/admin/hooks/use-adm
 import { adminDashboard } from '@/features/admin/model/admin-selectors';
 import { AdminAppointmentRow, CancelDialog, Section } from '@/features/admin/ui/admin-parts';
 import { ERROR_MESSAGE, WEEKDAY_LONG, WEEKDAY_MINI } from '@/shared/i18n/vi';
+import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
 import { Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { BarList, ColumnChart, Legend } from '@/shared/ui/bar-chart';
@@ -24,6 +25,7 @@ const openAppointment = (id: string) => router.push({ pathname: '/admin/appointm
 export default function AdminDashboardScreen() {
   const theme = useTheme();
   const toast = useToast();
+  const { isDesktop } = useResponsiveLayout();
   const { data, loading, error, reload } = useAdminSnapshot();
   const confirm = useAdminAction('adminConfirm');
   const cancel = useAdminAction('adminCancel');
@@ -44,8 +46,8 @@ export default function AdminDashboardScreen() {
   return (
     <Screen scroll refreshControl={<RefreshControl refreshing={loading} onRefresh={reload} />}>
       <View>
-        <ThemedText type="caption" themeColor="primary">
-          TỔNG QUAN
+        <ThemedText type="label" themeColor="primary">
+          Tổng quan quản trị
         </ThemedText>
         <ThemedText type="title">Hôm nay</ThemedText>
         <ThemedText themeColor="textSecondary">
@@ -89,29 +91,35 @@ export default function AdminDashboardScreen() {
         />
       </View>
 
-      <Section
-        title="Lịch hẹn 7 ngày gần đây"
-        subtitle={`${fmtDate(d.last7[0]?.date)} – ${fmtDate(d.today)} · Tổng ${d.last7Total} lịch hẹn`}>
-        <Legend
-          items={[
-            ['Lịch hẹn', theme.primary],
-            ['Đã khám', theme.accent],
-          ]}
-        />
-        <ColumnChart
-          accessibilityLabel="Số lịch hẹn theo ngày trong 7 ngày gần đây"
-          data={d.last7.map((b) => ({
-            key: b.date,
-            label: `${WEEKDAY_MINI[weekdayOf(b.date)]} ${fmtShortDate(b.date).slice(0, 2)}`,
-            value: b.total,
-            inner: b.completed,
-          }))}
-        />
-      </Section>
+      <View style={isDesktop ? styles.chartsRow : styles.chartsStack}>
+        <View style={styles.flex}>
+          <Section
+            title="Lịch hẹn 7 ngày gần đây"
+            subtitle={`${fmtDate(d.last7[0]?.date)} – ${fmtDate(d.today)} · Tổng ${d.last7Total} lịch hẹn`}>
+            <Legend
+              items={[
+                ['Lịch hẹn', theme.primary],
+                ['Đã khám', theme.accent],
+              ]}
+            />
+            <ColumnChart
+              accessibilityLabel="Số lịch hẹn theo ngày trong 7 ngày gần đây"
+              data={d.last7.map((b) => ({
+                key: b.date,
+                label: `${WEEKDAY_MINI[weekdayOf(b.date)]} ${fmtShortDate(b.date).slice(0, 2)}`,
+                value: b.total,
+                inner: b.completed,
+              }))}
+            />
+          </Section>
+        </View>
 
-      <Section title="Phân bổ theo chuyên khoa" subtitle="Khối lượng lịch khám">
-        <BarList data={d.bySpecialty.slice(0, 5).map((s) => ({ key: s.id, label: s.name, value: s.value }))} />
-      </Section>
+        <View style={styles.flex}>
+          <Section title="Phân bổ theo chuyên khoa" subtitle="Khối lượng lịch khám">
+            <BarList data={d.bySpecialty.slice(0, 5).map((s) => ({ key: s.id, label: s.name, value: s.value }))} />
+          </Section>
+        </View>
+      </View>
 
       <Section
         title="Lịch hẹn chờ duyệt"
@@ -164,5 +172,8 @@ export default function AdminDashboardScreen() {
 }
 
 const styles = StyleSheet.create({
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two + 2 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.md },
+  chartsRow: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.lg },
+  chartsStack: { gap: Spacing.lg },
+  flex: { flex: 1 },
 });

@@ -1,22 +1,23 @@
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
 
-import { Radius, Spacing } from '@/shared/theme/theme';
+import { Radius, Spacing, statusPalette, type StatusTone } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { ThemedText } from '@/shared/ui/themed-text';
 
-/** Small static tag, e.g. specialty name. */
-export function Chip({ label }: { label: string }) {
+/** Small static tag, e.g. specialty name or availability pill. */
+export function Chip({ label, tone }: { label: string; tone?: StatusTone }) {
   const theme = useTheme();
+  const palette = tone ? statusPalette(theme, tone) : { bg: theme.primarySoft, text: theme.primary, dot: theme.primary };
   return (
-    <View style={[styles.tag, { backgroundColor: theme.primarySoft }]}>
-      <ThemedText type="smallBold" themeColor="primary" numberOfLines={1} style={styles.tagText}>
+    <View style={[styles.tag, { backgroundColor: palette.bg }]}>
+      <ThemedText type="caption" style={[styles.tagText, { color: palette.text }]} numberOfLines={1}>
         {label}
       </ThemedText>
     </View>
   );
 }
 
-/** Selectable pill used for filters (specialties, status tabs). */
+/** Selectable pill used for filters (specialties, status tabs). Touch target >= 44pt via height + hitSlop. */
 export function FilterChip({
   label,
   selected,
@@ -34,23 +35,39 @@ export function FilterChip({
       accessibilityRole="button"
       accessibilityState={{ selected }}
       onPress={onPress}
-      hitSlop={5}
-      style={[
+      hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+      style={({ pressed, hovered }) => [
         styles.filter,
+        Platform.OS === 'web' && styles.pointer,
         {
-          backgroundColor: selected ? theme.primary : theme.backgroundElement,
+          backgroundColor: selected ? theme.primary : hovered && Platform.OS === 'web' ? theme.surfaceSubtle : theme.surface,
+          borderColor: selected ? theme.primary : hovered && Platform.OS === 'web' ? theme.primary : theme.border,
+          opacity: pressed ? 0.85 : 1,
         },
       ]}>
-      <ThemedText type="label" themeColor={selected ? 'onPrimary' : 'textSecondary'}>
+      <ThemedText type="smallBold" themeColor={selected ? 'onPrimary' : 'textSecondary'}>
         {label}
-        {count !== undefined ? ` · ${count}` : ''}
+        {count !== undefined ? ` (${count})` : ''}
       </ThemedText>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  tag: { alignSelf: 'flex-start', borderRadius: Radius.full, paddingHorizontal: Spacing.two + 2, paddingVertical: 2 },
-  tagText: { fontSize: 12 },
-  filter: { borderRadius: Radius.full, paddingHorizontal: Spacing.three - 2, paddingVertical: Spacing.two - 1, minHeight: 34, justifyContent: 'center' },
+  tag: {
+    alignSelf: 'flex-start',
+    borderRadius: Radius.full,
+    paddingHorizontal: Spacing.md - 2,
+    paddingVertical: Spacing.xs,
+  },
+  tagText: { fontWeight: '600' },
+  filter: {
+    borderRadius: Radius.full,
+    borderWidth: 1,
+    paddingHorizontal: Spacing.md + 2,
+    paddingVertical: Spacing.sm,
+    minHeight: 40,
+    justifyContent: 'center',
+  },
+  pointer: { cursor: 'pointer' },
 });

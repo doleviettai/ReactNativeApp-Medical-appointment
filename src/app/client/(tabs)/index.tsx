@@ -1,172 +1,455 @@
 import { router } from 'expo-router';
-import { Linking, Pressable, StyleSheet, View } from 'react-native';
+import { Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { env } from '@/core/config/env';
 import { fmtDate, timeLabel, weekdayOf } from '@/core/utils/format';
+import { usePatientMedications } from '@/features/medications/hooks/use-medications';
 import { usePatientAppointments } from '@/features/patient/hooks/use-patient';
 import { nextAppointment } from '@/features/patient/model/patient-selectors';
 import { useProfile } from '@/features/profile/hooks/use-profile';
-import { PATIENT_STATUS_HELP, WEEKDAY_LONG } from '@/shared/i18n/vi';
+import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
+import { PATIENT_STATUS_HELP, STATUS_META, WEEKDAY_LONG } from '@/shared/i18n/vi';
+import { useOffline } from '@/shared/offline/offline-context';
 import { useSession } from '@/shared/session/session';
-import { Radius, Spacing, type ThemeColor } from '@/shared/theme/theme';
+import { Radius, Spacing, statusPalette, type StatusTone } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
+import { Avatar } from '@/shared/ui/avatar';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
 import { Skeleton } from '@/shared/ui/feedback';
 import { Icon, type IconName } from '@/shared/ui/icon';
 import { StatusBadge } from '@/shared/ui/misc';
 import { Screen } from '@/shared/ui/screen';
+import { SyncStatusBanner } from '@/shared/ui/sync-status-banner';
 import { ThemedText } from '@/shared/ui/themed-text';
 
 /**
- * Patient home (web: /client), simplified for older and less experienced phone users:
- * a greeting, the next appointment in large print, and a few big, clearly labelled actions.
- * The web marketing blocks ("Vì sao nên đặt lịch…", 4 feature tiles) are intentionally left out.
+ * Patient home (web: /client):
+ * - Mobile (< 768px): 1-column vertical layout with large touch targets.
+ * - Desktop (>= 1024px): full-width 1280px workspace — top greeting + sync row,
+ *   60/40 main split (upcoming appointment + booking CTA on left, follow-up & support on right),
+ *   and 4-column horizontal quick-service grid.
  */
 export default function ClientHomeScreen() {
   const theme = useTheme();
+  const { isDesktop } = useResponsiveLayout();
   const { user } = useSession();
+  const { isOnline, patientBundle } = useOffline();
   const { data: profile } = useProfile(user?.id ?? '');
   const { data: appointments, loading } = usePatientAppointments(user?.id);
-  const upcoming = appointments ? nextAppointment(appointments) : null;
+  const { data: medsData } = usePatientMedications(user?.id);
+
+  const effectiveAppointments = !isOnline && patientBundle ? patientBundle.upcomingAppointments : appointments;
+  const upcoming = effectiveAppointments ? nextAppointment(effectiveAppointments) : null;
+  const pendingFollowUp = (!isOnline && patientBundle ? patientBundle.followUps : (medsData?.followUps ?? [])).find(
+    (f) => f.status === 'pending',
+  );
   const name = (profile?.full_name || user?.full_name || '').trim().split(' ').slice(-1)[0];
+
+  const upcomingSection = loading && !appointments ? (
+    <Skeleton height={180} radius={Radius.lg} />
+  ) : upcoming ? (
+    <Card
+      accent={statusPalette(theme, STATUS_META[upcoming.appointment.status].tone).dot}
+      style={styles.upcomingCard}
+      onPress={() => router.navigate('/client/appointments')}
+      accessibilityLabel="Xem chi tiết lịch khám sắp tới">
+      <View style={styles.rowBetween}>
+        <ThemedText type="label" themeColor="primary">
+          Lịch khám sắp tới
+        </ThemedText>
+        <StatusBadge status={upcoming.appointment.status} />
+      </View>
+
+      <View style={[styles.scheduleStrip, { backgroundColor: theme.surfaceSubtle, borderColor: theme.borderSubtle }]}>
+        <View style={styles.timeRow}>
+          <Icon name="time-outline" size={20} color="primary" />
+          <ThemedText type="number" themeColor="primary">
+            {timeLabel(upcoming.slot.start_time)}
+          </ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">
+            – {timeLabel(upcoming.slot.end_time)}
+          </ThemedText>
+        </View>
+        <ThemedText type="heading">
+          {WEEKDAY_LONG[weekdayOf(upcoming.slot.slot_date)]}, {fmtDate(upcoming.slot.slot_date)}
+        </ThemedText>
+      </View>
+
+      <View style={styles.doctorRow}>
+        <Avatar name={upcoming.doctor.profile.full_name} url={upcoming.doctor.profile.avatar_url} size={42} />
+        <View style={styles.flex}>
+          <ThemedText type="heading" numberOfLines={1}>
+            {upcoming.doctor.profile.full_name}
+          </ThemedText>
+          <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+            {[upcoming.doctor.specialty?.name, upcoming.doctor.doctor.room ? `Phòng ${upcoming.doctor.doctor.room}` : null]
+              .filter(Boolean)
+              .join(' · ')}
+          </ThemedText>
+        </View>
+        <Icon name="chevron-forward" size={20} color="textTertiary" />
+      </View>
+
+      <ThemedText type="small" themeColor="textSecondary">
+        {PATIENT_STATUS_HELP[upcoming.appointment.status]}
+      </ThemedText>
+    </Card>
+  ) : (
+    <Card style={styles.emptyUpcoming}>
+      <View style={[styles.emptyIcon, { backgroundColor: theme.primarySoft }]}>
+        <Icon name="calendar-outline" size={26} color="primary" />
+      </View>
+      <View style={styles.flex}>
+        <ThemedText type="heading">Chưa có lịch khám sắp tới</ThemedText>
+        <ThemedText type="small" themeColor="textSecondary">
+          Đặt lịch khám trực tuyến nhanh chóng chỉ với 3 bước.
+        </ThemedText>
+      </View>
+    </Card>
+  );
+
+  const followUpCard = pendingFollowUp ? (
+    <Card
+      accent={theme.warning}
+      style={styles.followUpCard}
+      onPress={() => router.push('/client/medications')}
+      accessibilityLabel="Xem nhắc tái khám">
+      <View style={styles.rowBetween}>
+        <View style={styles.row}>
+          <Icon name="alarm-outline" size={18} color="warning" />
+          <ThemedText type="heading" themeColor="warningText">
+            Nhắc tái khám · {fmtDate(pendingFollowUp.recommended_date)}
+          </ThemedText>
+        </View>
+        <Icon name="chevron-forward" size={18} color="warning" />
+      </View>
+      <ThemedText type="small" themeColor="textSecondary">
+        {pendingFollowUp.reason} Chạm để chọn khung giờ tái khám phù hợp.
+      </ThemedText>
+    </Card>
+  ) : isDesktop ? (
+    <Card style={styles.followUpCard}>
+      <View style={styles.row}>
+        <Icon name="checkmark-circle-outline" size={18} color="success" />
+        <ThemedText type="heading">Nhắc tái khám & Đơn thuốc</ThemedText>
+      </View>
+      <ThemedText type="small" themeColor="textSecondary">
+        Hiện chưa có lịch nhắc tái khám nào cần xử lý. Bạn có thể xem lại đơn thuốc và lịch uống thuốc bất cứ lúc nào.
+      </ThemedText>
+      <Button
+        title="Xem đơn thuốc"
+        variant="soft"
+        size="sm"
+        icon="medkit-outline"
+        onPress={() => router.push('/client/medications')}
+      />
+    </Card>
+  ) : null;
+
+  const secondaryRows = (
+    <View style={styles.secondaryList}>
+      <CompactRow
+        icon="layers-outline"
+        title="Danh mục chuyên khoa"
+        subtitle="Tìm bác sĩ theo từng chuyên khoa"
+        onPress={() => router.push('/client/specialties')}
+      />
+      {env.clinicPhone ? (
+        <CompactRow
+          icon="call-outline"
+          title="Tổng đài hỗ trợ phòng khám"
+          subtitle={`Gọi trực tiếp ${env.clinicPhone}`}
+          onPress={() => Linking.openURL(`tel:${env.clinicPhone.replace(/\s/g, '')}`)}
+        />
+      ) : null}
+    </View>
+  );
+
+  const quickServices = (
+    <View style={styles.section}>
+      <ThemedText type="heading">Tiện ích khám bệnh</ThemedText>
+      <View style={styles.grid}>
+        <ServiceTile
+          icon="people-outline"
+          tone="info"
+          title="Đội ngũ bác sĩ"
+          subtitle="Chuyên khoa & giá khám"
+          isDesktop={isDesktop}
+          onPress={() => router.push('/client/doctors')}
+        />
+        <ServiceTile
+          icon="calendar-outline"
+          tone="success"
+          title="Lịch hẹn của tôi"
+          subtitle="Theo dõi & check-in QR"
+          isDesktop={isDesktop}
+          onPress={() => router.navigate('/client/appointments')}
+        />
+        <ServiceTile
+          icon="medkit-outline"
+          tone="purple"
+          title="Đơn thuốc"
+          subtitle="Nhắc uống & tái khám"
+          isDesktop={isDesktop}
+          onPress={() => router.push('/client/medications')}
+        />
+        <ServiceTile
+          icon="map-outline"
+          tone="warning"
+          title="Chi nhánh"
+          subtitle="Bản đồ & chỉ đường"
+          isDesktop={isDesktop}
+          onPress={() => router.push('/client/branches')}
+        />
+      </View>
+    </View>
+  );
 
   return (
     <Screen scroll>
-      <View style={styles.greeting}>
-        <ThemedText type="title">Xin chào{name ? `, ${name}` : ''}!</ThemedText>
-        <ThemedText themeColor="textSecondary">Bạn muốn làm gì hôm nay?</ThemedText>
-      </View>
-
-      {loading && !appointments ? (
-        <Skeleton height={170} />
-      ) : upcoming ? (
-        <Card accent={theme.primary} style={styles.next} onPress={() => router.navigate('/client/appointments')} accessibilityLabel="Xem lịch hẹn sắp tới">
-          <View style={styles.between}>
-            <ThemedText type="heading" themeColor="primary">
-              Lịch khám sắp tới
-            </ThemedText>
-            <StatusBadge status={upcoming.appointment.status} />
+      {/* Top Row: Greeting + Sync Status */}
+      {isDesktop ? (
+        <View style={styles.desktopTopRow}>
+          <View style={styles.greeting}>
+            <ThemedText type="title">Xin chào{name ? `, ${name}` : ''}</ThemedText>
+            <ThemedText themeColor="textSecondary">Chăm sóc sức khỏe chủ động cùng ClinicCare</ThemedText>
           </View>
-          <ThemedText type="subtitle">
-            {WEEKDAY_LONG[weekdayOf(upcoming.slot.slot_date)]}, {fmtDate(upcoming.slot.slot_date)}
-          </ThemedText>
-          <View style={styles.row}>
-            <Icon name="time" size={24} color="primary" />
-            <ThemedText type="number" themeColor="primary">
-              {timeLabel(upcoming.slot.start_time)}
-            </ThemedText>
+          <View style={styles.desktopSyncWrap}>
+            <SyncStatusBanner />
           </View>
-          <ThemedText>
-            {upcoming.doctor.profile.full_name}
-            {upcoming.doctor.specialty ? ` · ${upcoming.doctor.specialty.name}` : ''}
-          </ThemedText>
-          {upcoming.doctor.doctor.room ? <ThemedText>Phòng khám: {upcoming.doctor.doctor.room}</ThemedText> : null}
-          <ThemedText type="small" themeColor="textSecondary">
-            {PATIENT_STATUS_HELP[upcoming.appointment.status]}
-          </ThemedText>
-        </Card>
+        </View>
       ) : (
-        <Card style={styles.next}>
-          <ThemedText type="heading">Bạn chưa có lịch khám nào sắp tới</ThemedText>
-          <ThemedText themeColor="textSecondary">Bấm nút “Đặt lịch khám” bên dưới để hẹn gặp bác sĩ.</ThemedText>
-        </Card>
+        <>
+          <SyncStatusBanner />
+          <View style={styles.greeting}>
+            <ThemedText type="title">Xin chào{name ? `, ${name}` : ''}</ThemedText>
+            <ThemedText themeColor="textSecondary">Chăm sóc sức khỏe chủ động cùng ClinicCare</ThemedText>
+          </View>
+        </>
       )}
 
-      <View style={styles.actions}>
-        <BigAction
-          icon="add-circle"
-          tone="success"
-          title="Đặt lịch khám"
-          subtitle="Chọn bác sĩ, ngày và giờ khám"
-          onPress={() => router.navigate('/client/booking')}
-        />
-        <BigAction
-          icon="calendar"
-          tone="primary"
-          title="Xem lịch hẹn của tôi"
-          subtitle="Xem giờ khám, hủy lịch nếu bận"
-          onPress={() => router.navigate('/client/appointments')}
-        />
-        <BigAction
-          icon="people"
-          tone="purple"
-          title="Xem danh sách bác sĩ"
-          subtitle="Chuyên khoa, kinh nghiệm, giá khám"
-          onPress={() => router.navigate('/client/doctors')}
-        />
-        {env.clinicPhone ? (
-          <BigAction
-            icon="call"
-            tone="warning"
-            title="Gọi phòng khám"
-            subtitle={`Cần giúp đỡ? Gọi ${env.clinicPhone}`}
-            onPress={() => Linking.openURL(`tel:${env.clinicPhone.replace(/\s/g, '')}`)}
+      {/* Main Content Area: 60/40 Split on Desktop, 1-column Stack on Mobile */}
+      {isDesktop ? (
+        <>
+          <View style={styles.desktopMainRow}>
+            <View style={styles.desktopMainLeft}>
+              {upcomingSection}
+              <Button
+                title="Đặt lịch khám ngay"
+                size="lg"
+                icon="add-circle"
+                fullWidth
+                onPress={() => router.navigate('/client/booking')}
+              />
+            </View>
+            <View style={styles.desktopMainRight}>
+              {followUpCard}
+              {secondaryRows}
+            </View>
+          </View>
+          {quickServices}
+        </>
+      ) : (
+        <>
+          {followUpCard}
+          {upcomingSection}
+          <Button
+            title="Đặt lịch khám ngay"
+            size="lg"
+            icon="add-circle"
+            fullWidth
+            onPress={() => router.navigate('/client/booking')}
           />
-        ) : null}
-      </View>
-
-      <Button title="Xem các chuyên khoa" variant="ghost" icon="layers-outline" onPress={() => router.push('/client/specialties')} />
+          {quickServices}
+          {secondaryRows}
+        </>
+      )}
     </Screen>
   );
 }
 
-/** Full-width action row: large icon, one short title and one line of explanation (min 84pt tall). */
-function BigAction({
+function ServiceTile({
   icon,
   tone,
   title,
   subtitle,
+  isDesktop,
   onPress,
 }: {
   icon: IconName;
-  tone: Extract<ThemeColor, 'primary' | 'success' | 'warning' | 'purple'>;
+  tone: StatusTone;
   title: string;
   subtitle: string;
+  isDesktop: boolean;
   onPress: () => void;
 }) {
   const theme = useTheme();
-  const soft = { primary: theme.primarySoft, success: theme.successSoft, warning: theme.warningSoft, purple: theme.purpleSoft }[tone];
+  const palette = statusPalette(theme, tone);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityHint={subtitle}
       onPress={onPress}
-      style={({ pressed }) => [
-        styles.action,
-        { backgroundColor: theme.surface, borderColor: theme.border },
-        pressed && { backgroundColor: soft, borderColor: theme[tone] },
+      style={({ pressed, hovered }) => [
+        styles.tile,
+        isDesktop ? styles.tileDesktop : styles.tileCompact,
+        Platform.OS === 'web' && styles.pointer,
+        {
+          backgroundColor: theme.surface,
+          borderColor: pressed || (Platform.OS === 'web' && hovered) ? palette.dot : theme.border,
+          opacity: pressed ? 0.9 : 1,
+        },
       ]}>
-      <View style={[styles.actionIcon, { backgroundColor: soft }]}>
-        <Icon name={icon} size={32} color={tone} />
+      <View style={[styles.tileIcon, { backgroundColor: palette.bg }]}>
+        <Icon name={icon} size={24} rawColor={palette.dot} />
       </View>
-      <View style={styles.flex}>
-        <ThemedText type="subtitle">{title}</ThemedText>
-        <ThemedText type="small" themeColor="textSecondary">
+      <View style={styles.tileText}>
+        <ThemedText type="heading" numberOfLines={2}>
+          {title}
+        </ThemedText>
+        <ThemedText type="caption" themeColor="textSecondary" numberOfLines={2}>
           {subtitle}
         </ThemedText>
       </View>
-      <Icon name="chevron-forward" size={24} color="textTertiary" />
+    </Pressable>
+  );
+}
+
+function CompactRow({
+  icon,
+  title,
+  subtitle,
+  onPress,
+}: {
+  icon: IconName;
+  title: string;
+  subtitle: string;
+  onPress: () => void;
+}) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      onPress={onPress}
+      style={({ pressed, hovered }) => [
+        styles.compactRow,
+        Platform.OS === 'web' && styles.pointer,
+        {
+          backgroundColor: theme.surface,
+          borderColor: pressed || (Platform.OS === 'web' && hovered) ? theme.primary : theme.border,
+          opacity: pressed ? 0.9 : 1,
+        },
+      ]}>
+      <View style={[styles.compactIcon, { backgroundColor: theme.primarySoft }]}>
+        <Icon name={icon} size={20} color="primary" />
+      </View>
+      <View style={styles.flex}>
+        <ThemedText type="label">{title}</ThemedText>
+        <ThemedText type="caption" themeColor="textSecondary">
+          {subtitle}
+        </ThemedText>
+      </View>
+      <Icon name="chevron-forward" size={18} color="textTertiary" />
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  greeting: { gap: Spacing.one },
-  next: { gap: Spacing.two },
-  between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two, flexWrap: 'wrap' },
-  row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  actions: { gap: Spacing.three - 4 },
-  action: {
+  desktopTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.three,
-    minHeight: 84,
-    padding: Spacing.three,
-    borderRadius: Radius.lg,
-    borderWidth: 1.5,
+    justifyContent: 'space-between',
+    gap: Spacing.xxl,
   },
-  actionIcon: { width: 56, height: 56, borderRadius: Radius.md, alignItems: 'center', justifyContent: 'center' },
+  desktopSyncWrap: {
+    minWidth: 340,
+    maxWidth: 460,
+    flexShrink: 0,
+  },
+  desktopMainRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: Spacing.xxl,
+  },
+  desktopMainLeft: {
+    flex: 3,
+    gap: Spacing.lg,
+    minWidth: 0,
+  },
+  desktopMainRight: {
+    flex: 2,
+    gap: Spacing.md,
+    minWidth: 0,
+  },
+  greeting: { gap: Spacing.xs, flex: 1 },
+  followUpCard: { gap: Spacing.sm },
+  upcomingCard: { gap: Spacing.md },
+  emptyUpcoming: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
+  emptyIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: Radius.md,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  scheduleStrip: {
+    borderRadius: Radius.md,
+    borderCurve: 'continuous',
+    borderWidth: 1,
+    padding: Spacing.md,
+    gap: Spacing.xs,
+  },
+  timeRow: { flexDirection: 'row', alignItems: 'baseline', gap: Spacing.sm },
+  doctorRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
+  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.sm, flexWrap: 'wrap' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm },
+  section: { gap: Spacing.md },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.md },
+  tile: {
+    flexGrow: 1,
+    minHeight: 112,
+    padding: Spacing.lg,
+    borderRadius: Radius.lg,
+    borderCurve: 'continuous',
+    borderWidth: 1,
+    gap: Spacing.md,
+    justifyContent: 'space-between',
+  },
+  tileCompact: { flexBasis: '46%' },
+  tileDesktop: { flexBasis: '22%' },
+  tileIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: Radius.md,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tileText: { gap: 2 },
+  secondaryList: { gap: Spacing.sm },
+  compactRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+    minHeight: 60,
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: Spacing.md,
+    borderRadius: Radius.lg,
+    borderCurve: 'continuous',
+    borderWidth: 1,
+  },
+  compactIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: Radius.sm,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   flex: { flex: 1, gap: 2 },
+  pointer: { cursor: 'pointer' },
 });

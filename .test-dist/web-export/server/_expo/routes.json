@@ -1,0 +1,324 @@
+{
+  "apiRoutes": [],
+  "htmlRoutes": [
+    {
+      "file": "./doctor/(tabs)/index.tsx",
+      "page": "/doctor/(tabs)/index",
+      "namedRegex": "^/doctor(?:/\\(tabs\\))?(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./client/(tabs)/index.tsx",
+      "page": "/client/(tabs)/index",
+      "namedRegex": "^/client(?:/\\(tabs\\))?(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/(tabs)/index.tsx",
+      "page": "/admin/(tabs)/index",
+      "namedRegex": "^/admin(?:/\\(tabs\\))?(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./(auth)/index.tsx",
+      "page": "/(auth)/index",
+      "namedRegex": "^(?:/\\(auth\\))?(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/(tabs)/more.tsx",
+      "page": "/admin/(tabs)/more",
+      "namedRegex": "^/admin(?:/\\(tabs\\))?/more(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/slots.tsx",
+      "page": "/admin/slots",
+      "namedRegex": "^/admin/slots(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./(auth)/login.tsx",
+      "page": "/(auth)/login",
+      "namedRegex": "^(?:/\\(auth\\))?/login(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./doctor/(tabs)/profile.tsx",
+      "page": "/doctor/(tabs)/profile",
+      "namedRegex": "^/doctor(?:/\\(tabs\\))?/profile(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./doctor/reports.tsx",
+      "page": "/doctor/reports",
+      "namedRegex": "^/doctor/reports(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./client/(tabs)/profile.tsx",
+      "page": "/client/(tabs)/profile",
+      "namedRegex": "^/client(?:/\\(tabs\\))?/profile(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./client/(tabs)/booking.tsx",
+      "page": "/client/(tabs)/booking",
+      "namedRegex": "^/client(?:/\\(tabs\\))?/booking(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./client/doctors.tsx",
+      "page": "/client/doctors",
+      "namedRegex": "^/client/doctors(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/(tabs)/doctors.tsx",
+      "page": "/admin/(tabs)/doctors",
+      "namedRegex": "^/admin(?:/\\(tabs\\))?/doctors(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/reports.tsx",
+      "page": "/admin/reports",
+      "namedRegex": "^/admin/reports(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/profile.tsx",
+      "page": "/admin/profile",
+      "namedRegex": "^/admin/profile(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./doctor/(tabs)/schedule.tsx",
+      "page": "/doctor/(tabs)/schedule",
+      "namedRegex": "^/doctor(?:/\\(tabs\\))?/schedule(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./doctor/(tabs)/patients.tsx",
+      "page": "/doctor/(tabs)/patients",
+      "namedRegex": "^/doctor(?:/\\(tabs\\))?/patients(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./doctor/activity.tsx",
+      "page": "/doctor/activity",
+      "namedRegex": "^/doctor/activity(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./client/navigate.tsx",
+      "page": "/client/navigate",
+      "namedRegex": "^/client/navigate(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./client/branches.tsx",
+      "page": "/client/branches",
+      "namedRegex": "^/client/branches(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/(tabs)/patients.tsx",
+      "page": "/admin/(tabs)/patients",
+      "namedRegex": "^/admin(?:/\\(tabs\\))?/patients(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/accounts.tsx",
+      "page": "/admin/accounts",
+      "namedRegex": "^/admin/accounts(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./(auth)/register.tsx",
+      "page": "/(auth)/register",
+      "namedRegex": "^(?:/\\(auth\\))?/register(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "expo-router/build/views/Sitemap.js",
+      "page": "/_sitemap",
+      "namedRegex": "^/_sitemap(?:/)?$",
+      "routeKeys": {},
+      "generated": true
+    },
+    {
+      "file": "./doctor/reschedule.tsx",
+      "page": "/doctor/reschedule",
+      "namedRegex": "^/doctor/reschedule(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/reschedule.tsx",
+      "page": "/admin/reschedule",
+      "namedRegex": "^/admin/reschedule(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./client/specialties.tsx",
+      "page": "/client/specialties",
+      "namedRegex": "^/client/specialties(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./client/medications.tsx",
+      "page": "/client/medications",
+      "namedRegex": "^/client/medications(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/specialties.tsx",
+      "page": "/admin/specialties",
+      "namedRegex": "^/admin/specialties(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/doctor-form.tsx",
+      "page": "/admin/doctor-form",
+      "namedRegex": "^/admin/doctor\\-form(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./doctor/(tabs)/appointments.tsx",
+      "page": "/doctor/(tabs)/appointments",
+      "namedRegex": "^/doctor(?:/\\(tabs\\))?/appointments(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./client/(tabs)/appointments.tsx",
+      "page": "/client/(tabs)/appointments",
+      "namedRegex": "^/client(?:/\\(tabs\\))?/appointments(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/(tabs)/appointments.tsx",
+      "page": "/admin/(tabs)/appointments",
+      "namedRegex": "^/admin(?:/\\(tabs\\))?/appointments(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/patient-form.tsx",
+      "page": "/admin/patient-form",
+      "namedRegex": "^/admin/patient\\-form(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./doctor/slot-generator.tsx",
+      "page": "/doctor/slot-generator",
+      "namedRegex": "^/doctor/slot\\-generator(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/specialty-form.tsx",
+      "page": "/admin/specialty-form",
+      "namedRegex": "^/admin/specialty\\-form(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/slot-generator.tsx",
+      "page": "/admin/slot-generator",
+      "namedRegex": "^/admin/slot\\-generator(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/doctor-absence.tsx",
+      "page": "/admin/doctor-absence",
+      "namedRegex": "^/admin/doctor\\-absence(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/appointment-new.tsx",
+      "page": "/admin/appointment-new",
+      "namedRegex": "^/admin/appointment\\-new(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./doctor/professional-form.tsx",
+      "page": "/doctor/professional-form",
+      "namedRegex": "^/doctor/professional\\-form(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./admin/no-show-analytics.tsx",
+      "page": "/admin/no-show-analytics",
+      "namedRegex": "^/admin/no\\-show\\-analytics(?:/)?$",
+      "routeKeys": {}
+    },
+    {
+      "file": "./doctor/patient/[id].tsx",
+      "page": "/doctor/patient/[id]",
+      "namedRegex": "^/doctor/patient/(?<id>[^/]+?)(?:/)?$",
+      "routeKeys": {
+        "id": "id"
+      }
+    },
+    {
+      "file": "./doctor/appointment/[id].tsx",
+      "page": "/doctor/appointment/[id]",
+      "namedRegex": "^/doctor/appointment/(?<id>[^/]+?)(?:/)?$",
+      "routeKeys": {
+        "id": "id"
+      }
+    },
+    {
+      "file": "./client/doctor/[id].tsx",
+      "page": "/client/doctor/[id]",
+      "namedRegex": "^/client/doctor/(?<id>[^/]+?)(?:/)?$",
+      "routeKeys": {
+        "id": "id"
+      }
+    },
+    {
+      "file": "./admin/patient/[id].tsx",
+      "page": "/admin/patient/[id]",
+      "namedRegex": "^/admin/patient/(?<id>[^/]+?)(?:/)?$",
+      "routeKeys": {
+        "id": "id"
+      }
+    },
+    {
+      "file": "./admin/doctor/[id].tsx",
+      "page": "/admin/doctor/[id]",
+      "namedRegex": "^/admin/doctor/(?<id>[^/]+?)(?:/)?$",
+      "routeKeys": {
+        "id": "id"
+      }
+    },
+    {
+      "file": "./admin/appointment/[id].tsx",
+      "page": "/admin/appointment/[id]",
+      "namedRegex": "^/admin/appointment/(?<id>[^/]+?)(?:/)?$",
+      "routeKeys": {
+        "id": "id"
+      }
+    }
+  ],
+  "notFoundRoutes": [
+    {
+      "file": "expo-router/build/views/Unmatched.js",
+      "page": "/+not-found",
+      "namedRegex": "^(?:/(?<notfound>.+?))?(?:/)?$",
+      "routeKeys": {
+        "notfound": "not-found"
+      },
+      "generated": true
+    }
+  ],
+  "redirects": [],
+  "rewrites": [],
+  "assets": {
+    "css": [],
+    "js": [
+      "/_expo/static/js/web/entry-a4e45eee14b0b1077b9e7849c916686e.js"
+    ],
+    "favicon": "/favicon.ico"
+  },
+  "rendering": {
+    "mode": "ssr",
+    "file": "_expo/server/render.js"
+  }
+}

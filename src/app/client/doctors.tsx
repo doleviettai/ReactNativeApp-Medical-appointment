@@ -1,22 +1,24 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { FlatList, RefreshControl, StyleSheet, View } from 'react-native';
 
-import { useDoctors, useSpecialties } from '@/features/patient/hooks/use-patient';
+import { useDoctors, useDoctorsAvailability, useSpecialties } from '@/features/patient/hooks/use-patient';
 import { filterDoctors } from '@/features/patient/model/patient-selectors';
 import { DoctorListCard } from '@/features/patient/ui/doctor-card';
 import { useColumns } from '@/shared/hooks/use-columns';
 import { Spacing } from '@/shared/theme/theme';
 import { Button } from '@/shared/ui/button';
-import { EmptyState, ErrorState, SkeletonList } from '@/shared/ui/feedback';
 import { FilterChip } from '@/shared/ui/chip';
-import { listContentStyle, Screen } from '@/shared/ui/screen';
+import { EmptyState, ErrorState, SkeletonList } from '@/shared/ui/feedback';
+import { Screen, useListContentStyle } from '@/shared/ui/screen';
 import { TextField } from '@/shared/ui/text-field';
+import { ThemedText } from '@/shared/ui/themed-text';
 
-/** FR-05: doctor list with search + specialty filter (web: /client/doctors?specialty=…). */
+/** FR-05: doctor list with search + specialty filter + live availability pill (web: /client/doctors?specialty=…). */
 export default function DoctorsScreen() {
   const params = useLocalSearchParams<{ specialty?: string }>();
-  const columns = useColumns();
+  const columns = useColumns(3);
+  const contentStyle = useListContentStyle();
   const doctors = useDoctors();
   const specialties = useSpecialties();
   const [query, setQuery] = useState('');
@@ -28,6 +30,9 @@ export default function DoctorsScreen() {
     setLastParam(params.specialty);
     setSpecialty(params.specialty ?? 'all');
   }
+
+  const doctorIds = useMemo(() => (doctors.data ?? []).map((c) => c.doctor.id), [doctors.data]);
+  const availability = useDoctorsAvailability(doctorIds);
 
   const filtered = filterDoctors(doctors.data ?? [], specialty, query);
   const filtering = !!query || specialty !== 'all';
@@ -43,7 +48,7 @@ export default function DoctorsScreen() {
         autoCorrect={false}
         clearButtonMode="while-editing"
       />
-      {/* Wrapped (not a horizontal scroller) so every specialty is visible without swiping. */}
+      {/* Wrapped so every specialty is visible without horizontal swiping. */}
       <View style={styles.chips}>
         {[{ id: 'all', name: 'Tất cả' }, ...(specialties.data ?? [])].map((s) => (
           <FilterChip
@@ -57,18 +62,37 @@ export default function DoctorsScreen() {
           />
         ))}
       </View>
+      {doctors.data ? (
+        <View style={styles.resultRow}>
+          <ThemedText type="small" themeColor="textSecondary">
+            Hiển thị <ThemedText type="smallBold">{filtered.length}</ThemedText> bác sĩ
+          </ThemedText>
+          {filtering ? (
+            <Button
+              title="Xóa lọc"
+              variant="ghost"
+              size="sm"
+              onPress={() => {
+                setQuery('');
+                setSpecialty('all');
+                router.setParams({ specialty: undefined });
+              }}
+            />
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 
   return (
     <Screen>
       {doctors.loading && !doctors.data ? (
-        <View style={listContentStyle}>
+        <View style={contentStyle}>
           {header}
-          <SkeletonList count={3} height={220} />
+          <SkeletonList count={3} height={210} />
         </View>
       ) : doctors.error ? (
-        <View style={listContentStyle}>
+        <View style={contentStyle}>
           <ErrorState onRetry={doctors.reload} />
         </View>
       ) : (
@@ -78,14 +102,24 @@ export default function DoctorsScreen() {
           numColumns={columns}
           keyExtractor={(c) => c.doctor.id}
           ListHeaderComponent={header}
-          contentContainerStyle={listContentStyle}
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={contentStyle}
           columnWrapperStyle={columns > 1 ? styles.columns : undefined}
           keyboardShouldPersistTaps="handled"
-          refreshControl={<RefreshControl refreshing={doctors.loading} onRefresh={doctors.reload} />}
+          refreshControl={
+            <RefreshControl
+              refreshing={doctors.loading}
+              onRefresh={() => {
+                doctors.reload();
+                availability.reload();
+              }}
+            />
+          }
           renderItem={({ item }) => (
             <View style={styles.cell}>
               <DoctorListCard
                 card={item}
+                availability={availability.data?.[item.doctor.id]}
                 onDetail={() => router.push({ pathname: '/client/doctor/[id]', params: { id: item.doctor.id } })}
                 onBook={() => router.navigate({ pathname: '/client/booking', params: { doctorId: item.doctor.id } })}
               />
@@ -97,18 +131,19 @@ export default function DoctorsScreen() {
               title="Không tìm thấy bác sĩ phù hợp"
               description={
                 filtering
-                  ? 'Vui lòng thử điều chỉnh lại bộ lọc chuyên khoa hoặc từ khóa tìm kiếm.'
+                  ? 'Thử điều chỉnh lại chuyên khoa hoặc từ khóa tìm kiếm.'
                   : 'Hiện chưa có bác sĩ nào trong hệ thống.'
               }
               action={
                 filtering ? (
                   <Button
-                    title="Xóa bộ lọc tìm kiếm"
+                    title="Xóa bộ lọc"
                     variant="secondary"
-                    size="sm"
+                    size="md"
                     onPress={() => {
                       setQuery('');
                       setSpecialty('all');
+                      router.setParams({ specialty: undefined });
                     }}
                   />
                 ) : undefined
@@ -122,8 +157,9 @@ export default function DoctorsScreen() {
 }
 
 const styles = StyleSheet.create({
-  header: { gap: Spacing.three },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
-  columns: { gap: Spacing.three },
+  header: { gap: Spacing.md },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm },
+  resultRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 36 },
+  columns: { gap: Spacing.lg },
   cell: { flex: 1 },
 });

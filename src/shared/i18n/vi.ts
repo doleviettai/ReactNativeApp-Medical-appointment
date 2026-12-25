@@ -8,19 +8,27 @@ import type { SlotLock, SlotPlanError } from '@/core/domain/slot-rules';
 import type { AppointmentStatus, EventAction, Gender, Role } from '@/core/domain/types';
 import type { AppErrorCode } from '@/core/errors';
 
-export const STATUS_META: Record<AppointmentStatus, { label: string; color: string; bg: string; text: string }> = {
-  pending: { label: 'Chờ duyệt', color: '#F59E0B', bg: '#FEF3C7', text: '#B45309' },
-  confirmed: { label: 'Đã xác nhận', color: '#16A34A', bg: '#DCFCE7', text: '#15803D' },
-  completed: { label: 'Hoàn thành', color: '#64748B', bg: '#F1F5F9', text: '#475569' },
-  cancelled: { label: 'Đã hủy', color: '#DC2626', bg: '#FEE2E2', text: '#B91C1C' },
-  no_show: { label: 'Vắng mặt', color: '#7C3AED', bg: '#EDE9FE', text: '#6D28D9' },
+import type { StatusTone } from '@/shared/theme/theme';
+
+export const STATUS_META: Record<
+  AppointmentStatus,
+  { label: string; tone: StatusTone; color: string; bg: string; text: string }
+> = {
+  pending: { label: 'Chờ duyệt', tone: 'warning', color: '#C97A10', bg: '#FEF5E7', text: '#945706' },
+  confirmed: { label: 'Đã xác nhận', tone: 'success', color: '#0E8A5F', bg: '#E7F7F0', text: '#0A6646' },
+  completed: { label: 'Hoàn thành', tone: 'neutral', color: '#5A6F7D', bg: '#EEF3F6', text: '#3E525F' },
+  cancelled: { label: 'Đã hủy', tone: 'danger', color: '#C93B3B', bg: '#FDECEC', text: '#9E2626' },
+  no_show: { label: 'Vắng mặt', tone: 'purple', color: '#6D4AC4', bg: '#F1ECFC', text: '#5333A3' },
 };
 
-export const DOCTOR_STAGE_META: Record<DoctorStage, { label: string; color: string; bg: string; text: string }> = {
+export const DOCTOR_STAGE_META: Record<
+  DoctorStage,
+  { label: string; tone: StatusTone; color: string; bg: string; text: string }
+> = {
   pending: { ...STATUS_META.pending, label: 'Chờ xác nhận' },
   confirmed: { ...STATUS_META.confirmed, label: 'Sắp khám' },
-  waiting: { label: 'Đã đến · Chờ khám', color: '#0EA5E9', bg: '#E0F2FE', text: '#0369A1' },
-  ongoing: { label: 'Đang khám', color: '#2563EB', bg: '#DBEAFE', text: '#1D4ED8' },
+  waiting: { label: 'Đã đến · Chờ khám', tone: 'info', color: '#0284C7', bg: '#E6F4FE', text: '#0369A1' },
+  ongoing: { label: 'Đang khám', tone: 'info', color: '#0B7A75', bg: '#E6F4F3', text: '#075955' },
   completed: STATUS_META.completed,
   cancelled: STATUS_META.cancelled,
   no_show: STATUS_META.no_show,
@@ -80,6 +88,7 @@ export const SLOT_LOCK_LABEL: Record<SlotLock, string> = {
   BOOKED: 'Khung giờ đã có lịch hẹn nên không thể xóa.',
   HAS_HISTORY: 'Khung giờ còn được tham chiếu bởi lịch hẹn đã hủy.',
   PAST: 'Khung giờ đã qua hoặc đang diễn ra.',
+  ABSENCE_LOCKED: 'Khung giờ đang bị khóa do bác sĩ nghỉ đột xuất.',
 };
 export const WEEKDAY_LONG = ['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
 
@@ -106,6 +115,38 @@ export const ERROR_MESSAGE: Record<AppErrorCode, { title: string; description: s
   ROLE_BLOCKED: {
     title: 'Không thể hạ vai trò',
     description: 'Bác sĩ đã có lịch hẹn. Hãy dùng “Ngừng hoạt động” để giữ lịch sử.',
+  },
+  SLOT_LOCKED: {
+    title: 'Khung giờ đã bị khóa',
+    description: 'Khung giờ này đã bị khóa do bác sĩ nghỉ đột xuất.',
+  },
+  DOCTOR_ABSENT: {
+    title: 'Bác sĩ đang nghỉ',
+    description: 'Không thể đặt hoặc phân công lịch vào thời gian bác sĩ nghỉ.',
+  },
+  DEPOSIT_REQUIRED: {
+    title: 'Yêu cầu đặt cọc trước khi đặt lịch',
+    description: 'Tài khoản thuộc diện yêu cầu đặt cọc theo chính sách chống vắng mặt của phòng khám.',
+  },
+  OFFLINE_NOT_ALLOWED: {
+    title: 'Cần kết nối Internet',
+    description: 'Thao tác này bắt buộc phải được hệ thống máy chủ xác thực trực tuyến.',
+  },
+  DUPLICATE_REQUEST: {
+    title: 'Yêu cầu đã được xử lý',
+    description: 'Hệ thống đã ghi nhận yêu cầu này trước đó và ngăn gửi trùng.',
+  },
+  INVALID_COORDINATES: {
+    title: 'Tọa độ không hợp lệ',
+    description: 'Vĩ độ phải từ -90 đến 90 và kinh độ phải từ -180 đến 180.',
+  },
+  PRESCRIPTION_SCHEDULE_INCOMPLETE: {
+    title: 'Đơn thuốc chưa có giờ uống cụ thể',
+    description: 'Bác sĩ chưa kê rõ các khung giờ uống thuốc nên hệ thống không tự suy đoán lịch nhắc.',
+  },
+  NETWORK_ERROR: {
+    title: 'Mất kết nối mạng',
+    description: 'Không thể kết nối máy chủ. Thao tác sẽ được lưu vào hàng đợi đồng bộ.',
   },
   UNKNOWN: { title: 'Đã có lỗi xảy ra', description: 'Vui lòng thử lại.' },
 };

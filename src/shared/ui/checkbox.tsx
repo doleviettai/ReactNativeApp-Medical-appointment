@@ -6,12 +6,25 @@ import { Icon } from '@/shared/ui/icon';
 import { ThemedText } from '@/shared/ui/themed-text';
 
 /** Accessible checkbox (no built-in checkbox in React Native). */
-export function Checkbox({ label, checked, onChange, error }: { label: string; checked: boolean; onChange: (v: boolean) => void; error?: string }) {
+export function Checkbox({
+  label,
+  checked,
+  onChange,
+  error,
+  accessibilityLabel,
+}: {
+  label?: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  error?: string;
+  accessibilityLabel?: string;
+}) {
   const theme = useTheme();
   return (
     <View style={styles.wrap}>
       <Pressable
         accessibilityRole="checkbox"
+        accessibilityLabel={accessibilityLabel ?? label}
         accessibilityState={{ checked }}
         onPress={() => onChange(!checked)}
         style={styles.row}
@@ -23,9 +36,11 @@ export function Checkbox({ label, checked, onChange, error }: { label: string; c
           ]}>
           {checked ? <Icon name="checkmark" size={15} color="onPrimary" /> : null}
         </View>
-        <ThemedText type="small" style={styles.label}>
-          {label}
-        </ThemedText>
+        {label ? (
+          <ThemedText type="small" style={styles.label}>
+            {label}
+          </ThemedText>
+        ) : null}
       </Pressable>
       {error ? (
         <ThemedText type="small" themeColor="danger">

@@ -33,6 +33,7 @@ export interface Doctor {
   id: string;
   profile_id: string;
   specialty_id: string;
+  branch_id?: string;
   bio: string;
   room: string;
   years_experience: number;
@@ -44,19 +45,26 @@ export interface Doctor {
 export interface TimeSlot {
   id: string;
   doctor_id: string;
+  branch_id?: string;
   /** `YYYY-MM-DD` (clinic time). */
   slot_date: string;
   /** `HH:mm:ss`. */
   start_time: string;
   end_time: string;
   is_booked: boolean;
+  is_locked?: boolean;
+  locked_reason?: string;
+  absence_id?: string | null;
 }
+
+export type AppointmentPaymentStatus = 'unpaid' | 'deposit_paid' | 'paid' | 'refunded';
 
 export interface Appointment {
   id: string;
   patient_id: string;
   doctor_id: string;
   slot_id: string;
+  branch_id?: string;
   status: AppointmentStatus;
   reason: string;
   doctor_note: string;
@@ -64,6 +72,12 @@ export interface Appointment {
   checked_in_at: string | null;
   started_at: string | null;
   completed_at: string | null;
+  checkin_qr_token?: string;
+  checkin_qr_expires_at?: string | null;
+  payment_status?: AppointmentPaymentStatus;
+  needs_manual_reschedule?: boolean;
+  patient_reselect_required?: boolean;
+  follow_up_of_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -135,3 +149,323 @@ export type PatientRecordInput = Pick<Profile, 'full_name' | 'email' | 'phone' |
 export type ProfessionalInput = Pick<Doctor, 'bio' | 'room' | 'consultation_fee'>;
 
 export type PersonalInput = Pick<Profile, 'full_name' | 'phone' | 'date_of_birth' | 'gender' | 'address'>;
+
+// ============================================================================
+// Feature 1–5 Advanced Domain Types
+// ============================================================================
+
+export interface Branch {
+  id: string;
+  name: string;
+  address: string;
+  latitude: number | null;
+  longitude: number | null;
+  phone: string;
+  emergency_phone: string;
+  operating_hours: string;
+  contact_email: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+// ---------- Feature 2: Doctor Absence & Bulk Reschedule ----------
+
+export type AbsenceSession = 'full_day' | 'morning' | 'afternoon';
+
+export interface DoctorAbsence {
+  id: string;
+  doctor_id: string;
+  branch_id: string;
+  /** `YYYY-MM-DD`. */
+  absence_date: string;
+  session: AbsenceSession;
+  reason: string;
+  status: 'active' | 'reopened';
+  created_by: string;
+  created_at: string;
+  reopened_by: string | null;
+  reopened_at: string | null;
+}
+
+export type AffectedCategory =
+  | 'pending'
+  | 'confirmed'
+  | 'paid'
+  | 'checked_in'
+  | 'ongoing'
+  | 'completed'
+  | 'cancelled';
+
+export type RescheduleStrategy =
+  | 'reassign_doctor'
+  | 'change_slot'
+  | 'notify_patient_reselect'
+  | 'manual_handling';
+
+export interface RescheduleBatchItem {
+  id: string;
+  batch_id: string;
+  appointment_id: string;
+  strategy: RescheduleStrategy;
+  before_doctor_id: string;
+  before_slot_id: string;
+  after_doctor_id: string | null;
+  after_slot_id: string | null;
+  status: 'pending' | 'succeeded' | 'failed' | 'skipped';
+  error_code: string | null;
+  updated_at: string;
+}
+
+export interface RescheduleBatch {
+  id: string;
+  absence_id: string;
+  executed_by: string;
+  reason: string;
+  total_count: number;
+  succeeded_count: number;
+  failed_count: number;
+  created_at: string;
+  items: RescheduleBatchItem[];
+}
+
+export interface SubstituteDoctorSuggestion {
+  doctor: DoctorCard;
+  branchId: string;
+  sameSpecialty: boolean;
+  sameBranch: boolean;
+  availableSlots: TimeSlot[];
+  score: number;
+}
+
+// ---------- Feature 4: Prescriptions, Medication Reminders & Follow-ups ----------
+
+export type PrescriptionStatus = 'active' | 'revised' | 'cancelled';
+
+export interface PrescriptionItem {
+  id: string;
+  prescription_id: string;
+  medication_name: string;
+  strength: string;
+  dosage: string;
+  times_per_day: number;
+  /** Exact `HH:mm` schedule prescribed by doctor (e.g. `['08:00', '12:00', '20:00']`). Empty = doctor did not specify schedule. */
+  intake_times: string[];
+  duration_days: number;
+  instructions: string;
+  /** `YYYY-MM-DD`. */
+  start_date: string;
+  /** `YYYY-MM-DD`. */
+  end_date: string;
+}
+
+export interface Prescription {
+  id: string;
+  appointment_id: string;
+  patient_id: string;
+  doctor_id: string;
+  diagnosis: string;
+  instructions: string;
+  status: PrescriptionStatus;
+  version: number;
+  items: PrescriptionItem[];
+  created_at: string;
+  updated_at: string;
+}
+
+export type MedicationReminderStatus = 'pending' | 'taken' | 'missed' | 'paused' | 'cancelled';
+
+export interface MedicationReminder {
+  id: string;
+  prescription_id: string;
+  prescription_item_id: string;
+  patient_id: string;
+  medication_name: string;
+  dosage: string;
+  /** `YYYY-MM-DD`. */
+  scheduled_date: string;
+  /** `HH:mm`. */
+  scheduled_time: string;
+  timezone: string;
+  status: MedicationReminderStatus;
+  taken_at: string | null;
+  paused_at: string | null;
+  updated_at: string;
+}
+
+export type FollowUpStatus = 'pending' | 'booked' | 'dismissed' | 'cancelled';
+
+export interface FollowUp {
+  id: string;
+  appointment_id: string;
+  patient_id: string;
+  doctor_id: string;
+  specialty_id: string;
+  /** `YYYY-MM-DD`. */
+  recommended_date: string;
+  /** 3 days before recommended_date (`YYYY-MM-DD`). */
+  reminder_date: string;
+  reason: string;
+  status: FollowUpStatus;
+  booked_appointment_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+// ---------- Feature 5: Payments & No-Show Risk Management ----------
+
+export type PaymentStatus = 'pending' | 'paid' | 'failed' | 'refunded';
+export type PaymentType = 'deposit' | 'consultation';
+
+export interface Payment {
+  id: string;
+  appointment_id: string;
+  patient_id: string;
+  amount: number;
+  refunded_amount: number;
+  payment_type: PaymentType;
+  status: PaymentStatus;
+  method: 'card' | 'bank_transfer' | 'cash' | 'ewallet';
+  idempotency_key: string;
+  paid_at: string | null;
+  refunded_at: string | null;
+  created_at: string;
+}
+
+export interface NoShowPolicy {
+  id: string;
+  enabled: boolean;
+  no_show_threshold_count: number;
+  /** Ratio in [0, 1], e.g. 0.25 = 25%. */
+  no_show_threshold_rate: number;
+  deposit_amount_vnd: number;
+  deposit_percent: number;
+  excuse_valid_cancellations: boolean;
+  updated_by: string;
+  updated_at: string;
+}
+
+export interface PatientRiskFlag {
+  patient_id: string;
+  require_deposit: boolean;
+  reason: string;
+  flagged_by: string;
+  flagged_at: string;
+  updated_at: string;
+}
+
+export interface PatientRiskFlagHistory {
+  id: string;
+  patient_id: string;
+  action: 'flagged' | 'unflagged';
+  reason: string;
+  actor_id: string;
+  created_at: string;
+}
+
+// ---------- Cross-cutting: Notifications & Audit Logs ----------
+
+export type NotificationChannel = 'in_app' | 'push' | 'local' | 'sync';
+
+export type NotificationCategory =
+  | 'doctor_absence'
+  | 'appointment_rescheduled'
+  | 'reselect_required'
+  | 'appointment_confirmed'
+  | 'travel_reminder'
+  | 'medication_reminder'
+  | 'follow_up_reminder'
+  | 'no_show_policy'
+  | 'sync_status';
+
+export interface AppNotification {
+  id: string;
+  user_id: string;
+  channel: NotificationChannel;
+  category: NotificationCategory;
+  title: string;
+  body: string;
+  /** Expo Router path, e.g. `/client/appointments` or `/admin/appointment/1001`. */
+  deep_link: string;
+  dedupe_key: string;
+  read_at: string | null;
+  created_at: string;
+}
+
+export type AuditAction =
+  | 'lock_doctor_schedule'
+  | 'reopen_doctor_schedule'
+  | 'reassign_doctor'
+  | 'change_slot'
+  | 'cancel_appointment'
+  | 'create_prescription'
+  | 'update_prescription'
+  | 'cancel_prescription'
+  | 'create_medication_reminder'
+  | 'cancel_medication_reminder'
+  | 'flag_patient_no_show'
+  | 'unflag_patient_no_show'
+  | 'update_no_show_policy'
+  | 'create_follow_up'
+  | 'update_branch';
+
+export interface AuditLog {
+  id: string;
+  actor_id: string;
+  actor_role: Role;
+  action: AuditAction;
+  entity_type: string;
+  entity_id: string;
+  before_data: Record<string, unknown> | null;
+  after_data: Record<string, unknown> | null;
+  reason: string;
+  created_at: string;
+}
+
+// ---------- Feature 1: Offline-First & Background Sync ----------
+
+export type SyncItemStatus = 'pending' | 'syncing' | 'synced' | 'failed';
+
+export type SyncMutationType =
+  | 'book_appointment'
+  | 'cancel_appointment'
+  | 'medication_mark_taken'
+  | 'medication_mark_missed'
+  | 'medication_pause';
+
+export interface SyncQueueItem {
+  id: string;
+  user_id: string;
+  idempotency_key: string;
+  type: SyncMutationType;
+  payload: Record<string, unknown>;
+  status: SyncItemStatus;
+  attempts: number;
+  max_attempts: number;
+  next_retry_at: string | null;
+  last_error: string | null;
+  error_kind: 'network' | 'business' | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OfflinePatientBundle {
+  userId: string;
+  syncedAt: string;
+  upcomingAppointments: AppointmentView[];
+  branches: Branch[];
+  latestPrescriptions: Prescription[];
+  reminders: MedicationReminder[];
+  followUps: FollowUp[];
+  emergencyContacts: { branchName: string; phone: string; emergencyPhone: string; address: string }[];
+}
+
+export interface OfflineDoctorBundle {
+  userId: string;
+  doctorId: string;
+  syncedAt: string;
+  todayDate: string;
+  todayAppointments: AppointmentView[];
+  todaySlots: TimeSlot[];
+  branch: Branch | null;
+}

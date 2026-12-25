@@ -67,7 +67,11 @@ export interface SlotPlan {
   error: SlotPlanError | null;
 }
 
-const isIsoDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && addDays(v, 0) === v;
+const isIsoDate = (v: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+};
 
 /** Expands the form input into concrete slots and flags conflicts with `existing` (same doctor). */
 export function planSlots(input: SlotPlanInput, existing: readonly TimeSlot[], now: Date = new Date()): SlotPlan {
@@ -114,10 +118,11 @@ export function planSlots(input: SlotPlanInput, existing: readonly TimeSlot[], n
 }
 
 /** Why a slot cannot be deleted, or null when it is free to delete. */
-export type SlotLock = 'BOOKED' | 'HAS_HISTORY' | 'PAST';
+export type SlotLock = 'BOOKED' | 'HAS_HISTORY' | 'PAST' | 'ABSENCE_LOCKED';
 
 export function slotLock(slot: TimeSlot, appointments: readonly Pick<Appointment, 'slot_id'>[], now: Date = new Date()): SlotLock | null {
   if (slot.is_booked) return 'BOOKED';
+  if (slot.is_locked) return 'ABSENCE_LOCKED';
   if (appointments.some((a) => a.slot_id === slot.id)) return 'HAS_HISTORY';
   if (slotInstant(slot) <= now.getTime()) return 'PAST';
   return null;
