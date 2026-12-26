@@ -1,7 +1,9 @@
 import { Tabs } from 'expo-router';
 
 import { useSession } from '@/shared/session/session';
+import { needsConfirmation } from '@/core/domain/payment-rules';
 import { useDoctorWorkspace } from '@/features/doctor/hooks/use-doctor';
+import { NotificationBell } from '@/features/notifications/ui/notification-bell';
 import { useTabBarOptions } from '@/shared/hooks/use-tab-bar-options';
 import { Icon } from '@/shared/ui/icon';
 
@@ -10,10 +12,10 @@ export default function DoctorTabs() {
   const options = useTabBarOptions();
   const { user } = useSession();
   const { data } = useDoctorWorkspace(user?.id);
-  const pending = data?.appointments.filter((v) => v.appointment.status === 'pending').length ?? 0;
+  const pending = data?.appointments.filter(needsConfirmation).length ?? 0;
 
   return (
-    <Tabs screenOptions={options}>
+    <Tabs screenOptions={{ ...options, headerRight: () => <NotificationBell href="/doctor/notifications" /> }}>
       <Tabs.Screen
         name="index"
         options={{

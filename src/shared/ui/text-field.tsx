@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Platform, Pressable, StyleSheet, TextInput, View, type TextInputProps } from 'react-native';
+import { useState, type Ref } from 'react';
+import { Platform, Pressable, StyleSheet, TextInput, View, type TextInputInstance, type TextInputProps } from 'react-native';
 
 import { Fonts, MinTouchTarget, Radius, Spacing, Typography } from '@/shared/theme/theme';
 import { useTextScale } from '@/shared/theme/text-scale';
@@ -8,6 +8,8 @@ import { Icon, type IconName } from '@/shared/ui/icon';
 import { ThemedText } from '@/shared/ui/themed-text';
 
 export type TextFieldProps = TextInputProps & {
+  /** Lets the previous field move the keyboard here (`returnKeyType="next"`). */
+  ref?: Ref<TextInputInstance>;
   label?: string;
   required?: boolean;
   hint?: string;
@@ -19,6 +21,7 @@ export type TextFieldProps = TextInputProps & {
 
 /** Label + input + hint/error with clear focus ring, 8px radius, and >= 44pt touch height. */
 export function TextField({
+  ref,
   label,
   required,
   hint,
@@ -66,6 +69,7 @@ export function TextField({
         ]}>
         {icon ? <Icon name={icon} size={18} color={error ? 'danger' : focused ? 'primary' : 'textTertiary'} /> : null}
         <TextInput
+          ref={ref}
           accessibilityLabel={label ?? rest.placeholder}
           {...rest}
           editable={editable}
@@ -131,7 +135,8 @@ const styles = StyleSheet.create({
     minHeight: MinTouchTarget + 2,
   },
   multiline: { alignItems: 'flex-start', paddingVertical: Spacing.sm },
-  input: { flex: 1, minWidth: 0, fontFamily: Fonts.sans, paddingVertical: Spacing.sm },
+  // The box draws the focus ring; a zero-width solid outline replaces the browser's own one (`auto` ignores the width).
+  input: { flex: 1, minWidth: 0, fontFamily: Fonts.sans, paddingVertical: Spacing.sm, outlineStyle: 'solid', outlineWidth: 0 },
   multilineInput: { minHeight: 88 },
   eyeBtn: { minWidth: 36, minHeight: 36, alignItems: 'center', justifyContent: 'center' },
   errorRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.xs },

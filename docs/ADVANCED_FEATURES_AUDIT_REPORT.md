@@ -24,7 +24,7 @@ Phạm vi: Toàn bộ 5 chức năng nâng cao (Frontend, Domain/Repository, Mig
 
 1. **GPS có xác định được vị trí thật không?**
    - **Web**: **CÓ** — sử dụng `navigator.geolocation.getCurrentPosition` và `navigator.geolocation.watchPosition` thực tế (xin quyền đúng thời điểm người dùng nhấn *Bắt đầu dẫn đường GPS*, tắt `clearWatch` ngay khi thoát, xử lý từ chối quyền / timeout / mất tín hiệu / độ chính xác yếu, không hardcode tọa độ giả lập).
-   - **Native (iOS/Android)**: **CHƯA KIỂM THỬ TRÊN THIẾT BỊ THẬT** — hiện chạy trong Expo Go chưa cài native module `expo-location`, nên adapter native (`src/shared/platform/location.ts`) trả về `'unavailable'` trung thực và mở bộ chọn điểm xuất phát thủ công (không giả lập GPS). Để kích hoạt phần cứng GPS trên thiết bị thật iOS/Android, cần cài `npx expo install expo-location` và kiểm thử trên thiết bị/emulator thực.
+   - **Native (iOS/Android)**: **CÓ** — dùng `expo-location` (cài ngày 26/12/2026), chỉ lấy vị trí khi app đang mở. Đã chạy thử trên máy ảo Android (xin quyền, dẫn đường, tắt/bật định vị, chặn quyền); **chưa thử trên điện thoại thật và iPhone**.
 2. **Bản đồ có hiển thị trực tiếp trong app không?**
    - **CÓ** — Đã nâng cấp từ khung chấm tọa độ tĩnh sang bản đồ tương tác thực tế `InAppRouteMap` (`src/shared/ui/in-app-route-map.tsx`) hiển thị tile **OpenStreetMap** và **Carto Voyager** trực tiếp bên trong app bằng `expo-image` + Web Mercator projection (hỗ trợ kéo/pan, zoom `+`/`-` từ 11–18, recenter vị trí hiện tại, fit toàn tuyến đường, chuyển đổi kiểu bản đồ). Đã xác nhận trực tiếp trên `http://localhost:8085/client/navigate`.
 3. **Có tuyến đường và hướng dẫn từng bước không?**
@@ -133,5 +133,5 @@ Phạm vi: Toàn bộ 5 chức năng nâng cao (Frontend, Domain/Repository, Mig
 - **Các giới hạn thực tế còn tồn tại**:
   1. Ứng dụng hiện dùng in-memory repository (`src/core/data/store.ts`) cho dữ liệu demo; reload trình duyệt sẽ làm mới phiên đăng nhập và state in-memory (nhưng dữ liệu offline bundle trên Web vẫn lưu trong IndexedDB).
   2. Chưa có dữ liệu bản đồ/routing tải sẵn offline: khi mất Internet trong lúc dẫn đường, hệ thống hiển thị cảnh báo rõ ràng thay vì giả lập bản đồ/tuyến đường.
-  3. Trên iOS/Android thiết bị thật: cần cài thêm `expo-location`, `expo-notifications`, `expo-speech` và `expo-sqlite` / `expo-secure-store` (qua `npx expo install`) và kiểm thử thực tế trên thiết bị/emulator trước khi phát hành production native.
+  3. Trên iOS/Android: `expo-location`, `expo-speech`, `expo-notifications` và `expo-sqlite` đã được cài; vẫn cần kiểm thử trên điện thoại thật trước khi phát hành.
   4. Public OSRM không cung cấp dữ liệu giao thông (live traffic) trực tiếp; hệ thống luôn đánh dấu `isLiveTraffic: false` và thông báo rõ cho người dùng.

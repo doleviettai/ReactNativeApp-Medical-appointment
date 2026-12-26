@@ -1,11 +1,8 @@
-import { MemoryStorage, type KeyValueStorage } from '@/core/storage/storage';
+import Storage from 'expo-sqlite/kv-store';
 
-/**
- * Native offline storage adapter.
- * Uses MemoryStorage by default (zero extra native binary dependency, works in Expo Go).
- * Replace with `expo-sqlite` or `react-native-mmkv` when building a custom dev client.
- * Never store JWTs or refresh tokens here (use `expo-secure-store` for credentials).
- */
+import type { KeyValueStorage } from '@/core/storage/storage';
+
+/** Native storage for the offline cache, the sync queue and device settings. It survives closing the app. */
 export function createOfflineStorage(): KeyValueStorage {
-  return new MemoryStorage();
+  return Storage;
 }

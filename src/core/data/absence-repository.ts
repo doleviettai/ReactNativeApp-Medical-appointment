@@ -24,6 +24,7 @@ import type {
 } from '../domain/types';
 import { AppError } from '../errors';
 import { fmtDate, timeLabel } from '../utils/format';
+import { isRemote, rpcWrite, sync } from './remote';
 import {
   db,
   delay,
@@ -33,6 +34,7 @@ import {
   logEvent,
   nowIso,
   requireAdmin,
+  setDoctor,
   uid,
   views,
   writeAuditLog,
@@ -61,7 +63,7 @@ export async function previewDoctorAbsence(
   adminId: string,
   input: { doctorId: string; branchId: string; absenceDate: string; session: AbsenceSession },
 ): Promise<AbsencePreview> {
-  await delay(150);
+  await sync(['profiles', 'specialties', 'doctors', 'appointments', 'slots', 'absences', 'branches'], 150);
   requireAdmin(adminId);
   if (!isIsoDate(input.absenceDate)) throw new AppError('VALIDATION');
 
@@ -107,6 +109,19 @@ export async function createDoctorAbsence(
   input: { doctorId: string; branchId: string; absenceDate: string; session: AbsenceSession; reason: string },
   options: { notifyFailureHook?: () => void } = {},
 ): Promise<{ absence: DoctorAbsence; lockedSlotsCount: number; affectedCount: number }> {
+  if (isRemote()) {
+    const result = await rpcWrite<{ absence: DoctorAbsence & { id: number | string }; lockedSlotsCount: number; affectedCount: number }>(
+      'app_admin_create_absence',
+      {
+        p_doctor_id: input.doctorId,
+        p_branch_id: input.branchId || null,
+        p_date: input.absenceDate,
+        p_session: input.session,
+        p_reason: input.reason,
+      },
+    );
+    return { ...result, absence: { ...result.absence, id: String(result.absence.id) } };
+  }
   await delay(250);
   requireAdmin(adminId);
   const reason = input.reason.trim();
@@ -196,6 +211,13 @@ export async function reopenDoctorAbsence(
   absenceId: string,
   reason = 'Mở lại lịch làm việc',
 ): Promise<DoctorAbsence> {
+  if (isRemote()) {
+    await rpcWrite('app_admin_reopen_absence', { p_absence_id: Number(absenceId), p_reason: reason });
+    await sync(['absences']);
+    const reopened = db.absences.find((ab) => ab.id === absenceId);
+    if (!reopened) throw new AppError('NOT_FOUND');
+    return { ...reopened };
+  }
   await delay(200);
   requireAdmin(adminId);
   const absence = db.absences.find((ab) => ab.id === absenceId);
@@ -246,6 +268,17 @@ export async function executeBulkReschedule(
   },
   options: { notifyFailureHook?: () => void } = {},
 ): Promise<RescheduleBatch> {
+  if (isRemote()) {
+    const id = await rpcWrite<number>('app_admin_bulk_reschedule', {
+      p_absence_id: Number(input.absenceId),
+      p_reason: input.reason,
+      p_instructions: input.instructions,
+    });
+    await sync(['batches']);
+    const done = db.rescheduleBatches.find((b) => b.id === String(id));
+    if (!done) throw new AppError('NOT_FOUND');
+    return { ...done, items: done.items.map((i) => ({ ...i })) };
+  }
   await delay(250);
   requireAdmin(adminId);
   const reason = input.reason.trim();
@@ -350,7 +383,7 @@ export async function executeBulkReschedule(
         const oldSlot = db.slots.find((s) => s.id === appt.slot_id);
         if (oldSlot) oldSlot.is_booked = false;
         targetSlot.is_booked = true;
-        appt.doctor_id = targetDoctor.doctor.id;
+        setDoctor(appt, targetDoctor.doctor.id);
         appt.slot_id = targetSlot.id;
         appt.branch_id = targetSlot.branch_id ?? targetDoctor.doctor.branch_id ?? appt.branch_id;
         appt.patient_reselect_required = false;
@@ -403,7 +436,7 @@ export async function executeBulkReschedule(
           category: 'reselect_required',
           title: 'Vui lòng chọn lại khung giờ khám',
           body: `Bác sĩ nghỉ đột xuất. Bạn vui lòng chọn lại khung giờ phù hợp cho lịch hẹn #${appt.id}.`,
-          deepLink: '/client/booking',
+          deepLink: `/client/reschedule?id=${appt.id}`,
           dedupeKey: `reselect-${batchId}-${appt.id}`,
         });
       } else {
@@ -486,7 +519,7 @@ export async function listDoctorAbsences(adminId: string): Promise<{
   absences: DoctorAbsence[];
   batches: RescheduleBatch[];
 }> {
-  await delay(120);
+  await sync(['profiles', 'absences', 'batches'], 120);
   requireAdmin(adminId);
   return {
     absences: db.absences.map((a) => ({ ...a })),

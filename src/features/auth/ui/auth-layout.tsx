@@ -8,14 +8,14 @@ import { Icon } from '@/shared/ui/icon';
 import { Screen } from '@/shared/ui/screen';
 import { ThemedText } from '@/shared/ui/themed-text';
 
-/** Brand header + login/register tabs + form card (web `AuthFrame` + `AuthForm` chrome). */
+/** Brand header + login/register tabs + form card (web `AuthFrame` + `AuthForm` chrome). `recover` has no tabs. */
 export function AuthLayout({
   mode,
   title,
   description,
   children,
 }: {
-  mode: 'login' | 'register';
+  mode: 'login' | 'register' | 'recover';
   title: string;
   description: string;
   children: ReactNode;
@@ -37,10 +37,12 @@ export function AuthLayout({
         </View>
 
         <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-          <View style={[styles.tabs, { backgroundColor: theme.backgroundElement }]} accessibilityRole="tablist">
-            <AuthTab href="/login" label="Đăng nhập" active={mode === 'login'} />
-            <AuthTab href="/register" label="Đăng ký" active={mode === 'register'} />
-          </View>
+          {mode === 'recover' ? null : (
+            <View style={[styles.tabs, { backgroundColor: theme.backgroundElement }]} accessibilityRole="tablist">
+              <AuthTab href="/login" label="Đăng nhập" active={mode === 'login'} />
+              <AuthTab href="/register" label="Đăng ký" active={mode === 'register'} />
+            </View>
+          )}
           <View style={styles.heading}>
             <ThemedText type="title">{title}</ThemedText>
             <ThemedText themeColor="textSecondary">{description}</ThemedText>

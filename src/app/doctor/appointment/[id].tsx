@@ -4,12 +4,14 @@ import { Linking, StyleSheet, View } from 'react-native';
 
 import { assertOnlineForCheckIn } from '@/core/data/offline-repository';
 import { allowedDoctorActions, doctorStage } from '@/core/domain/appointment-rules';
-import type { AppointmentEvent, AppointmentView, DoctorAction, DoctorCard, TimeSlot } from '@/core/domain/types';
+import type { AppointmentEvent, AppointmentView, DoctorAction, DoctorCard, ServiceOrder, TimeSlot } from '@/core/domain/types';
 import { errorCode } from '@/core/errors';
 import { addDays, ageOf, clinicDate, fmtDate, timeLabel } from '@/core/utils/format';
 import { useOffline } from '@/shared/offline/offline-context';
 import { useSession } from '@/shared/session/session';
 import { useDoctorAction, useDoctorWorkspace } from '@/features/doctor/hooks/use-doctor';
+import { StaffServiceOrders } from '@/features/billing/ui/service-orders';
+import { ArrivalDialog } from '@/features/check-in/ui/arrival-dialog';
 import { canReschedule } from '@/features/doctor/model/insights';
 import { hasOtherOngoing } from '@/features/doctor/model/workspace';
 import { useCreateFollowUp, useCreatePrescription } from '@/features/medications/hooks/use-medications';
@@ -23,6 +25,8 @@ import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { EventTimeline } from '@/shared/ui/event-timeline';
 import { ErrorState, Notice, SkeletonList } from '@/shared/ui/feedback';
 import { StatusBadge } from '@/shared/ui/misc';
+import { PaymentBadge } from '@/shared/ui/payment-badge';
+import { PriorityBadge } from '@/shared/ui/priority-badge';
 import { Screen } from '@/shared/ui/screen';
 import { TextField } from '@/shared/ui/text-field';
 import { ThemedText } from '@/shared/ui/themed-text';
@@ -59,6 +63,7 @@ export default function DoctorAppointmentDetailScreen() {
       view={view}
       me={data?.me ?? view.doctor}
       all={data?.appointments ?? doctorBundle?.todayAppointments ?? [view]}
+      orders={(data?.orders ?? []).filter((o) => o.appointment_id === view.appointment.id)}
       slots={data?.slots ?? doctorBundle?.todaySlots ?? [view.slot]}
       events={(data?.events ?? []).filter((e) => e.appointment_id === view.appointment.id)}
       userId={user.id}
@@ -66,13 +71,14 @@ export default function DoctorAppointmentDetailScreen() {
   );
 }
 
-type Panel = Extract<DoctorAction, 'complete' | 'cancel' | 'no_show'>;
+type Panel = Extract<DoctorAction, 'complete' | 'cancel' | 'no_show' | 'await_results'>;
 
 function Detail({
   view,
   me,
   all,
   slots,
+  orders,
   events,
   userId,
 }: {
@@ -80,6 +86,7 @@ function Detail({
   me: DoctorCard;
   all: AppointmentView[];
   slots: TimeSlot[];
+  orders: ServiceOrder[];
   events: AppointmentEvent[];
   userId: string;
 }) {
@@ -93,6 +100,7 @@ function Detail({
   const [note, setNote] = useState(a.doctor_note);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [reason, setReason] = useState('');
+  const [arrival, setArrival] = useState<'check-in' | 'priority' | null>(null);
   const [rxDiagnosis, setRxDiagnosis] = useState('');
   const [rxMedName, setRxMedName] = useState('');
   const [rxDosage, setRxDosage] = useState('1 viên/lần');
@@ -100,6 +108,11 @@ function Detail({
   const [rxDays, setRxDays] = useState('5');
   const [followUpDate, setFollowUpDate] = useState(addDays(clinicDate(), 7));
   const [followUpReason, setFollowUpReason] = useState('');
+
+  const canOrder = a.status === 'confirmed' && (!!a.started_at || !!a.awaiting_results_at);
+  const runningServices = orders.filter((o) => o.status === 'accepted');
+  const servicesOpen = orders.some((o) => o.status === 'proposed' || o.status === 'accepted');
+  const feeUnpaid = a.fee_vnd !== 0 && a.payment_status !== 'paid';
 
   const busy = action.pendingId !== null;
   const dirty = note !== a.doctor_note;
@@ -131,10 +144,20 @@ function Detail({
     }
   }
 
+  function openAwaitResults() {
+    setReason(runningServices.map((o) => o.name).join(', ').slice(0, 200));
+    setPanel('await_results');
+  }
+
   const panelText: Record<Panel, { title: string; message: string; tone: 'primary' | 'danger' }> = {
     complete: {
       title: 'Hoàn thành ca khám?',
       message: 'Ghi chú hiện tại sẽ được lưu cùng kết quả hoàn thành. Cần có kết luận trước khi xác nhận.',
+      tone: 'primary',
+    },
+    await_results: {
+      title: 'Tạm dừng để chờ kết quả?',
+      message: 'Bạn có thể khám người khác trong lúc chờ. Ghi chú hiện tại sẽ được lưu.',
       tone: 'primary',
     },
     cancel: { title: 'Hủy lịch hẹn?', message: 'Khung giờ sẽ được mở lại cho bệnh nhân khác.', tone: 'danger' },
@@ -170,7 +193,11 @@ function Detail({
             </View>
           </View>
         </View>
-        <StatusBadge stage={doctorStage(a)} />
+        <View style={styles.actions}>
+          <StatusBadge stage={doctorStage(a)} />
+          <PriorityBadge appointment={a} />
+          <PaymentBadge appointment={a} />
+        </View>
         <View style={styles.schedule}>
           {[
             ['Ngày khám', fmtDate(slot.slot_date)],
@@ -224,15 +251,44 @@ function Detail({
         </View>
       </Card>
 
+      {canOrder || orders.length ? (
+        <Card style={styles.gap}>
+          <ThemedText type="heading">Dịch vụ kỹ thuật</ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">
+            {a.priority === 'emergency' ? 'Cấp cứu: được làm trước, thu tiền sau.' : 'Bệnh nhân đồng ý và trả tiền trước khi làm.'}
+          </ThemedText>
+          <StaffServiceOrders appointment={a} orders={orders} />
+          {canOrder ? (
+            <Button
+              title="Chỉ định dịch vụ"
+              icon="add"
+              variant={orders.length ? 'secondary' : 'primary'}
+              disabled={!isOnline}
+              onPress={() => router.push({ pathname: '/doctor/order-services', params: { id: a.id } })}
+            />
+          ) : null}
+        </Card>
+      ) : null}
+
       <Card style={styles.gap}>
         <ThemedText type="heading">Xử lý lịch hẹn</ThemedText>
         <View style={styles.actions}>
           {allowed.confirm ? <Button title="Xác nhận lịch" disabled={busy} onPress={() => run('confirm', undefined, 'Đã xác nhận lịch hẹn.')} /> : null}
           {allowed.check_in ? (
-            <Button title="Tiếp nhận bệnh nhân" disabled={busy} onPress={() => run('check_in', undefined, 'Đã tiếp nhận bệnh nhân.')} />
+            <Button title="Tiếp nhận bệnh nhân" disabled={busy} onPress={() => (isOnline ? setArrival('check-in') : run('check_in'))} />
           ) : null}
           {allowed.start || allowed.startBlocked ? (
-            <Button title="Bắt đầu khám" disabled={busy || allowed.startBlocked} onPress={() => run('start', undefined, 'Đã bắt đầu khám.')} />
+            <Button
+              title={a.awaiting_results_at ? 'Có kết quả, khám tiếp' : 'Bắt đầu khám'}
+              disabled={busy || allowed.startBlocked}
+              onPress={() => run('start', undefined, a.awaiting_results_at ? 'Đã tiếp tục ca khám.' : 'Đã bắt đầu khám.')}
+            />
+          ) : null}
+          {allowed.await_results ? (
+            <Button title="Chờ kết quả" icon="hourglass-outline" variant="secondary" disabled={busy} onPress={openAwaitResults} />
+          ) : null}
+          {allowed.start || allowed.startBlocked ? (
+            <Button title="Đổi ưu tiên" icon="flag-outline" variant="secondary" disabled={busy || !isOnline} onPress={() => setArrival('priority')} />
           ) : null}
           {allowed.complete ? <Button title="Hoàn thành khám" variant="success" disabled={busy} onPress={() => setPanel('complete')} /> : null}
           {allowed.no_show ? <Button title="Đánh dấu vắng" variant="secondary" disabled={busy} onPress={() => setPanel('no_show')} /> : null}
@@ -247,8 +303,11 @@ function Detail({
           ) : null}
           {allowed.cancel ? <Button title="Hủy lịch" variant="danger" disabled={busy} onPress={() => setPanel('cancel')} /> : null}
         </View>
+        {doctorStage(a) === 'awaiting_results' ? (
+          <Notice tone="info">{`Đang chờ kết quả${a.awaiting_results_note ? `: ${a.awaiting_results_note}` : ''}.`}</Notice>
+        ) : null}
         {allowed.startBlocked ? (
-          <Notice tone="warning">Bạn đang khám một bệnh nhân khác. Hoàn thành ca đó trước khi bắt đầu ca mới.</Notice>
+          <Notice tone="warning">Bạn đang khám một bệnh nhân khác. Hoàn thành ca đó hoặc chuyển sang “Chờ kết quả” trước.</Notice>
         ) : null}
         {finished ? (
           <ThemedText type="small" themeColor="textSecondary">
@@ -378,21 +437,40 @@ function Detail({
           message={panelText[panel].message}
           tone={panelText[panel].tone}
           loading={busy}
-          confirmDisabled={(panel === 'complete' && !note.trim()) || (panel === 'cancel' && !reason.trim())}
-          onClose={() => setPanel(null)}
+          confirmDisabled={(panel === 'complete' && (!note.trim() || servicesOpen)) || (panel === 'cancel' && !reason.trim())}
+          onClose={() => {
+            setPanel(null);
+            setReason('');
+          }}
           onConfirm={() =>
             run(
               panel,
-              panel === 'complete' ? { note } : panel === 'cancel' ? { reason } : undefined,
-              panel === 'complete' ? 'Đã hoàn thành ca khám.' : panel === 'cancel' ? 'Đã hủy lịch hẹn.' : 'Đã đánh dấu vắng mặt.',
+              panel === 'complete' ? { note } : panel === 'cancel' ? { reason } : panel === 'await_results' ? { reason, note } : undefined,
+              { complete: 'Đã hoàn thành ca khám.', cancel: 'Đã hủy lịch hẹn.', no_show: 'Đã đánh dấu vắng mặt.', await_results: 'Đã chuyển sang chờ kết quả.' }[panel],
             )
           }>
           {panel === 'cancel' ? (
             <TextField label="Lý do (bắt buộc)" multiline value={reason} onChangeText={setReason} maxLength={1000} />
           ) : null}
+          {panel === 'await_results' ? (
+            <TextField
+              label="Đang chờ gì? (bệnh nhân sẽ thấy)"
+              placeholder="Ví dụ: Xét nghiệm máu, X-quang phổi"
+              value={reason}
+              onChangeText={setReason}
+              maxLength={200}
+            />
+          ) : null}
+          {panel === 'complete' && servicesOpen ? (
+            <Notice tone="warning" title={ERROR_MESSAGE.SERVICES_OPEN.title}>
+              {ERROR_MESSAGE.SERVICES_OPEN.description}
+            </Notice>
+          ) : null}
+          {panel === 'complete' && feeUnpaid ? <Notice tone="info">Phí khám chưa trả đủ. Nhắc bệnh nhân ra quầy thu ngân.</Notice> : null}
           {panel === 'complete' && !note.trim() ? <Notice tone="warning">Nhập ghi chú/kết luận khám trước khi hoàn thành.</Notice> : null}
         </ConfirmDialog>
       ) : null}
+      {arrival ? <ArrivalDialog key={arrival} view={view} mode={arrival} onClose={() => setArrival(null)} /> : null}
     </Screen>
   );
 }

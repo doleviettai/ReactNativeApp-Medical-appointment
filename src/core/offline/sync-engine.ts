@@ -69,38 +69,6 @@ export function evaluateCheckinQr(
   };
 }
 
-/** Deterministic 11x11 binary QR-like visual matrix derived from the server token (for cross-platform RN rendering). */
-export function buildQrMatrix(token: string, size = 11): boolean[][] {
-  let hash = 2166136261;
-  for (let i = 0; i < token.length; i++) {
-    hash ^= token.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  const grid: boolean[][] = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
-  const setFinder = (r0: number, c0: number) => {
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 3; c++) {
-        grid[r0 + r][c0 + c] = r === 0 || r === 2 || c === 0 || c === 2 || (r === 1 && c === 1);
-      }
-    }
-  };
-  setFinder(0, 0);
-  setFinder(0, size - 3);
-  setFinder(size - 3, 0);
-
-  let state = hash >>> 0;
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      const inFinder =
-        (r < 3 && c < 3) || (r < 3 && c >= size - 3) || (r >= size - 3 && c < 3);
-      if (inFinder) continue;
-      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-      grid[r][c] = (state & 1) === 1;
-    }
-  }
-  return grid;
-}
-
 export function isNetworkError(err: unknown): boolean {
   if (err instanceof AppError) return err.code === 'NETWORK_ERROR';
   if (err instanceof Error) {

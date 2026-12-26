@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Switch, View } from 'react-native';
 
+import { isHeld } from '@/core/domain/payment-rules';
 import type { AppointmentView, DoctorCard, Profile } from '@/core/domain/types';
 import { ageOf, fmtDate, fmtVND, timeLabel } from '@/core/utils/format';
 import { CANCEL_REASONS, GENDER_LABEL } from '@/shared/i18n/vi';
@@ -12,6 +13,7 @@ import { Chip } from '@/shared/ui/chip';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { Icon } from '@/shared/ui/icon';
 import { StatusBadge } from '@/shared/ui/misc';
+import { PaymentBadge } from '@/shared/ui/payment-badge';
 import { SelectField } from '@/shared/ui/select-field';
 import { TextField } from '@/shared/ui/text-field';
 import { ThemedText } from '@/shared/ui/themed-text';
@@ -72,6 +74,7 @@ export function AdminAppointmentRow({
         </View>
         <StatusBadge status={a.status} />
       </View>
+      {isHeld(a) ? <PaymentBadge appointment={a} /> : null}
       {show !== 'doctor' ? (
         <View style={styles.person}>
           <Avatar name={patient.full_name} url={patient.avatar_url} size={36} />

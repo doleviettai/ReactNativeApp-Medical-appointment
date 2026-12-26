@@ -298,6 +298,39 @@ async function adminListBranchLocationHistory(adminId, branchId) {
         .filter((h) => (branchId ? h.branch_id === branchId : true))
         .map((h) => ({ ...h }));
 }
+/** Creates a combined timeout + external AbortSignal controller (pure TS, works on Web/RN/Node). */
+function createLinkedAbortController(externalSignal, timeoutMs = 10_000) {
+    if (typeof AbortController === 'undefined') {
+        return { signal: externalSignal, didTimeout: () => false, cleanup: () => { } };
+    }
+    const controller = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+        if (externalSignal.aborted) {
+            controller.abort();
+        }
+        else {
+            externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+    }
+    const timer = timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+        }, timeoutMs)
+        : null;
+    return {
+        signal: controller.signal,
+        didTimeout: () => timedOut,
+        cleanup: () => {
+            if (timer)
+                clearTimeout(timer);
+            if (externalSignal)
+                externalSignal.removeEventListener('abort', onExternalAbort);
+        },
+    };
+}
 /**
  * Searches real addresses using OpenStreetMap Nominatim (or backend geocoding proxy if configured).
  * Never exposes provider API keys on the client and never fabricates results on error.
@@ -312,15 +345,23 @@ async function searchAddresses(query, options = {}) {
     const limit = Math.max(1, Math.min(8, options.limit ?? 5));
     const url = `${baseUrl}/search?format=json&addressdetails=1&countrycodes=vn&accept-language=vi&limit=${limit}&q=${encodeURIComponent(q)}`;
     const fetcher = options.fetchImpl ?? fetch;
+    const linked = createLinkedAbortController(options.signal, options.timeoutMs ?? 10_000);
     try {
-        const res = await fetcher(url, { headers: { Accept: 'application/json' } });
+        const res = await fetcher(url, { headers: { Accept: 'application/json' }, signal: linked.signal });
         if (!res.ok)
             return { ok: false, errorCode: 'PROVIDER_UNAVAILABLE' };
         const raw = (await res.json());
         return { ok: true, places: (0, geo_rules_1.parseNominatimSearchResults)(raw) };
     }
     catch {
+        if (options.signal?.aborted)
+            return { ok: false, errorCode: 'ABORTED' };
+        if (linked.didTimeout())
+            return { ok: false, errorCode: 'TIMEOUT' };
         return { ok: false, errorCode: 'PROVIDER_UNAVAILABLE' };
+    }
+    finally {
+        linked.cleanup();
     }
 }
 /** Reverse-geocodes exact coordinates to a human-readable address via Nominatim or backend proxy. */
@@ -333,15 +374,23 @@ async function reverseGeocode(coords, options = {}) {
     const baseUrl = ((options.baseUrl ?? env_1.env.geocodingApiUrl) || exports.DEFAULT_NOMINATIM_BASE_URL).trim().replace(/\/$/, '');
     const url = `${baseUrl}/reverse?format=json&addressdetails=1&accept-language=vi&lat=${coords.latitude}&lon=${coords.longitude}`;
     const fetcher = options.fetchImpl ?? fetch;
+    const linked = createLinkedAbortController(options.signal, options.timeoutMs ?? 10_000);
     try {
-        const res = await fetcher(url, { headers: { Accept: 'application/json' } });
+        const res = await fetcher(url, { headers: { Accept: 'application/json' }, signal: linked.signal });
         if (!res.ok)
             return { ok: false, errorCode: 'PROVIDER_UNAVAILABLE' };
         const raw = (await res.json());
         return { ok: true, place: (0, geo_rules_1.parseNominatimItem)(raw) };
     }
     catch {
+        if (options.signal?.aborted)
+            return { ok: false, errorCode: 'ABORTED' };
+        if (linked.didTimeout())
+            return { ok: false, errorCode: 'TIMEOUT' };
         return { ok: false, errorCode: 'PROVIDER_UNAVAILABLE' };
+    }
+    finally {
+        linked.cleanup();
     }
 }
 /**
@@ -385,6 +434,7 @@ async function fetchRouteEstimate(origin, destination, options = {}) {
 /**
  * Fetches a full turn-by-turn driving route (GeoJSON polyline + real maneuver steps)
  * from an OSRM-compatible routing engine (`EXPO_PUBLIC_ROUTING_API_URL` backend proxy or public OSRM).
+ * Supports external `AbortSignal` so destination changes immediately cancel superseded requests.
  * Never exposes routing API keys in the client and never fabricates fake turn-by-turn steps on failure.
  */
 async function fetchNavigationRoute(origin, destination, options = {}) {
@@ -400,12 +450,9 @@ async function fetchNavigationRoute(origin, destination, options = {}) {
         `${origin.longitude},${origin.latitude};${destination.longitude},${destination.latitude}` +
         `?overview=full&geometries=geojson&steps=true&alternatives=false`;
     const fetcher = options.fetchImpl ?? fetch;
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller && (options.timeoutMs ?? 12_000) > 0
-        ? setTimeout(() => controller.abort(), options.timeoutMs ?? 12_000)
-        : null;
+    const linked = createLinkedAbortController(options.signal, options.timeoutMs ?? 12_000);
     try {
-        const res = await fetcher(url, controller ? { signal: controller.signal } : undefined);
+        const res = await fetcher(url, linked.signal ? { signal: linked.signal } : undefined);
         if (res.status === 429) {
             return { ok: false, errorCode: 'QUOTA_EXCEEDED', httpStatus: 429 };
         }
@@ -423,11 +470,14 @@ async function fetchNavigationRoute(origin, destination, options = {}) {
         return { ok: true, route };
     }
     catch {
+        if (options.signal?.aborted)
+            return { ok: false, errorCode: 'ABORTED' };
+        if (linked.didTimeout())
+            return { ok: false, errorCode: 'TIMEOUT' };
         return { ok: false, errorCode: 'PROVIDER_UNAVAILABLE' };
     }
     finally {
-        if (timeoutId)
-            clearTimeout(timeoutId);
+        linked.cleanup();
     }
 }
 /** Creates a deduplicated travel reminder notification for a patient's upcoming appointment. */

@@ -9,7 +9,10 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/expo.icon",
-      "bundleIdentifier": "com.medicalappointment.app"
+      "bundleIdentifier": "com.medicalappointment.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "ClinicCare cần quyền truy cập camera để quét mã QR định vị bên trong bệnh viện và mã QR check-in."
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -19,20 +22,74 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.medicalappointment.app"
+      "package": "com.medicalappointment.app",
+      "permissions": [
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "CAMERA"
+      ]
     },
     "web": {
       "output": "single",
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
-      ["expo-router", { "asyncRoutes": { "web": false } }],
+      [
+        "expo-router",
+        {
+          "asyncRoutes": {
+            "web": false
+          }
+        }
+      ],
       [
         "expo-splash-screen",
         {
           "backgroundColor": "#208AEF",
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 76
+        }
+      ],
+      "expo-sqlite",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "ClinicCare cần quyền truy cập vị trí khi bạn sử dụng ứng dụng để tìm phòng khám gần nhất và dẫn đường đến bệnh viện.",
+          "locationAlwaysAndWhenInUsePermission": "ClinicCare chỉ dùng vị trí khi bạn đang mở ứng dụng để tìm phòng khám gần nhất và dẫn đường, không theo dõi vị trí khi bạn đã thoát.",
+          "locationAlwaysPermission": false,
+          "locationFullAccuracyPermission": false,
+          "motionUsagePermission": false
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "enableRemoteNotifications": false
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Dùng máy ảnh để quét mã QR check-in của bệnh nhân.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Chọn ảnh đại diện từ thư viện ảnh của bạn.",
+          "savePhotosPermission": "Lưu ảnh mã QR thanh toán vào thư viện ảnh của bạn.",
+          "granularPermissions": []
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Chọn ảnh đại diện từ thư viện ảnh của bạn.",
+          "cameraPermission": "Dùng máy ảnh để quét mã QR check-in của bệnh nhân.",
+          "microphonePermission": false
         }
       ]
     ],

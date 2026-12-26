@@ -9,6 +9,7 @@ import { EVENT_LABEL, ROLE_LABEL } from '@/shared/i18n/vi';
 import { useSession } from '@/shared/session/session';
 import { Spacing } from '@/shared/theme/theme';
 import { Card } from '@/shared/ui/card';
+import { reasonText } from '@/shared/ui/event-timeline';
 import { EmptyState } from '@/shared/ui/feedback';
 import { FilterBar } from '@/shared/ui/misc';
 import { listContentStyle, Screen, ScreenFallback } from '@/shared/ui/screen';
@@ -71,7 +72,7 @@ export default function DoctorActivityScreen() {
               ) : null}
               {e.reason ? (
                 <ThemedText type="small" themeColor="textSecondary">
-                  Lý do: {e.reason}
+                  Lý do: {reasonText(e)}
                 </ThemedText>
               ) : null}
             </Card>

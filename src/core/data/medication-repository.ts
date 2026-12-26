@@ -20,6 +20,8 @@ import type {
 import { AppError } from '../errors';
 import { addDays, clinicDate, fmtDate } from '../utils/format';
 import { bookAppointment } from './clinic-repository';
+import { book } from './remote-actions';
+import { isRemote, rpcWrite, sync } from './remote';
 import {
   db,
   delay,
@@ -47,6 +49,23 @@ function requireDoctorProfile(userId: string) {
   return doctor;
 }
 
+async function readPrescription(id: string) {
+  await sync(['prescriptions', 'reminders']);
+  const prescription = db.prescriptions.find((p) => p.id === id);
+  if (!prescription) throw new AppError('NOT_FOUND');
+  return {
+    prescription: { ...prescription, items: prescription.items.map((i) => ({ ...i })) },
+    reminders: db.medicationReminders.filter((r) => r.prescription_id === id && r.status !== 'cancelled').map((r) => ({ ...r })),
+  };
+}
+
+async function readFollowUp(id: string): Promise<FollowUp> {
+  await sync(['followUps']);
+  const followUp = db.followUps.find((f) => f.id === id);
+  if (!followUp) throw new AppError('NOT_FOUND');
+  return { ...followUp };
+}
+
 /** Doctor creates a prescription for their own appointment and auto-generates medication reminders. */
 export async function doctorCreatePrescription(
   doctorUserId: string,
@@ -58,6 +77,15 @@ export async function doctorCreatePrescription(
     timezone?: string;
   },
 ): Promise<{ prescription: Prescription; reminders: MedicationReminder[] }> {
+  if (isRemote()) {
+    const id = await rpcWrite<number>('app_create_prescription', {
+      p_appointment_id: Number(input.appointmentId),
+      p_diagnosis: input.diagnosis,
+      p_instructions: input.instructions,
+      p_items: input.items,
+    });
+    return readPrescription(String(id));
+  }
   await delay(250);
   const doctor = requireDoctorProfile(doctorUserId);
   const appt = db.appointments.find((a) => a.id === input.appointmentId && a.doctor_id === doctor.id);
@@ -134,6 +162,20 @@ export async function doctorUpdateOrCancelPrescription(
   updatedItems?: readonly PrescriptionItemDraft[],
   reason = '',
 ): Promise<{ prescription: Prescription; cancelledReminders: number; newReminders: MedicationReminder[] }> {
+  if (isRemote()) {
+    await sync(['reminders']);
+    const cancelledReminders = db.medicationReminders.filter(
+      (r) => r.prescription_id === prescriptionId && (r.status === 'pending' || r.status === 'paused'),
+    ).length;
+    await rpcWrite('app_change_prescription', {
+      p_prescription_id: Number(prescriptionId),
+      p_mode: mode,
+      p_items: updatedItems ?? null,
+      p_reason: reason,
+    });
+    const { prescription, reminders } = await readPrescription(prescriptionId);
+    return { prescription, cancelledReminders, newReminders: mode === 'revise' ? reminders : [] };
+  }
   await delay(250);
   const doctor = requireDoctorProfile(doctorUserId);
   const rx = db.prescriptions.find((p) => p.id === prescriptionId && p.doctor_id === doctor.id);
@@ -221,6 +263,14 @@ export async function doctorCreateFollowUp(
   doctorUserId: string,
   input: { appointmentId: string; recommendedDate: string; reason: string },
 ): Promise<FollowUp> {
+  if (isRemote()) {
+    const id = await rpcWrite<number>('app_create_follow_up', {
+      p_appointment_id: Number(input.appointmentId),
+      p_date: input.recommendedDate,
+      p_reason: input.reason,
+    });
+    return readFollowUp(String(id));
+  }
   await delay(200);
   const doctor = requireDoctorProfile(doctorUserId);
   const appt = db.appointments.find((a) => a.id === input.appointmentId && a.doctor_id === doctor.id);
@@ -276,7 +326,7 @@ export async function listPatientMedicationsAndFollowUps(patientUserId: string):
   reminders: MedicationReminder[];
   followUps: FollowUp[];
 }> {
-  await delay(120);
+  await sync(['profiles', 'prescriptions', 'reminders', 'followUps'], 120);
   requireProfile(patientUserId);
   return {
     prescriptions: db.prescriptions
@@ -301,6 +351,16 @@ export async function patientUpdateReminderStatus(
   reminderId: string,
   status: Extract<MedicationReminderStatus, 'taken' | 'missed' | 'paused' | 'pending'>,
 ): Promise<MedicationReminder> {
+  if (isRemote()) {
+    const row = await rpcWrite<{ updated_at: string; taken_at: string | null; paused_at: string | null }>('app_update_reminder', {
+      p_reminder_id: Number(reminderId),
+      p_status: status,
+    });
+    await sync(['reminders']);
+    const updated = db.medicationReminders.find((r) => r.id === reminderId);
+    if (!updated) throw new AppError('NOT_FOUND');
+    return { ...updated, status, updated_at: row.updated_at };
+  }
   await delay(120);
   const reminder = db.medicationReminders.find(
     (r) => r.id === reminderId && r.patient_id === patientUserId,
@@ -328,6 +388,13 @@ export async function patientBookFollowUp(
   followUpId: string,
   slotId: string,
 ): Promise<{ followUp: FollowUp; appointment: AppointmentView }> {
+  if (isRemote()) {
+    await sync(['followUps']);
+    const pending = db.followUps.find((f) => f.id === followUpId);
+    if (!pending) throw new AppError('NOT_FOUND');
+    const booked = await book(slotId, `Tái khám: ${pending.reason}`, { followUpId });
+    return { followUp: await readFollowUp(followUpId), appointment: booked };
+  }
   await delay(200);
   const followUp = db.followUps.find((f) => f.id === followUpId && f.patient_id === patientUserId);
   if (!followUp) throw new AppError('NOT_FOUND');

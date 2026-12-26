@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 
+import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
 import { Spacing } from '@/shared/theme/theme';
 import { ThemedText } from '@/shared/ui/themed-text';
 
@@ -8,6 +9,8 @@ export type PageHeaderProps = {
   title: string;
   subtitle?: string;
   eyebrow?: string;
+  /** On phones and tablets the navigation bar above already shows this title, so only desktop shows it here. */
+  titleInBar?: boolean;
   /** Primary action button or control placed on the right (wraps cleanly on narrow screens). */
   action?: ReactNode;
   style?: StyleProp<ViewStyle>;
@@ -17,7 +20,8 @@ export type PageHeaderProps = {
  * Consistent page-level header across Client, Doctor, and Admin portals.
  * Uses the design-system type ramp (24px title, 14px subtitle/eyebrow) and wraps cleanly on 360px mobile.
  */
-export function PageHeader({ title, subtitle, eyebrow, action, style }: PageHeaderProps) {
+export function PageHeader({ title, subtitle, eyebrow, titleInBar, action, style }: PageHeaderProps) {
+  const { isDesktop } = useResponsiveLayout();
   return (
     <View style={[styles.container, style]}>
       <View style={styles.textBlock}>
@@ -26,7 +30,7 @@ export function PageHeader({ title, subtitle, eyebrow, action, style }: PageHead
             {eyebrow}
           </ThemedText>
         ) : null}
-        <ThemedText type="title">{title}</ThemedText>
+        {titleInBar && !isDesktop ? null : <ThemedText type="title">{title}</ThemedText>}
         {subtitle ? (
           <ThemedText type="small" themeColor="textSecondary">
             {subtitle}

@@ -61,6 +61,7 @@ export default function AdminDoctorsScreen() {
   const header = (
     <View style={styles.header}>
       <PageHeader
+        titleInBar
         title="Quản lý bác sĩ"
         subtitle={`${activeCount} đang hoạt động / ${data.doctors.length} bác sĩ`}
         action={<Button title="Thêm bác sĩ" icon="add" onPress={() => router.push('/admin/doctor-form')} />}

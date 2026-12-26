@@ -14,6 +14,11 @@ export function isVoiceGuidanceSupported(): boolean {
   return Boolean(g.speechSynthesis && g.SpeechSynthesisUtterance);
 }
 
+/** Browsers choose the closest voice they have, so there is nothing to check up front. */
+export async function hasVietnameseVoice(): Promise<boolean> {
+  return isVoiceGuidanceSupported();
+}
+
 export function speakVietnamese(text: string): void {
   const g = globalThis as SpeechGlobalLike;
   if (!g.speechSynthesis || !g.SpeechSynthesisUtterance || !text.trim()) return;

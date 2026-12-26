@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { listSlots } from '@/core/data/clinic-repository';
@@ -11,13 +11,10 @@ import {
   usePatientMedications,
   useUpdateReminderStatus,
 } from '@/features/medications/hooks/use-medications';
+import { useReminderNotificationSetting } from '@/features/medications/hooks/use-reminder-notifications';
 import { ERROR_MESSAGE } from '@/shared/i18n/vi';
 import { useOffline } from '@/shared/offline/offline-context';
-import {
-  requestNotificationPermission,
-  syncLocalMedicationNotifications,
-  type NotificationPermissionState,
-} from '@/shared/platform/local-notifications';
+import { REMINDERS_NEED_OPEN_APP, requestExactReminders } from '@/shared/platform/local-notifications';
 import { useSession } from '@/shared/session/session';
 import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
@@ -49,7 +46,8 @@ export default function ClientMedicationsScreen() {
   const updateMut = useUpdateReminderStatus();
   const bookFollowUpMut = useBookFollowUp();
 
-  const [permState, setPermState] = useState<NotificationPermissionState | null>(null);
+  const alarms = useReminderNotificationSetting(user?.id);
+  const [denied, setDenied] = useState(false);
   const [bookingFollowUp, setBookingFollowUp] = useState<FollowUp | null>(null);
   const [availableSlots, setAvailableSlots] = useState<TimeSlot[]>([]);
   const [selectedSlotId, setSelectedSlotId] = useState<string>('');
@@ -72,27 +70,26 @@ export default function ClientMedicationsScreen() {
   const followUps = !isOnline && patientBundle ? patientBundle.followUps : (data?.followUps ?? []);
   const nextDose = useMemo(() => nextUpcomingReminder(reminders), [reminders]);
 
-  // Restore/reconcile local notifications whenever reminders list updates (including empty list)
-  useEffect(() => {
-    if (data || (!isOnline && patientBundle)) {
-      void syncLocalMedicationNotifications(reminders);
+  async function toggleNotifications() {
+    if (alarms.enabled) {
+      await alarms.disable();
+      toast({ tone: 'info', title: 'Đã tắt nhắc uống thuốc trên thiết bị này' });
+      return;
     }
-  }, [reminders, data, isOnline, patientBundle]);
-
-  async function handleRequestNotifications() {
-    const perm = await requestNotificationPermission();
-    setPermState(perm);
-    if (perm === 'granted') {
-      const res = await syncLocalMedicationNotifications(reminders);
+    const result = await alarms.enable(reminders);
+    if (result.state === 'granted') {
       toast({
         tone: 'success',
         title: 'Đã bật nhắc uống thuốc',
-        description: `Đã lập lịch ${res.scheduled} thông báo (${res.deferred} sẽ lập lịch đợt sau).`,
+        description: result.scheduled ? `Đã đặt ${result.scheduled} lần nhắc sắp tới.` : 'Khi có liều thuốc sắp tới, thiết bị sẽ nhắc bạn.',
       });
-    } else if (perm === 'denied') {
-      toast({ tone: 'info', title: 'Quyền thông báo bị từ chối', description: 'Bạn vẫn có thể theo dõi lịch uống thuốc trực tiếp trong ứng dụng.' });
+      setDenied(false);
+    } else if (result.state === 'denied') {
+      setDenied(true);
+    } else if (result.state === 'error') {
+      toast({ tone: 'error', title: 'Chưa bật được nhắc uống thuốc', description: 'Vui lòng thử lại. Bạn vẫn xem được lịch uống thuốc tại đây.' });
     } else {
-      toast({ tone: 'info', title: 'Trình duyệt không hỗ trợ Web Notification' });
+      toast({ tone: 'info', title: 'Trình duyệt này không hỗ trợ thông báo' });
     }
   }
 
@@ -221,14 +218,23 @@ export default function ClientMedicationsScreen() {
             </ThemedText>
           </View>
           <Button
-            title="Bật nhắc"
+            title={alarms.enabled ? 'Tắt nhắc' : 'Bật nhắc'}
             size="sm"
             variant="secondary"
-            icon="notifications-outline"
-            onPress={handleRequestNotifications}
+            icon={alarms.enabled ? 'notifications-off-outline' : 'notifications-outline'}
+            onPress={toggleNotifications}
           />
         </View>
-        {permState === 'denied' ? (
+        {REMINDERS_NEED_OPEN_APP ? (
+          <Notice tone="info">Trên trình duyệt, lời nhắc chỉ hiện khi trang này đang mở. Dùng ứng dụng trên điện thoại để được nhắc cả khi đã đóng ứng dụng.</Notice>
+        ) : null}
+        {alarms.enabled && !alarms.exact ? (
+          <Notice tone="warning" title="Lời nhắc có thể đến trễ">
+            <ThemedText type="small">Hãy bật quyền “Báo thức và lời nhắc” cho ứng dụng để được nhắc đúng giờ.</ThemedText>
+            <Button title="Mở cài đặt" size="sm" variant="secondary" icon="settings-outline" onPress={() => void requestExactReminders()} />
+          </Notice>
+        ) : null}
+        {denied ? (
           <Notice tone="warning">Quyền thông báo đang bị tắt trên thiết bị. Bạn vẫn có thể xem lịch tại đây.</Notice>
         ) : null}
       </Card>

@@ -5,11 +5,12 @@
  */
 import { slotInstant } from '../domain/appointment-rules';
 import { addDays, clinicDate } from '../utils/format';
+import { createInitialIndoorDb, type IndoorDbSlice } from './indoor-seed';
 import type {
+  AppNotification,
   Appointment,
   AppointmentEvent,
   AppointmentStatus,
-  AppNotification,
   AuditLog,
   Branch,
   BranchLocationHistory,
@@ -17,15 +18,18 @@ import type {
   DoctorAbsence,
   EventAction,
   FollowUp,
+  MedicalService,
   MedicationReminder,
   NoShowPolicy,
   PatientRiskFlag,
   PatientRiskFlagHistory,
   Payment,
+  PaymentSettings,
   Prescription,
   Profile,
   RescheduleBatch,
   Role,
+  ServiceOrder,
   Specialty,
   TimeSlot,
 } from '../domain/types';
@@ -45,11 +49,15 @@ export interface MockDb {
   medicationReminders: MedicationReminder[];
   followUps: FollowUp[];
   payments: Payment[];
+  medicalServices: MedicalService[];
+  serviceOrders: ServiceOrder[];
+  paymentSettings: PaymentSettings;
   noShowPolicy: NoShowPolicy;
   patientRiskFlags: PatientRiskFlag[];
   patientRiskFlagHistory: PatientRiskFlagHistory[];
   notifications: AppNotification[];
   auditLogs: AuditLog[];
+  indoor: IndoorDbSlice;
   /** idempotency key → resource id (prevents duplicate mutations on retry). */
   idempotencyKeys: Record<string, { userId: string; operation: string; resourceId: string; createdAt: string }>;
   /** profile id → password (mock only; real auth lives in Supabase). */
@@ -61,6 +69,9 @@ export const DEMO_ACCOUNTS = {
   doctor: { email: 'bacsi@cliniccare.vn', password: 'cliniccare123' },
   admin: { email: 'admin@cliniccare.vn', password: 'cliniccare123' },
 } as const;
+
+/** Stands in for the code of the "forgot password" email, because demo data sends no email. */
+export const DEMO_RESET_CODE = '123456';
 
 /** Seed data only (the admin cancel dialog has its own preset list in the UI layer). */
 const SEED_CANCEL_REASONS = [
@@ -516,6 +527,7 @@ export function createMockDb(now: Date = new Date()): MockDb {
   const docFeeById = new Map(doctors.map((d) => [d.id, d.consultation_fee]));
   for (const a of appointments) {
     const fee = docFeeById.get(a.doctor_id) ?? 250_000;
+    a.fee_vnd = fee;
     if (a.status === 'completed') {
       payments.push({
         id: `pay-${paySeq++}`,
@@ -566,6 +578,7 @@ export function createMockDb(now: Date = new Date()): MockDb {
         created_at: a.created_at,
       });
       a.payment_status = isPending ? 'unpaid' : 'deposit_paid';
+      a.fee_paid_at = isPending ? null : a.created_at;
     } else if (a.status === 'no_show' && paySeq % 2 === 0) {
       payments.push({
         id: `pay-${paySeq++}`,
@@ -582,6 +595,77 @@ export function createMockDb(now: Date = new Date()): MockDb {
         created_at: a.created_at,
       });
     }
+  }
+
+  // Work for the cashier screen: a transfer to check, a refund to make.
+  const unpaid = (a: Appointment) => a.patient_id !== 'u-p1' && !payments.some((p) => p.appointment_id === a.id);
+  const transferred = appointments.find((a) => a.status === 'confirmed' && !a.checked_in_at && unpaid(a));
+  const cancelledLate = appointments.find((a) => a.status === 'cancelled' && unpaid(a));
+  const money = (a: Appointment, extra: Partial<Payment>): Payment => ({
+    id: `pay-${paySeq++}`,
+    appointment_id: a.id,
+    patient_id: a.patient_id,
+    amount: a.fee_vnd ?? 0,
+    refunded_amount: 0,
+    payment_type: 'consultation',
+    status: 'pending',
+    method: 'bank_transfer',
+    idempotency_key: `seed-money-${a.id}`,
+    paid_at: null,
+    refunded_at: null,
+    created_at: stamp(3),
+    ...extra,
+  });
+  if (transferred) payments.push(money(transferred, { reported_at: stamp(1) }));
+  if (cancelledLate) {
+    cancelledLate.payment_status = 'paid';
+    payments.push(
+      money(cancelledLate, {
+        status: 'paid',
+        paid_at: stamp(30),
+        refund_due: cancelledLate.fee_vnd ?? 0,
+        refund_reason: 'patient_cancelled',
+        refund_account: 'Vietcombank · 0123456789',
+      }),
+    );
+  }
+
+  const medicalServices: MedicalService[] = (
+    [
+      ['Siêu âm ổ bụng tổng quát', 'Nhịn ăn 6 giờ trước khi làm.', 250_000],
+      ['Điện tâm đồ (ECG)', '', 120_000],
+      ['Siêu âm tim', '', 350_000],
+      ['Tổng phân tích tế bào máu', 'Lấy máu tĩnh mạch.', 90_000],
+      ['Xét nghiệm đường huyết', 'Nhịn ăn 8 giờ trước khi lấy máu.', 60_000],
+      ['Chụp X-quang ngực thẳng', '', 180_000],
+      ['Soi da kỹ thuật số', '', 200_000],
+      ['Đo huyết áp 24 giờ (Holter)', 'Đeo máy trong 24 giờ.', 600_000],
+    ] as const
+  ).map(([name, description, price], i) => ({ id: String(i + 1), name, description, price, is_active: i !== 7 }));
+
+  // The demo patient's last visit included one paid service.
+  const serviceOrders: ServiceOrder[] = [];
+  if (completedP1) {
+    const ecg = medicalServices[1];
+    const at = completedP1.completed_at ?? completedP1.updated_at;
+    const charge = money(completedP1, { amount: ecg.price, payment_type: 'service', status: 'paid', method: 'cash', idempotency_key: `seed-service-${completedP1.id}`, paid_at: at, created_at: at });
+    payments.push(charge);
+    serviceOrders.push({
+      id: '1',
+      appointment_id: completedP1.id,
+      patient_id: completedP1.patient_id,
+      doctor_id: completedP1.doctor_id,
+      service_id: ecg.id,
+      name: ecg.name,
+      price: ecg.price,
+      status: 'done',
+      payment_id: charge.id,
+      paid_at: at,
+      decided_by: completedP1.patient_id,
+      decided_at: at,
+      done_at: at,
+      created_at: at,
+    });
   }
 
   const noShowPolicy: NoShowPolicy = {
@@ -610,12 +694,17 @@ export function createMockDb(now: Date = new Date()): MockDb {
     medicationReminders,
     followUps,
     payments,
+    medicalServices,
+    serviceOrders,
+    // Not a real account: the demo shows its own QR code instead of a bank one.
+    paymentSettings: { bank_bin: '000000', bank_name: 'Ngân hàng mẫu', account_number: '0123456789', account_name: 'PHONG KHAM CLINICCARE' },
     noShowPolicy,
     patientRiskFlags: [],
     patientRiskFlagHistory: [],
     notifications: [],
     auditLogs: [],
     branchLocationHistory: [],
+    indoor: createInitialIndoorDb(now),
     idempotencyKeys: {},
     passwords: {
       'u-p1': DEMO_ACCOUNTS.patient.password,

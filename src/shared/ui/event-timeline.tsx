@@ -1,8 +1,8 @@
 import { StyleSheet, View } from 'react-native';
 
-import type { AppointmentEvent, EventAction } from '@/core/domain/types';
+import type { AppointmentEvent, EventAction, PriorityReason } from '@/core/domain/types';
 import { fmtDateTime } from '@/core/utils/format';
-import { EVENT_LABEL, ROLE_LABEL } from '@/shared/i18n/vi';
+import { EVENT_LABEL, PRIORITY_REASON_LABEL, priorityLabel, ROLE_LABEL } from '@/shared/i18n/vi';
 import { Spacing, type ThemeColor } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { ThemedText } from '@/shared/ui/themed-text';
@@ -13,7 +13,17 @@ const TONE: Partial<Record<EventAction, ThemeColor>> = {
   cancel: 'danger',
   no_show: 'purple',
   reschedule: 'warning',
+  await_results: 'purple',
+  priority: 'warning',
 };
+
+/** Priority changes store a code (`pregnant`, `emergency`, `normal`); every other reason is free text. */
+export function reasonText({ action, reason }: Pick<AppointmentEvent, 'action' | 'reason'>): string {
+  if (action !== 'priority') return reason;
+  return reason in PRIORITY_REASON_LABEL
+    ? priorityLabel('priority', reason as PriorityReason)
+    : priorityLabel(reason === 'emergency' ? 'emergency' : 'normal', '');
+}
 
 /**
  * Status history of one appointment from its audit events (web: admin `Timeline` and the doctor
@@ -65,7 +75,7 @@ export function EventTimeline({
               ) : null}
               {e.reason ? (
                 <ThemedText type="small" themeColor="textSecondary">
-                  {e.reason}
+                  {reasonText(e)}
                 </ThemedText>
               ) : null}
             </View>

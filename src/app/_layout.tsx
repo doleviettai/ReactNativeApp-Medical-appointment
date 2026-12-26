@@ -1,5 +1,6 @@
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { OfflineProvider } from '@/shared/offline/offline-context';
@@ -41,7 +42,15 @@ export default function RootLayout() {
  * newly unlocked screen is registered, is then dropped, and leaves a blank page.
  */
 function RootNavigator() {
-  const { user } = useSession();
+  const { user, restoring } = useSession();
+  const theme = useTheme();
+  if (restoring) {
+    return (
+      <View style={[styles.restoring, { backgroundColor: theme.background }]}>
+        <ActivityIndicator size="large" color={theme.primary} accessibilityLabel="Đang mở ứng dụng" />
+      </View>
+    );
+  }
   return (
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Protected guard={!user}>
@@ -59,3 +68,7 @@ function RootNavigator() {
     </Stack>
   );
 }
+
+const styles = StyleSheet.create({
+  restoring: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+});

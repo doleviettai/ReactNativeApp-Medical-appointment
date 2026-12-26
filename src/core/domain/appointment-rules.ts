@@ -1,7 +1,8 @@
 /**
  * Business rules for appointments, ported from the web app
  * (client/booking, client/appointments, modules/doctor/workflow + DoctorUI).
- * Status flow: pending → confirmed → (checked in) → (started) → completed; pending|confirmed → cancelled | no_show.
+ * Status flow: pending → confirmed → (checked in) → (started ⇄ waiting for results) → completed;
+ * pending|confirmed → cancelled | no_show. The waiting-room order lives in `queue-rules`.
  */
 import { addDays, clinicDate, clinicNow, weekdayOf } from '../utils/format';
 import type { Appointment, AppointmentStatus, TimeSlot } from './types';
@@ -29,7 +30,30 @@ export const ACTIVE_STATUSES: readonly AppointmentStatus[] = ['pending', 'confir
 export const isActive = (status: AppointmentStatus) => ACTIVE_STATUSES.includes(status);
 
 /** Patients may cancel while the appointment is pending or confirmed (FR-07). */
-export const canPatientCancel = (a: Appointment) => isActive(a.status) && !a.started_at;
+export const canPatientCancel = (a: Appointment) => isActive(a.status) && !a.started_at && !a.awaiting_results_at;
+
+/** Within this time of the visit a patient may change the appointment only once. */
+export const LATE_CHANGE_HOURS = 24;
+
+/** The clinic cannot keep the current time (doctor absent), so the patient picks a new one without limits. */
+export const mustReselect = (a: Appointment, slot: Pick<TimeSlot, 'is_locked'>) =>
+  isActive(a.status) && !a.checked_in_at && (!!a.patient_reselect_required || !!a.needs_manual_reschedule || !!slot.is_locked);
+
+export type PatientReschedule =
+  /** `late`: this change uses the single one allowed within 24 h. `anyDoctor`: same specialty is enough. */
+  | { allowed: true; late: boolean; anyDoctor: boolean }
+  | { allowed: false; reason: 'LIMIT' | 'CLOSED' };
+
+/** Whether the patient may move the appointment themselves (server: app_reschedule_my_appointment). */
+export function patientReschedule(a: Appointment, slot: TimeSlot, now: Date = new Date()): PatientReschedule {
+  if (!isActive(a.status) || a.checked_in_at || a.started_at || a.hold_expires_at) return { allowed: false, reason: 'CLOSED' };
+  if (mustReselect(a, slot)) return { allowed: true, late: false, anyDoctor: true };
+  const left = slotInstant(slot) - now.getTime();
+  if (left <= 0) return { allowed: false, reason: 'CLOSED' };
+  const late = left <= LATE_CHANGE_HOURS * 3_600_000;
+  if (late && (a.late_reschedule_count ?? 0) >= 1) return { allowed: false, reason: 'LIMIT' };
+  return { allowed: true, late, anyDoctor: false };
+}
 
 /** The next `count` booking days, starting today (clinic time). */
 export function bookingDays(now: Date = new Date(), count = 14) {
@@ -40,11 +64,12 @@ export function bookingDays(now: Date = new Date(), count = 14) {
   });
 }
 
-/** Fine-grained doctor-side stage (adds "waiting" and "ongoing" on top of confirmed). */
-export type DoctorStage = AppointmentStatus | 'waiting' | 'ongoing';
+/** Fine-grained doctor-side stage (adds "waiting", "ongoing" and "awaiting_results" on top of confirmed). */
+export type DoctorStage = AppointmentStatus | 'waiting' | 'ongoing' | 'awaiting_results';
 
 export function doctorStage(a: Appointment): DoctorStage {
   if (a.status === 'confirmed' && a.started_at) return 'ongoing';
+  if (a.status === 'confirmed' && a.awaiting_results_at) return 'awaiting_results';
   if (a.status === 'confirmed' && a.checked_in_at) return 'waiting';
   return a.status;
 }
@@ -66,9 +91,11 @@ export function allowedDoctorActions(a: Appointment, slot: TimeSlot, ctx: Doctor
     start: canStart && !ctx.otherOngoing,
     /** Start would be allowed if no other exam were ongoing. */
     startBlocked: canStart && ctx.otherOngoing,
+    /** Pauses this examination so the doctor can see someone else; `start` resumes it. */
+    await_results: a.status === 'confirmed' && !!a.started_at,
     complete: a.status === 'confirmed' && !!a.started_at,
     no_show: a.status === 'confirmed' && !a.checked_in_at && slotInstant(slot) <= nowMs,
-    cancel: isActive(a.status) && !a.started_at,
+    cancel: isActive(a.status) && !a.started_at && !a.awaiting_results_at,
     save_note: true,
   } satisfies Record<string, boolean>;
 }
@@ -80,17 +107,4 @@ export function quickDoctorAction(a: Appointment, slot: TimeSlot, ctx: DoctorAct
   if (allowed.check_in) return 'check_in' as const;
   if (allowed.start) return 'start' as const;
   return null;
-}
-
-/** Today's queue: checked-in, not finished; ongoing first, then by check-in time. */
-export function sortQueue<T extends { appointment: Appointment; slot: TimeSlot }>(items: T[], now: Date = new Date()): T[] {
-  const today = clinicDate(now);
-  return items
-    .filter((i) => i.appointment.status === 'confirmed' && i.appointment.checked_in_at && i.slot.slot_date === today)
-    .sort(
-      (x, y) =>
-        Number(!!y.appointment.started_at) - Number(!!x.appointment.started_at) ||
-        (x.appointment.checked_in_at ?? '').localeCompare(y.appointment.checked_in_at ?? '') ||
-        slotInstant(x.slot) - slotInstant(y.slot),
-    );
 }

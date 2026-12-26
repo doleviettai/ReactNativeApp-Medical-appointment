@@ -7,6 +7,7 @@ import {
   fetchPatientOfflineBundle,
 } from '@/core/data/offline-repository';
 import { subscribe as subscribeDb } from '@/core/data/clinic-repository';
+import { refreshRemote } from '@/core/data/remote';
 import type {
   OfflineDoctorBundle,
   OfflinePatientBundle,
@@ -15,6 +16,7 @@ import type {
 } from '@/core/domain/types';
 import { getNextRetryDelayMs, OfflineSyncManager } from '@/core/offline/sync-engine';
 import { hydrateBranchLocations, initBranchLocationSync } from '@/shared/platform/branch-sync';
+import { initIndoorMapSync } from '@/shared/platform/indoor-sync';
 import { getInitialOnlineState, subscribeNetworkStatus } from '@/shared/platform/network';
 import { createOfflineStorage } from '@/shared/platform/offline-storage';
 import { useSession } from '@/shared/session/session';
@@ -22,7 +24,7 @@ import { useSession } from '@/shared/session/session';
 interface OfflineContextValue {
   /** Effective connectivity state (respects simulated offline mode too). */
   isOnline: boolean;
-  /** Manual offline simulation toggle for testing offline-first behavior. */
+  /** Pretends to be offline; only offered with demo data (see SyncStatusBanner). */
   simulatedOffline: boolean;
   setSimulatedOffline: (offline: boolean) => void;
   syncing: boolean;
@@ -69,9 +71,14 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     activeUserIdRef.current = user?.id ?? null;
   }, [user]);
 
-  // Initialize centralized clinic branch location persistence & realtime sync on app start
+  // Initialize centralized clinic branch & indoor map persistence & realtime sync on app start
   useEffect(() => {
-    return initBranchLocationSync();
+    const stopBranch = initBranchLocationSync();
+    const stopIndoor = initIndoorMapSync();
+    return () => {
+      stopBranch();
+      stopIndoor();
+    };
   }, []);
 
   // Load cached data when user logs in; purge previous user's cache when logging out / switching accounts
@@ -140,6 +147,8 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
         } else {
           setLastSyncedAt(new Date().toISOString());
         }
+      } catch {
+        // No connection or server error: keep the last saved copy; the next trigger syncs again.
       } finally {
         syncInFlightRef.current = false;
         setSyncing(false);
@@ -148,11 +157,18 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     [user],
   );
 
+  // Back online: screens that failed or show old data reload by themselves.
+  const wasOffline = useRef(false);
+  useEffect(() => {
+    if (isOnline && wasOffline.current) refreshRemote();
+    wasOffline.current = !isOnline;
+  }, [isOnline]);
+
   // Auto-sync when connectivity returns or user changes while online
   useEffect(() => {
-    if (user && isOnline) {
-      void syncNow(false);
-    }
+    if (!user || !isOnline) return;
+    const timer = setTimeout(() => void syncNow(false), 0);
+    return () => clearTimeout(timer);
   }, [user, isOnline, syncNow]);
 
   // Schedule automatic retry when deferred items reach their next_retry_at backoff timestamp

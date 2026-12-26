@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { RefreshControl, ScrollView, SectionList, StyleSheet, View } from 'react-native';
 
 import { STATUSES } from '@/core/domain/analytics';
+import { needsConfirmation } from '@/core/domain/payment-rules';
 import type { AppointmentStatus, AppointmentView } from '@/core/domain/types';
 import { fmtDate, timeLabel, weekdayOf } from '@/core/utils/format';
 import { useAdminAction, useAdminSnapshot } from '@/features/admin/hooks/use-admin';
@@ -75,8 +76,8 @@ export default function AdminAppointmentsScreen() {
   const list = filterAdminAppointments(all, f);
   const sections = sectionsByDate(list);
   const filtered = activeFilterCount(f) > 0;
-  const pendingCount = all.filter((v) => v.appointment.status === 'pending').length;
-  const selectedPending = [...selected].filter((id) => all.find((v) => v.appointment.id === id)?.appointment.status === 'pending');
+  const pendingCount = all.filter(needsConfirmation).length;
+  const selectedPending = all.filter((v) => selected.has(v.appointment.id) && needsConfirmation(v)).map((v) => v.appointment.id);
   const doctorsForSpecialty = data.doctors.filter((d) => !f.specialtyId || d.doctor.specialty_id === f.specialtyId);
 
   function toggle(id: string) {
@@ -91,6 +92,7 @@ export default function AdminAppointmentsScreen() {
   const header = (
     <View style={styles.header}>
       <PageHeader
+        titleInBar
         title="Quản lý lịch hẹn"
         subtitle={`${all.length} lịch hẹn · ${pendingCount} chờ xác nhận`}
         action={<Button title="Tạo lịch hẹn" icon="add" onPress={() => router.push('/admin/appointment-new')} />}
@@ -202,7 +204,7 @@ export default function AdminAppointmentsScreen() {
       width: 44,
       align: 'center',
       render: (item) =>
-        item.appointment.status === 'pending' ? (
+        needsConfirmation(item) ? (
           <Checkbox
             checked={selected.has(item.appointment.id)}
             onChange={() => toggle(item.appointment.id)}
@@ -308,7 +310,7 @@ export default function AdminAppointmentsScreen() {
                 view={item}
                 onPress={() => router.push({ pathname: '/admin/appointment/[id]', params: { id: item.appointment.id } })}
                 selected={selected.has(item.appointment.id)}
-                onToggleSelect={item.appointment.status === 'pending' ? () => toggle(item.appointment.id) : undefined}
+                onToggleSelect={needsConfirmation(item) ? () => toggle(item.appointment.id) : undefined}
               />
             </View>
           )}

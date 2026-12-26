@@ -1,6 +1,7 @@
 import { router } from 'expo-router';
 import { RefreshControl, StyleSheet, View } from 'react-native';
 
+import { callNumbers } from '@/core/domain/queue-rules';
 import type { AppointmentView, DoctorAction } from '@/core/domain/types';
 import { clinicDate, fmtClock, fmtDate, weekdayOf } from '@/core/utils/format';
 import { useSession } from '@/shared/session/session';
@@ -61,6 +62,7 @@ export default function DoctorTodayScreen() {
   const effectiveViews = views ?? [];
   const d = doctorDashboard(effectiveViews);
   const today = clinicDate();
+  const turns = callNumbers(effectiveViews);
 
   async function quick(view: AppointmentView, act: DoctorAction) {
     if (!isOnline) {
@@ -79,6 +81,7 @@ export default function DoctorTodayScreen() {
         view={v}
         otherOngoing={hasOtherOngoing(effectiveViews, v.appointment.id)}
         busy={action.pendingId === v.appointment.id}
+        turn={turns.get(v.appointment.id)}
         onOpen={() => openDetail(v.appointment.id)}
         onAction={(act) => quick(v, act)}
       />
@@ -130,8 +133,20 @@ export default function DoctorTodayScreen() {
       ) : (
         <EmptyState title="Chưa có bệnh nhân chờ khám" description="Các bệnh nhân đã được tiếp nhận sẽ xuất hiện tại đây." />
       )}
+      <Button
+        title="Tiếp nhận bằng mã QR"
+        icon="qr-code-outline"
+        variant="secondary"
+        onPress={() => router.push('/doctor/check-in')}
+      />
     </Section>
   );
+
+  const awaitingSection = d.awaiting.length ? (
+    <Section title="Chờ kết quả" count={d.awaiting.length} link="Xem tất cả" onLink={() => openList('awaiting_results')}>
+      {rows(d.awaiting)}
+    </Section>
+  ) : null;
 
   return (
     <Screen scroll refreshControl={<RefreshControl refreshing={loading} onRefresh={reload} />}>
@@ -180,12 +195,16 @@ export default function DoctorTodayScreen() {
 
       {isDesktop ? (
         <View style={styles.desktopSplit}>
-          <View style={styles.splitCol}>{currentCaseCard}</View>
+          <View style={[styles.splitCol, styles.sections]}>
+            {currentCaseCard}
+            {awaitingSection}
+          </View>
           <View style={styles.splitCol}>{queueSection}</View>
         </View>
       ) : (
         <>
           {currentCaseCard}
+          {awaitingSection}
           {queueSection}
         </>
       )}
@@ -251,6 +270,7 @@ const styles = StyleSheet.create({
   gap: { gap: Spacing.md },
   desktopSplit: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.lg },
   splitCol: { flex: 1, minWidth: 0 },
+  sections: { gap: Spacing.lg },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.sm },
   branchTitleRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.xs, flex: 1 },
   person: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },

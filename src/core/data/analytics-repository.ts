@@ -15,6 +15,7 @@ import type {
   PatientRiskFlagHistory,
 } from '../domain/types';
 import { AppError } from '../errors';
+import { isRemote, rpcWrite, sync } from './remote';
 import {
   db,
   delay,
@@ -40,7 +41,7 @@ export async function getNoShowAnalyticsReport(
   filter: AnalyticsFilter,
   options: { page?: number; pageSize?: number; now?: Date } = {},
 ): Promise<PaginatedNoShowReport> {
-  await delay(150);
+  await sync(['profiles', 'specialties', 'doctors', 'appointments', 'payments', 'branches'], 150);
   requireAdmin(adminId);
 
   const page = Math.max(1, options.page ?? 1);
@@ -75,7 +76,7 @@ export async function getNoShowRiskDashboard(
   risks: PatientRiskProfile[];
   history: PatientRiskFlagHistory[];
 }> {
-  await delay(120);
+  await sync(['profiles', 'specialties', 'doctors', 'appointments', 'policy', 'flags'], 120);
   requireAdmin(adminId);
 
   const risks = evaluatePatientNoShowRisks({
@@ -107,6 +108,7 @@ export async function adminUpdateNoShowPolicy(
     >
   >,
 ): Promise<NoShowPolicy> {
+  if (isRemote()) return rpcWrite('app_admin_update_no_show_policy', { p_patch: patch });
   await delay(200);
   requireAdmin(adminId);
 
@@ -169,6 +171,9 @@ export async function adminSetPatientDepositFlag(
   requireDeposit: boolean,
   reason: string,
 ): Promise<void> {
+  if (isRemote()) {
+    return rpcWrite('app_admin_set_deposit_flag', { p_patient_id: patientId, p_require: requireDeposit, p_reason: reason });
+  }
   await delay(200);
   requireAdmin(adminId);
   const trimmedReason = reason.trim();

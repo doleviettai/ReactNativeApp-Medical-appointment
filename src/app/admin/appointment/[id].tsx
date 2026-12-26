@@ -2,9 +2,17 @@ import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import { ageOf, fmtDate, fmtDateTime, fmtShortDate, fmtVND, timeLabel, weekdayOf } from '@/core/utils/format';
+import { doctorStage } from '@/core/domain/appointment-rules';
+import { feeOf, isHeld } from '@/core/domain/payment-rules';
+import type { Payment } from '@/core/domain/types';
+import { ageOf, fmtClock, fmtDate, fmtDateTime, fmtShortDate, fmtVND, timeLabel, weekdayOf } from '@/core/utils/format';
 import { useAdminAction, useAdminSnapshot } from '@/features/admin/hooks/use-admin';
 import { adminActions, isFinal } from '@/features/admin/model/admin-selectors';
+import { visitMoney } from '@/features/billing/model/billing';
+import { CollectDialog, RefundDialog, type CollectTarget } from '@/features/billing/ui/money-dialogs';
+import { PaymentList } from '@/features/billing/ui/payment-list';
+import { StaffServiceOrders } from '@/features/billing/ui/service-orders';
+import { ArrivalDialog } from '@/features/check-in/ui/arrival-dialog';
 import { CancelDialog, DetailRow, PersonLink, Section } from '@/features/admin/ui/admin-parts';
 import { ERROR_MESSAGE, GENDER_LABEL, WEEKDAY_MINI } from '@/shared/i18n/vi';
 import { Radius, Spacing } from '@/shared/theme/theme';
@@ -15,6 +23,8 @@ import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { EmptyState, Notice } from '@/shared/ui/feedback';
 import { EventTimeline } from '@/shared/ui/event-timeline';
 import { StatusBadge } from '@/shared/ui/misc';
+import { PaymentBadge } from '@/shared/ui/payment-badge';
+import { PriorityBadge } from '@/shared/ui/priority-badge';
 import { Screen, ScreenFallback } from '@/shared/ui/screen';
 import { ThemedText } from '@/shared/ui/themed-text';
 import { useToast } from '@/shared/ui/toast';
@@ -32,6 +42,9 @@ export default function AdminAppointmentDetailScreen() {
   const complete = useAdminAction('adminComplete');
   const noShow = useAdminAction('adminNoShow');
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [arrival, setArrival] = useState<'check-in' | 'priority' | null>(null);
+  const [collecting, setCollecting] = useState<CollectTarget | null>(null);
+  const [refunding, setRefunding] = useState<Payment | null>(null);
 
   if (!data) return <ScreenFallback error={error} onRetry={reload} count={3} />;
   const view = data.appointments.find((v) => v.appointment.id === id);
@@ -48,6 +61,9 @@ export default function AdminAppointmentDetailScreen() {
 
   const { appointment: a, slot, patient, doctor } = view;
   const can = adminActions(view);
+  const money = visitMoney(view, data.payments, data.orders);
+  const payments = data.payments.filter((p) => p.appointment_id === a.id).sort((x, y) => x.created_at.localeCompare(y.created_at));
+  const closed = a.status === 'cancelled' || a.status === 'no_show';
   const busy = confirm.busy || cancel.busy || complete.busy || noShow.busy;
   const age = ageOf(patient.date_of_birth);
   const slotById = new Map(data.slots.map((s) => [s.id, s]));
@@ -70,8 +86,17 @@ export default function AdminAppointmentDetailScreen() {
       <Card style={styles.gap}>
         <View style={styles.between}>
           <ThemedText type="subtitle">Lịch hẹn #{a.id}</ThemedText>
-          <StatusBadge status={a.status} />
+          <StatusBadge stage={doctorStage(a)} />
         </View>
+        <View style={styles.actions}>
+          <PriorityBadge appointment={a} />
+          <PaymentBadge appointment={a} />
+        </View>
+        {isHeld(a) ? (
+          <Notice tone="warning" title={money.feeReported ? 'Đang chờ kiểm tra chuyển khoản' : `Đang giữ chỗ đến ${fmtClock(a.hold_expires_at!)}`}>
+            Lịch tự xác nhận khi ghi nhận đã nhận tiền. Bấm “Xác nhận” nếu muốn nhận lịch mà không cần trả trước.
+          </Notice>
+        ) : null}
         <ThemedText type="small" themeColor="textSecondary">
           {doctor.specialty?.name ?? '—'} · {doctor.doctor.room || '—'}
         </ThemedText>
@@ -106,10 +131,36 @@ export default function AdminAppointmentDetailScreen() {
         <PersonLink
           name={doctor.profile.full_name}
           url={doctor.profile.avatar_url}
-          lines={[`${doctor.specialty?.name ?? '—'} · Phí khám ${fmtVND(doctor.doctor.consultation_fee)}`]}
+          lines={[`${doctor.specialty?.name ?? '—'} · Phòng ${doctor.doctor.room || '—'}`]}
           onPress={() => router.push({ pathname: '/admin/doctor/[id]', params: { id: doctor.doctor.id } })}
         />
       </Section>
+
+      <Section title="Thanh toán">
+        <DetailRow label="Phí khám" value={fmtVND(feeOf(view))} />
+        <DetailRow label="Đã trả" value={fmtVND(money.paid)} />
+        {!closed && money.left > 0 ? <DetailRow label="Còn thiếu" value={fmtVND(money.left)} tone="danger" /> : null}
+        {payments.length ? <PaymentList payments={payments} onRefund={setRefunding} /> : null}
+        {money.feeReported ? (
+          <Notice tone="info" title="Bệnh nhân báo đã chuyển khoản">
+            {`Kiểm tra ${fmtVND(money.feeReported.amount)} ở mục Thu ngân.`}
+          </Notice>
+        ) : !closed && money.left > 0 ? (
+          <Button title={`Thu phí khám ${fmtVND(money.left)}`} icon="cash-outline" onPress={() => setCollecting({ view, amount: money.left })} />
+        ) : null}
+        {money.serviceCharge && !money.serviceCharge.reported_at ? (
+          <Button
+            title={`Thu tiền dịch vụ ${fmtVND(money.serviceCharge.amount)}`}
+            icon="cash-outline"
+            onPress={() => setCollecting({ view, amount: money.serviceCharge!.amount, charge: money.serviceCharge! })}
+          />
+        ) : null}
+      </Section>
+      {money.orders.length ? (
+        <Section title="Dịch vụ kỹ thuật">
+          <StaffServiceOrders appointment={a} orders={money.orders} />
+        </Section>
+      ) : null}
 
       <Section title="Thông tin">
         <DetailRow label="Lý do khám" value={a.reason || '—'} />
@@ -138,6 +189,10 @@ export default function AdminAppointmentDetailScreen() {
                 onPress={async () => done(await confirm.run([a.id]), `Đã xác nhận lịch hẹn #${a.id}`)}
               />
             ) : null}
+            {can.checkIn ? <Button title="Tiếp nhận" icon="qr-code-outline" disabled={busy} onPress={() => setArrival('check-in')} /> : null}
+            {can.priority ? (
+              <Button title="Đổi ưu tiên" icon="flag-outline" variant="secondary" disabled={busy} onPress={() => setArrival('priority')} />
+            ) : null}
             {can.complete ? <Button title="Hoàn thành" icon="checkmark-circle-outline" disabled={busy} onPress={() => setDialog('complete')} /> : null}
             {can.noShow ? <Button title="Vắng mặt" icon="person-remove-outline" variant="secondary" disabled={busy} onPress={() => setDialog('no_show')} /> : null}
             {can.reschedule ? (
@@ -154,6 +209,9 @@ export default function AdminAppointmentDetailScreen() {
         )}
       </Section>
 
+      {collecting ? <CollectDialog target={collecting} onClose={() => setCollecting(null)} /> : null}
+      {refunding ? <RefundDialog payment={refunding} view={view} onClose={() => setRefunding(null)} /> : null}
+      {arrival ? <ArrivalDialog key={arrival} view={view} mode={arrival} onClose={() => setArrival(null)} /> : null}
       <CancelDialog
         view={dialog === 'cancel' ? view : null}
         busy={cancel.busy}

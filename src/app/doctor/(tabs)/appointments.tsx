@@ -4,6 +4,8 @@ import { FlatList, RefreshControl, ScrollView, StyleSheet, View } from 'react-na
 
 import { assertOnlineForCheckIn } from '@/core/data/offline-repository';
 import { doctorStage, quickDoctorAction } from '@/core/domain/appointment-rules';
+import { callNumbers } from '@/core/domain/queue-rules';
+import { feeOf } from '@/core/domain/payment-rules';
 import type { AppointmentView, DoctorAction } from '@/core/domain/types';
 import { errorCode } from '@/core/errors';
 import { fmtDate, fmtVND, timeLabel, weekdayOf } from '@/core/utils/format';
@@ -16,7 +18,7 @@ import {
   hasOtherOngoing,
   type DoctorTab,
 } from '@/features/doctor/model/workspace';
-import { DoctorAppointmentRow, QUICK_LABEL } from '@/features/doctor/ui/doctor-parts';
+import { DoctorAppointmentRow, quickLabel } from '@/features/doctor/ui/doctor-parts';
 import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
 import { ERROR_MESSAGE, WEEKDAY_LONG } from '@/shared/i18n/vi';
 import { useOffline } from '@/shared/offline/offline-context';
@@ -42,6 +44,7 @@ const TAB_LABEL: Record<DoctorTab, string> = {
   upcoming: 'Sắp khám',
   queue: 'Đã đến / Chờ khám',
   ongoing: 'Đang khám',
+  awaiting_results: 'Chờ kết quả',
   completed: 'Hoàn thành',
   cancelled: 'Đã hủy',
   no_show: 'Vắng mặt',
@@ -79,6 +82,7 @@ export default function DoctorAppointmentsScreen() {
   const views = !isOnline && doctorBundle ? doctorBundle.todayAppointments : (data?.appointments ?? []);
   const items = filterDoctorAppointments(views, { tab, query, todayOnly });
   const counts = countTabs(views);
+  const turns = callNumbers(views);
   const filtering = tab !== 'all' || !!query || todayOnly;
 
   const selectedView = isDesktop
@@ -112,6 +116,7 @@ export default function DoctorAppointmentsScreen() {
     <View style={styles.header}>
       <SyncStatusBanner />
       <PageHeader
+        titleInBar
         title="Lịch hẹn của tôi"
         subtitle="Theo dõi trạng thái, tiếp nhận và khám bệnh nhân"
         action={
@@ -191,6 +196,7 @@ export default function DoctorAppointmentsScreen() {
               view={item}
               otherOngoing={hasOtherOngoing(views, item.appointment.id)}
               busy={action.pendingId === item.appointment.id}
+              turn={turns.get(item.appointment.id)}
               onOpen={() => {
                 if (isDesktop) setSelectedId(item.appointment.id);
                 else router.push({ pathname: '/doctor/appointment/[id]', params: { id: item.appointment.id } });
@@ -262,7 +268,7 @@ export default function DoctorAppointmentsScreen() {
                   <InfoRow
                     icon="cash-outline"
                     label="Phí khám"
-                    value={fmtVND(selectedView.doctor.doctor.consultation_fee)}
+                    value={`${fmtVND(feeOf(selectedView))}${selectedView.appointment.payment_status === 'paid' ? ' · Đã trả' : ''}`}
                   />
                 </InfoBox>
 
@@ -287,7 +293,7 @@ export default function DoctorAppointmentsScreen() {
                 <View style={styles.detailActions}>
                   {nextAct ? (
                     <Button
-                      title={QUICK_LABEL[nextAct]}
+                      title={quickLabel(nextAct, selectedView.appointment)}
                       size="lg"
                       icon="checkmark-circle-outline"
                       loading={action.pendingId === selectedView.appointment.id}

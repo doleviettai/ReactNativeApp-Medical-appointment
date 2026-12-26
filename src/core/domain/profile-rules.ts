@@ -23,6 +23,14 @@ export function validateProfile(input: PersonalInput, now: Date = new Date()) {
   return errors;
 }
 
+/** Phone number as typed or pasted → the 10-digit form used here: "+84 912 345 678" → "0912345678". */
+export function normalizePhone(text: string): string {
+  const digits = text.replace(/\D/g, '');
+  const abroad = /^\s*\+84/.test(text) || /^0084/.test(digits) || (digits.length > 10 && digits.startsWith('84'));
+  const local = abroad ? '0' + digits.replace(/^(00)?84/, '').replace(/^0/, '') : digits;
+  return local.slice(0, 10);
+}
+
 export interface RegisterInput {
   fullName: string;
   phone: string;
@@ -47,10 +55,30 @@ export function validateRegister(input: RegisterInput) {
   if (name.length < 2 || name.length > 100) errors.fullName = 'NAME_LENGTH';
   if (!/^0\d{9}$/.test(input.phone)) errors.phone = 'PHONE_REQUIRED_FORMAT';
   if (!isEmail(input.email)) errors.email = 'EMAIL_FORMAT';
-  if (input.password.length < 12 || input.password.length > 128) errors.password = 'PASSWORD_LENGTH';
+  if (!isPasswordLength(input.password)) errors.password = 'PASSWORD_LENGTH';
   if (input.confirmPassword !== input.password) errors.confirmPassword = 'PASSWORD_MISMATCH';
   if (!input.agree) errors.agree = 'AGREE_REQUIRED';
   return errors;
 }
+
+export interface NewPasswordInput {
+  password: string;
+  confirmPassword: string;
+  /** Only when changing a known password; left out after "forgot password". */
+  currentPassword?: string;
+}
+
+export type NewPasswordFieldError = 'PASSWORD_LENGTH' | 'PASSWORD_MISMATCH' | 'PASSWORD_SAME' | 'CURRENT_REQUIRED';
+
+export function validateNewPassword(input: NewPasswordInput) {
+  const errors: Partial<Record<keyof NewPasswordInput, NewPasswordFieldError>> = {};
+  if (input.currentPassword === '') errors.currentPassword = 'CURRENT_REQUIRED';
+  if (!isPasswordLength(input.password)) errors.password = 'PASSWORD_LENGTH';
+  else if (input.password === input.currentPassword) errors.password = 'PASSWORD_SAME';
+  if (input.confirmPassword !== input.password) errors.confirmPassword = 'PASSWORD_MISMATCH';
+  return errors;
+}
+
+const isPasswordLength = (password: string) => password.length >= 12 && password.length <= 128;
 
 export const isEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());

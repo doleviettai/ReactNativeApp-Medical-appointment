@@ -38,6 +38,7 @@ export default function AdminSpecialtiesScreen() {
   const header = (
     <View style={styles.header}>
       <PageHeader
+        titleInBar
         title="Chuyên khoa"
         subtitle={`${data.specialties.length} chuyên khoa đang quản lý`}
         action={<Button title="Thêm chuyên khoa" icon="add" onPress={() => edit()} />}
@@ -129,15 +130,17 @@ export default function AdminSpecialtiesScreen() {
               style={styles.card}
               accessibilityLabel={`Sửa ${item.name}`}
               footer={
-                <Button
-                  title="Xóa"
-                  icon="trash-outline"
-                  size="sm"
-                  variant="ghost"
-                  disabled={item.doctorCount > 0}
-                  onPress={() => setDeleting(item)}
-                  accessibilityLabel={`Xóa chuyên khoa ${item.name}`}
-                />
+                item.doctorCount > 0 ? undefined : (
+                  <Button
+                    title="Xóa"
+                    icon="trash-outline"
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => setDeleting(item)}
+                    accessibilityLabel={`Xóa chuyên khoa ${item.name}`}
+                    style={styles.remove}
+                  />
+                )
               }>
               <ThemedText type="heading">{item.name}</ThemedText>
               {item.description ? (
@@ -178,4 +181,5 @@ export default function AdminSpecialtiesScreen() {
 const styles = StyleSheet.create({
   header: { gap: Spacing.md },
   card: { gap: Spacing.xs },
+  remove: { alignSelf: 'flex-start', marginTop: Spacing.xs },
 });

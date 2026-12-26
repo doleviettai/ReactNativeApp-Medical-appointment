@@ -1,15 +1,13 @@
 /**
- * Data access for the whole app. Async API that mirrors what the web app did with Supabase.
- * Currently backed by the in-memory mock DB.
- *
- * TODO(supabase): re-implement each function with `@supabase/supabase-js`
- * (tables: profiles, specialties, doctors, time_slots, appointments; RLS + triggers stay server-side)
- * and read the URL/key from `@/core/config/env`. Keep the signatures so hooks/UI do not change.
+ * Data access for the patient and doctor portals. Reads load the needed tables from Supabase first
+ * (`sync`); writes call the server functions. Without Supabase settings the same functions run on the
+ * in-memory demo data below each `isRemote()` check.
  */
 import { AppError } from '../errors';
 import { isSlotCoveredByAbsence } from '../domain/absence-rules';
-import { allowedDoctorActions, canPatientCancel, isSlotPast, slotInstant } from '../domain/appointment-rules';
+import { allowedDoctorActions, canPatientCancel, isSlotPast, patientReschedule, slotInstant } from '../domain/appointment-rules';
 import { slotLock } from '../domain/slot-rules';
+import { HOLD_MINUTES, onlinePaymentOn, prepayAmount } from '../domain/payment-rules';
 import { validateProfile } from '../domain/profile-rules';
 import type {
   Appointment,
@@ -17,14 +15,20 @@ import type {
   AppointmentView,
   DoctorAction,
   DoctorCard,
+  PayChoice,
   PersonalInput,
   ProfessionalInput,
   Profile,
+  ServiceOrder,
   SessionUser,
   SlotDraft,
   SpecialtyWithCount,
   TimeSlot,
 } from '../domain/types';
+import { clinicDate } from '../utils/format';
+import { addPayment, closeMoney, requireServicesClosed, settlePayment } from './payment-store';
+import * as actions from './remote-actions';
+import { isRemote, rpc, rpcWrite, sync } from './remote';
 import {
   appointmentView,
   db,
@@ -33,6 +37,7 @@ import {
   emitChange,
   insertSlots,
   logEvent,
+  markArrived,
   moveAppointment,
   nextAppointmentId,
   nowIso,
@@ -87,11 +92,15 @@ export async function registerPatient(input: {
 // ---------- profile ----------
 
 export async function getProfile(userId: string): Promise<Profile> {
-  await delay(150);
+  await sync(['profiles'], 150);
   return { ...requireProfile(userId) };
 }
 
 export async function updateProfile(userId: string, input: PersonalInput, expectedUpdatedAt: string): Promise<Profile> {
+  if (isRemote()) {
+    if (Object.keys(validateProfile(input)).length) throw new AppError('VALIDATION');
+    return actions.updateProfileRow(userId, input, expectedUpdatedAt);
+  }
   await delay(400);
   const profile = requireProfile(userId);
   if (profile.updated_at !== expectedUpdatedAt) throw new AppError('CONFLICT');
@@ -111,14 +120,14 @@ export async function updateProfile(userId: string, input: PersonalInput, expect
 // ---------- catalog (patient) ----------
 
 export async function listSpecialties(): Promise<SpecialtyWithCount[]> {
-  await delay();
+  await sync(['specialties', 'doctors']);
   return [...db.specialties]
     .sort((a, b) => a.name.localeCompare(b.name, 'vi'))
     .map((s) => ({ ...s, doctorCount: db.doctors.filter((d) => d.is_active && d.specialty_id === s.id).length }));
 }
 
 export async function listDoctors(): Promise<DoctorCard[]> {
-  await delay();
+  await sync(['doctors', 'profiles', 'specialties']);
   return db.doctors
     .filter((d) => d.is_active)
     .sort((a, b) => b.years_experience - a.years_experience)
@@ -127,24 +136,31 @@ export async function listDoctors(): Promise<DoctorCard[]> {
 }
 
 export async function getDoctor(doctorId: string): Promise<DoctorCard> {
-  await delay(150);
+  await sync(['doctors', 'profiles', 'specialties'], 150);
   const card = doctorCard(doctorId);
   if (!card) throw new AppError('NOT_FOUND');
   return card;
 }
 
 export async function listSlots(doctorId: string, date: string): Promise<TimeSlot[]> {
-  await delay();
+  await sync([`slots:${date}`]);
   return db.slots
     .filter((s) => s.doctor_id === doctorId && s.slot_date === date)
     .sort((a, b) => a.start_time.localeCompare(b.start_time))
     .map((s) => ({ ...s }));
 }
 
+/** Every slot of these doctors from today on (reschedule screens). */
+export async function listUpcomingSlots(doctorIds: readonly string[]): Promise<TimeSlot[]> {
+  await sync(doctorIds.map((id) => `doctorSlots:${id}` as const));
+  const today = clinicDate();
+  return db.slots.filter((s) => doctorIds.includes(s.doctor_id) && s.slot_date >= today).map((s) => ({ ...s }));
+}
+
 // ---------- appointments (patient) ----------
 
 export async function listPatientAppointments(userId: string): Promise<AppointmentView[]> {
-  await delay();
+  await sync(['profiles', 'specialties', 'doctors', 'appointments']);
   return views(
     db.appointments
       .filter((a) => a.patient_id === userId)
@@ -152,13 +168,22 @@ export async function listPatientAppointments(userId: string): Promise<Appointme
   );
 }
 
+export interface BookingOptions {
+  /** 'later' (default) = pay at the clinic. Otherwise the slot is held until the money arrives. */
+  pay?: PayChoice;
+  followUpOfId?: string | null;
+  /** Demo data only: the deposit was already received. */
+  depositPaid?: boolean;
+}
+
 /** FR-06: book a free slot. Rejects locked/taken/past slots, doctor absences, and overlaps with the patient's own active appointments. */
 export async function bookAppointment(
   userId: string,
   slotId: string,
   reason: string,
-  options: { depositPaid?: boolean; followUpOfId?: string | null } = {},
+  options: BookingOptions = {},
 ): Promise<AppointmentView> {
+  if (isRemote()) return actions.book(slotId, reason, { pay: options.pay });
   await delay(500);
   requireProfile(userId);
   const slot = db.slots.find((s) => s.id === slotId);
@@ -172,12 +197,13 @@ export async function bookAppointment(
   if (patientOverlaps(userId, slot)) throw new AppError('SELF_OVERLAP');
 
   // Enforce no-show deposit policy only when enabled by Admin and patient is flagged
-  if (db.noShowPolicy.enabled) {
-    const flag = db.patientRiskFlags.find((f) => f.patient_id === userId && f.require_deposit);
-    if (flag && !options.depositPaid) {
-      throw new AppError('DEPOSIT_REQUIRED');
-    }
-  }
+  const pay: PayChoice = options.depositPaid ? 'deposit' : (options.pay ?? 'later');
+  const mustDeposit = db.noShowPolicy.enabled && db.patientRiskFlags.some((f) => f.patient_id === userId && f.require_deposit);
+  if (mustDeposit && pay === 'later') throw new AppError('DEPOSIT_REQUIRED');
+  if (pay === 'deposit' && !mustDeposit && !options.depositPaid) throw new AppError('VALIDATION');
+  const fee = doctor.consultation_fee;
+  const due = prepayAmount(pay, fee, db.noShowPolicy.deposit_amount_vnd);
+  if (due > 0 && !onlinePaymentOn(db.paymentSettings)) throw new AppError('ONLINE_PAYMENT_OFF');
 
   const ts = nowIso();
   const id = nextAppointmentId();
@@ -197,7 +223,10 @@ export async function bookAppointment(
     completed_at: null,
     checkin_qr_token: `QR-CC-${id}-${slot.slot_date.replace(/-/g, '')}`,
     checkin_qr_expires_at: qrExpires,
-    payment_status: options.depositPaid ? 'deposit_paid' : 'unpaid',
+    payment_status: 'unpaid',
+    fee_vnd: fee,
+    fee_paid_at: null,
+    hold_expires_at: due > 0 ? new Date(Math.min(Date.now() + HOLD_MINUTES * 60_000, slotInstant(slot))).toISOString() : null,
     needs_manual_reschedule: false,
     patient_reselect_required: false,
     follow_up_of_id: options.followUpOfId ?? null,
@@ -207,25 +236,11 @@ export async function bookAppointment(
   db.appointments.push(appointment);
   slot.is_booked = true; // mirrors DB trigger trg_sync_slot_booked
 
-  // If deposit was paid at booking time, record payment linked to existing payment system
-  if (options.depositPaid) {
-    db.payments.push({
-      id: 'pay-' + uid(),
-      appointment_id: appointment.id,
-      patient_id: userId,
-      amount: db.noShowPolicy.deposit_amount_vnd,
-      refunded_amount: 0,
-      payment_type: 'deposit',
-      status: 'paid',
-      method: 'ewallet',
-      idempotency_key: `dep-${appointment.id}`,
-      paid_at: ts,
-      refunded_at: null,
-      created_at: ts,
-    });
-  }
-
   logEvent(appointment, 'created', 'patient');
+  if (due > 0) {
+    const charge = addPayment(appointment, due, due < fee ? 'deposit' : 'consultation');
+    if (options.depositPaid) settlePayment(charge, 'ewallet');
+  }
   emitChange();
   return appointmentView(appointment)!;
 }
@@ -234,6 +249,7 @@ export async function bookAppointment(
 export async function getPatientDepositRequirement(
   userId: string,
 ): Promise<{ required: boolean; depositAmountVnd: number; reason: string }> {
+  if (isRemote()) return rpc('app_my_deposit_requirement');
   requireProfile(userId);
   if (!db.noShowPolicy.enabled) {
     return { required: false, depositAmountVnd: db.noShowPolicy.deposit_amount_vnd, reason: '' };
@@ -248,6 +264,7 @@ export async function getPatientDepositRequirement(
 
 /** FR-07: patient cancels; the slot is released. */
 export async function cancelByPatient(userId: string, appointmentId: string, reason: string): Promise<void> {
+  if (isRemote()) return rpcWrite('app_cancel_my_appointment', { p_appointment_id: Number(appointmentId), p_reason: reason });
   await delay(400);
   const a = db.appointments.find((x) => x.id === appointmentId && x.patient_id === userId);
   if (!a || !canPatientCancel(a)) throw new AppError('STATE_CHANGED');
@@ -256,6 +273,31 @@ export async function cancelByPatient(userId: string, appointmentId: string, rea
   a.updated_at = nowIso();
   releaseSlot(a);
   logEvent(a, 'cancel', 'patient', { reason: a.cancel_reason });
+  closeMoney(a, 'patient');
+  emitChange();
+}
+
+/**
+ * The patient moves their own appointment. An unpaid one goes back to "pending", because the clinic has
+ * only confirmed the old time.
+ */
+export async function rescheduleByPatient(userId: string, appointmentId: string, slotId: string): Promise<void> {
+  if (isRemote()) {
+    return rpcWrite('app_reschedule_my_appointment', { p_appointment_id: Number(appointmentId), p_slot_id: Number(slotId) });
+  }
+  await delay(400);
+  const a = db.appointments.find((x) => x.id === appointmentId && x.patient_id === userId);
+  const slot = a && db.slots.find((s) => s.id === a.slot_id);
+  if (!a || !slot) throw new AppError('NOT_FOUND');
+  const rule = patientReschedule(a, slot);
+  if (rule.allowed === false) throw new AppError(rule.reason === 'LIMIT' ? 'RESCHEDULE_LIMIT' : 'ACTION_NOT_ALLOWED');
+  const specialtyOf = (doctorId?: string) => db.doctors.find((d) => d.id === doctorId && d.is_active)?.specialty_id;
+  const target = db.slots.find((s) => s.id === slotId);
+  const current = db.doctors.find((d) => d.id === a.doctor_id);
+  if (!target || !current || specialtyOf(target.doctor_id) !== current.specialty_id) throw new AppError('NOT_FOUND');
+  moveAppointment(a, slotId, 'patient', '', rule.anyDoctor);
+  if (rule.late) a.late_reschedule_count = (a.late_reschedule_count ?? 0) + 1;
+  if (a.status === 'confirmed' && (a.payment_status ?? 'unpaid') === 'unpaid') a.status = 'pending';
   emitChange();
 }
 
@@ -266,6 +308,8 @@ export interface DoctorWorkspace {
   appointments: AppointmentView[];
   /** The doctor's own time slots (schedule screen). */
   slots: TimeSlot[];
+  /** Services ordered in the doctor's visits. */
+  orders: ServiceOrder[];
   /** Latest 100 audit events of the doctor's appointments, newest first. */
   events: AppointmentEvent[];
 }
@@ -277,7 +321,7 @@ function requireDoctor(userId: string) {
 }
 
 export async function getDoctorWorkspace(userId: string): Promise<DoctorWorkspace> {
-  await delay();
+  await sync(['profiles', 'specialties', 'doctors', 'appointments', 'slots', 'events', 'serviceOrders']);
   const doctor = requireDoctor(userId);
   const me = doctorCard(doctor.id);
   if (!me) throw new AppError('FORBIDDEN');
@@ -285,12 +329,14 @@ export async function getDoctorWorkspace(userId: string): Promise<DoctorWorkspac
     me,
     appointments: views(db.appointments.filter((a) => a.doctor_id === doctor.id)),
     slots: db.slots.filter((s) => s.doctor_id === doctor.id).map((s) => ({ ...s })),
+    orders: db.serviceOrders.filter((o) => o.doctor_id === doctor.id).map((o) => ({ ...o })),
     events: db.events.filter((e) => e.doctor_id === doctor.id).slice(0, 100).map((e) => ({ ...e })),
   };
 }
 
 /** Web: doctor ProfileView "Lưu chuyên môn". Specialty, experience and status stay admin-only. */
 export async function saveProfessional(userId: string, input: ProfessionalInput): Promise<void> {
+  if (isRemote()) return rpcWrite('doctor_update_profile', { p_profile: {}, p_doctor: { bio: input.bio.trim(), room: input.room.trim(), consultation_fee: input.consultation_fee } });
   await delay(400);
   const doctor = requireDoctor(userId);
   if (!Number.isSafeInteger(input.consultation_fee) || input.consultation_fee < 0) throw new AppError('VALIDATION');
@@ -302,6 +348,10 @@ export async function saveProfessional(userId: string, input: ProfessionalInput)
 
 /** Web: ScheduleView SlotCreator. Overlapping or past slots are skipped. */
 export async function doctorAddSlots(userId: string, drafts: readonly SlotDraft[]) {
+  if (isRemote()) {
+    await sync(['doctors']);
+    return actions.addSlots(requireDoctor(userId).id, drafts);
+  }
   await delay(400);
   const doctor = requireDoctor(userId);
   const result = insertSlots(doctor.id, drafts);
@@ -311,6 +361,10 @@ export async function doctorAddSlots(userId: string, drafts: readonly SlotDraft[
 
 /** Only free, future slots without any appointment history can be removed. */
 export async function doctorDeleteSlot(userId: string, slotId: string): Promise<void> {
+  if (isRemote()) {
+    if (!(await actions.deleteSlots([slotId])).deleted) throw new AppError('IN_USE');
+    return;
+  }
   await delay(300);
   const doctor = requireDoctor(userId);
   const slot = db.slots.find((s) => s.id === slotId && s.doctor_id === doctor.id);
@@ -322,6 +376,10 @@ export async function doctorDeleteSlot(userId: string, slotId: string): Promise<
 
 /** Web: AppointmentDetailModal "Đổi lịch" (reason required). */
 export async function doctorReschedule(userId: string, appointmentId: string, slotId: string, reason: string): Promise<void> {
+  if (isRemote()) {
+    if (!reason.trim()) throw new AppError('REASON_REQUIRED');
+    return actions.manageAppointment(appointmentId, 'reschedule', { reason, slotId });
+  }
   await delay(400);
   const doctor = requireDoctor(userId);
   const a = db.appointments.find((x) => x.id === appointmentId && x.doctor_id === doctor.id);
@@ -338,6 +396,7 @@ export async function doctorAct(
   action: DoctorAction,
   input: { note?: string; reason?: string } = {},
 ): Promise<void> {
+  if (isRemote()) return actions.manageAppointment(appointmentId, action, input);
   await delay(400);
   const doctor = db.doctors.find((d) => d.profile_id === userId);
   const a = doctor && db.appointments.find((x) => x.id === appointmentId && x.doctor_id === doctor.id);
@@ -353,18 +412,28 @@ export async function doctorAct(
   if (!allowed[action]) throw new AppError('ACTION_NOT_ALLOWED');
 
   const ts = now.toISOString();
+  const resuming = action === 'start' && !!a.awaiting_results_at;
   switch (action) {
     case 'confirm':
       a.status = 'confirmed';
+      a.hold_expires_at = null;
       break;
     case 'check_in':
-      a.checked_in_at = ts;
-      break;
+      markArrived(a, slot, 'doctor');
+      emitChange();
+      return;
     case 'start':
       a.started_at = ts;
       break;
+    case 'await_results':
+      a.started_at = null;
+      a.awaiting_results_at = ts;
+      a.awaiting_results_note = (input.reason ?? '').trim().slice(0, 200);
+      if (input.note !== undefined) a.doctor_note = input.note.trim();
+      break;
     case 'complete':
       if (!input.note?.trim()) throw new AppError('NOTE_REQUIRED');
+      requireServicesClosed(a);
       a.status = 'completed';
       a.doctor_note = input.note.trim();
       a.completed_at = ts;
@@ -383,6 +452,9 @@ export async function doctorAct(
       break;
   }
   a.updated_at = ts;
-  logEvent(a, action, 'doctor', { reason: action === 'cancel' ? a.cancel_reason : '' });
+  logEvent(a, resuming ? 'resume' : action, 'doctor', {
+    reason: action === 'cancel' ? a.cancel_reason : action === 'await_results' ? a.awaiting_results_note : '',
+  });
+  if (action === 'cancel' || action === 'no_show' || action === 'complete') closeMoney(a, 'doctor');
   emitChange();
 }

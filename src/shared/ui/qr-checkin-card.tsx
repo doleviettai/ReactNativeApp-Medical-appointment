@@ -2,11 +2,13 @@ import { useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import type { Appointment, TimeSlot } from '@/core/domain/types';
-import { buildQrMatrix, evaluateCheckinQr } from '@/core/offline/sync-engine';
+import { evaluateCheckinQr } from '@/core/offline/sync-engine';
 import { fmtDateTime } from '@/core/utils/format';
+import { encodeQr } from '@/core/utils/qr';
 import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Icon } from '@/shared/ui/icon';
+import { QrCode } from '@/shared/ui/qr-code';
 import { ThemedText } from '@/shared/ui/themed-text';
 
 /**
@@ -25,7 +27,7 @@ export function QrCheckinCard({
   const theme = useTheme();
   const validity = useMemo(() => evaluateCheckinQr(appointment, slot), [appointment, slot]);
   const matrix = useMemo(
-    () => (validity.valid ? buildQrMatrix(validity.token, 11) : []),
+    () => (validity.valid ? (encodeQr(validity.token) ?? []) : []),
     [validity],
   );
 
@@ -48,22 +50,11 @@ export function QrCheckinCard({
 
   return (
     <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
-      <View style={styles.qrFrame}>
-        {matrix.map((row, rIdx) => (
-          <View key={rIdx} style={styles.qrRow}>
-            {row.map((cell, cIdx) => (
-              <View
-                key={cIdx}
-                style={[styles.qrCell, { backgroundColor: cell ? '#0F172A' : '#FFFFFF' }]}
-              />
-            ))}
-          </View>
-        ))}
-      </View>
+      <QrCode cells={matrix} label="Mã QR check-in" />
       <View style={styles.info}>
         <ThemedText type="smallBold">Mã QR Check-in</ThemedText>
         <ThemedText type="caption" themeColor="primary">
-          {validity.token}
+          Lịch hẹn #{appointment.id}
         </ThemedText>
         {validity.expiresAt ? (
           <ThemedText type="caption" themeColor="textSecondary">
@@ -88,18 +79,6 @@ const styles = StyleSheet.create({
     padding: Spacing.two + 2,
     borderRadius: Radius.md,
     borderWidth: 1,
-  },
-  qrFrame: {
-    padding: 6,
-    backgroundColor: '#FFFFFF',
-    borderRadius: Radius.sm,
-  },
-  qrRow: {
-    flexDirection: 'row',
-  },
-  qrCell: {
-    width: 6,
-    height: 6,
   },
   info: {
     flex: 1,

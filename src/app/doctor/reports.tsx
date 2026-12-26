@@ -12,6 +12,7 @@ import { ColumnChart, Legend } from '@/shared/ui/bar-chart';
 import { Card } from '@/shared/ui/card';
 import { EmptyState } from '@/shared/ui/feedback';
 import { Divider } from '@/shared/ui/misc';
+import { ResponsiveGrid } from '@/shared/ui/responsive-grid';
 import { Screen, ScreenFallback } from '@/shared/ui/screen';
 import { Segmented } from '@/shared/ui/segmented';
 import { StatCard } from '@/shared/ui/stat-card';
@@ -43,7 +44,7 @@ export default function DoctorReportsScreen() {
         Từ {fmtDate(r.from)} đến {fmtDate(r.to)}
       </ThemedText>
 
-      <View style={styles.grid}>
+      <ResponsiveGrid mobileColumns={2} tabletColumns={3} desktopColumns={3} gap={Spacing.md}>
         <StatCard label="Lịch hẹn" value={r.total} icon="calendar-outline" trend={pctChange(r.total, r.previousTotal)} hint="so với kỳ trước" />
         <StatCard label="Bệnh nhân" value={r.patients} icon="people-outline" />
         <StatCard label="Tỷ lệ hoàn thành" value={fmtPct(r.completionRate)} icon="checkmark-circle-outline" tone="success" hint={`${r.counts.completed} ca`} />
@@ -55,7 +56,7 @@ export default function DoctorReportsScreen() {
           tone="warning"
           hint={`${r.duration.samples} ca có ghi nhận`}
         />
-      </View>
+      </ResponsiveGrid>
 
       {r.total === 0 ? (
         <EmptyState icon="bar-chart-outline" title="Chưa có lịch hẹn trong kỳ này" />
@@ -95,7 +96,6 @@ export default function DoctorReportsScreen() {
 }
 
 const styles = StyleSheet.create({
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two + 2 },
   gap: { gap: Spacing.two },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two, flexWrap: 'wrap' },
 });

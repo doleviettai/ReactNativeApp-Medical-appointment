@@ -1,10 +1,13 @@
 import { router } from 'expo-router';
+import type { ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import { canPatientCancel } from '@/core/domain/appointment-rules';
+import { canPatientCancel, mustReselect, patientReschedule } from '@/core/domain/appointment-rules';
+import { isHeld } from '@/core/domain/payment-rules';
 import type { AppointmentView } from '@/core/domain/types';
-import { fmtDate, fmtVND, timeLabel, weekdayOf } from '@/core/utils/format';
-import { PATIENT_STATUS_HELP, STATUS_META, WEEKDAY_LONG } from '@/shared/i18n/vi';
+import { fmtDate, timeLabel, weekdayOf } from '@/core/utils/format';
+import { QueueCard } from '@/features/patient/ui/queue-card';
+import { PATIENT_HELD_HELP, PATIENT_STATUS_HELP, STATUS_META, WEEKDAY_LONG } from '@/shared/i18n/vi';
 import { Radius, Spacing, statusPalette } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Avatar } from '@/shared/ui/avatar';
@@ -22,10 +25,13 @@ import { ThemedText } from '@/shared/ui/themed-text';
 export function PatientAppointmentCard({
   view,
   onCancel,
+  payment,
   isOffline = false,
 }: {
   view: AppointmentView;
   onCancel: () => void;
+  /** Fee, services and refunds of this visit. */
+  payment: ReactNode;
   isOffline?: boolean;
 }) {
   const theme = useTheme();
@@ -33,6 +39,10 @@ export function PatientAppointmentCard({
   const meta = STATUS_META[a.status];
   const palette = statusPalette(theme, meta.tone);
   const isUpcoming = a.status === 'confirmed' || a.status === 'pending';
+  const arrived = isUpcoming && !!a.checked_in_at;
+  const reselect = mustReselect(a, slot);
+  const change = patientReschedule(a, slot);
+  const openReschedule = () => router.push({ pathname: '/client/reschedule', params: { id: a.id } });
 
   return (
     <Card style={styles.card} accent={palette.dot}>
@@ -74,17 +84,22 @@ export function PatientAppointmentCard({
 
       <View style={styles.metaList}>
         {doctor.doctor.room ? <Line icon="location-outline" text={`Phòng khám ${doctor.doctor.room}`} /> : null}
-        <Line icon="cash-outline" text={`Giá khám ${fmtVND(doctor.doctor.consultation_fee)}`} />
       </View>
 
       {/* Plain status guidance */}
-      <View style={[styles.help, { backgroundColor: palette.bg }]}>
-        <ThemedText type="small" style={{ color: palette.text }}>
-          {PATIENT_STATUS_HELP[a.status]}
-        </ThemedText>
-      </View>
+      {arrived ? (
+        <QueueCard view={view} />
+      ) : (
+        <View style={[styles.help, { backgroundColor: palette.bg }]}>
+          <ThemedText type="small" style={{ color: palette.text }}>
+            {isHeld(a) ? PATIENT_HELD_HELP : PATIENT_STATUS_HELP[a.status]}
+          </ThemedText>
+        </View>
+      )}
 
-      {isUpcoming ? (
+      {payment}
+
+      {isUpcoming && !arrived && !isHeld(a) ? (
         <View style={styles.upcomingBlock}>
           <Button
             title="Dẫn đường đến phòng khám"
@@ -100,16 +115,30 @@ export function PatientAppointmentCard({
             }
             fullWidth
           />
+          <Button
+            title="Tìm phòng bên trong bệnh viện (2D/3D)"
+            icon="compass-outline"
+            variant="secondary"
+            onPress={() =>
+              router.push({
+                pathname: '/client/indoor-nav',
+                params: {
+                  branchId: a.branch_id ?? doctor.doctor.branch_id ?? 'b1',
+                  appointmentId: a.id,
+                },
+              })
+            }
+            fullWidth
+          />
           <QrCheckinCard appointment={a} slot={slot} isOffline={isOffline} />
         </View>
       ) : null}
 
-      {a.patient_reselect_required ? (
-        <Quote
-          label="Cần chọn lại lịch"
-          text="Bác sĩ nghỉ đột xuất. Vui lòng chọn khung giờ mới hoặc liên hệ phòng khám."
-          tone="danger"
-        />
+      {reselect ? (
+        <>
+          <Quote label="Cần chọn lại lịch" text="Bác sĩ nghỉ đột xuất. Vui lòng chọn giờ khám mới." tone="danger" />
+          <Button title="Chọn giờ khám mới" icon="calendar-outline" size="lg" onPress={openReschedule} fullWidth />
+        </>
       ) : null}
 
       {a.reason ? <Quote label="Triệu chứng / lý do" text={a.reason} /> : null}
@@ -119,6 +148,13 @@ export function PatientAppointmentCard({
       {canPatientCancel(a) ? (
         <>
           <Divider />
+          {change.allowed && !reselect ? (
+            <Button title="Đổi giờ khám" variant="secondary" icon="swap-horizontal" onPress={openReschedule} fullWidth />
+          ) : !change.allowed && change.reason === 'LIMIT' ? (
+            <ThemedText type="small" themeColor="textSecondary">
+              Bạn đã đổi lịch sát giờ 1 lần. Muốn đổi nữa, vui lòng gọi phòng khám.
+            </ThemedText>
+          ) : null}
           <Button
             title="Hủy lịch hẹn này"
             variant="ghost"

@@ -51,11 +51,10 @@ export default function AdminDashboardScreen() {
         title="Hôm nay"
         subtitle={`${WEEKDAY_LONG[weekdayOf(d.today)]}, ${fmtDate(d.today)} · Dữ liệu theo ngày khám`}
         action={
-          <Button
-            title="Tạo lịch hẹn"
-            icon="add"
-            onPress={() => router.push('/admin/appointment-new')}
-          />
+          <View style={styles.headerActions}>
+            <Button title="Tiếp nhận" icon="qr-code-outline" variant="secondary" onPress={() => router.push('/admin/check-in')} />
+            <Button title="Tạo lịch hẹn" icon="add" onPress={() => router.push('/admin/appointment-new')} />
+          </View>
         }
       />
 
@@ -84,12 +83,12 @@ export default function AdminDashboardScreen() {
         <StatCard label="Bệnh nhân" value={d.kpi.patients} icon="people-outline" trend={d.kpi.patientsTrend} hint="so với 30 ngày trước" />
         <StatCard label="Lấp đầy 7 ngày tới" value={fmtPct(d.kpi.fill)} icon="pie-chart-outline" hint="khung giờ đã được đặt" />
         <StatCard
-          label="Doanh thu ước tính 14 ngày"
+          label="Thực thu 14 ngày"
           value={fmtCompactVND(d.kpi.revenue)}
           icon="wallet-outline"
           tone="success"
           trend={d.kpi.revenueTrend}
-          hint="phí khám × lượt hoàn thành"
+          hint="đã trừ tiền hoàn"
         />
       </ResponsiveGrid>
 
@@ -176,5 +175,6 @@ export default function AdminDashboardScreen() {
 const styles = StyleSheet.create({
   chartsRow: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.lg },
   chartsStack: { gap: Spacing.lg },
+  headerActions: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm },
   flex: { flex: 1, minWidth: 0 },
 });

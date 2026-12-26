@@ -4,7 +4,8 @@
  * Not imported by UI code — use the repository functions.
  */
 import { isSlotCoveredByAbsence, isSlotInAbsenceSession } from '../domain/absence-rules';
-import { isActive, isSlotPast, slotsOverlap } from '../domain/appointment-rules';
+import { isActive, isSlotPast, slotInstant, slotsOverlap } from '../domain/appointment-rules';
+import { agePriority, isWaiting, queueTurn } from '../domain/queue-rules';
 import type {
   Appointment,
   AppointmentEvent,
@@ -115,12 +116,13 @@ export function patientOverlaps(patientId: string, slot: TimeSlot, exceptAppoint
 
 /**
  * Moves an active appointment to another free future slot of the same doctor (web: RPC
- * reschedule_appointment). The old slot is released and the new one marked booked.
+ * reschedule_appointment), or of any doctor with `anyDoctor`. The old slot is released and the new one
+ * marked booked.
  */
-export function moveAppointment(a: Appointment, newSlotId: string, actor: Role, reason = '') {
+export function moveAppointment(a: Appointment, newSlotId: string, actor: Role, reason = '', anyDoctor = false) {
   if (!isActive(a.status) || a.started_at || a.checked_in_at) throw new AppError('ACTION_NOT_ALLOWED');
   const target = db.slots.find((s) => s.id === newSlotId);
-  if (!target || target.doctor_id !== a.doctor_id || target.id === a.slot_id) throw new AppError('NOT_FOUND');
+  if (!target || (target.doctor_id !== a.doctor_id && !anyDoctor) || target.id === a.slot_id) throw new AppError('NOT_FOUND');
   if (target.is_locked) throw new AppError('SLOT_LOCKED');
   if (isSlotCoveredByAbsence(target, db.absences)) throw new AppError('DOCTOR_ABSENT');
   if (isSlotPast(target)) throw new AppError('SLOT_PAST');
@@ -131,8 +133,39 @@ export function moveAppointment(a: Appointment, newSlotId: string, actor: Role, 
   target.is_booked = true;
   const oldSlotId = a.slot_id;
   a.slot_id = target.id;
+  setDoctor(a, target.doctor_id);
+  a.branch_id = target.branch_id ?? a.branch_id;
+  a.checkin_qr_expires_at = new Date(slotInstant(target, true) + 30 * 60_000).toISOString();
+  a.patient_reselect_required = false;
+  a.needs_manual_reschedule = false;
   a.updated_at = nowIso();
   logEvent(a, 'reschedule', actor, { reason, oldSlotId });
+}
+
+/** Another doctor's price applies only while nothing was paid (server: trigger app_prepare_appointment). */
+export function setDoctor(a: Appointment, doctorId: string) {
+  const waitingForCheck = db.payments.some((p) => p.appointment_id === a.id && p.status === 'pending' && !!p.reported_at);
+  if (doctorId !== a.doctor_id && (a.payment_status ?? 'unpaid') === 'unpaid' && !waitingForCheck) {
+    a.fee_vnd = db.doctors.find((d) => d.id === doctorId)?.consultation_fee ?? a.fee_vnd;
+  }
+  a.doctor_id = doctorId;
+}
+
+/** Marks an arrival and fixes the patient's turn (server: trigger app_set_queue_turn). */
+export function markArrived(a: Appointment, slot: TimeSlot, actor: Role) {
+  const now = new Date();
+  const turns = db.appointments
+    .filter((x) => x.id !== a.id && x.doctor_id === a.doctor_id && isWaiting(x))
+    .filter((x) => db.slots.find((s) => s.id === x.slot_id)?.slot_date === slot.slot_date)
+    .map((x) => Date.parse(x.queue_at ?? x.checked_in_at ?? ''));
+  a.checked_in_at = now.toISOString();
+  a.queue_at = new Date(queueTurn(a, slot, now.getTime(), turns)).toISOString();
+  if ((a.priority ?? 'normal') === 'normal') {
+    const byAge = agePriority(db.profiles.find((p) => p.id === a.patient_id)?.date_of_birth ?? '', now);
+    if (byAge) Object.assign(a, { priority: 'priority', priority_reason: byAge });
+  }
+  a.updated_at = a.checked_in_at;
+  logEvent(a, 'check_in', actor);
 }
 
 /** Releases the slot of an appointment that stops being active (cancel). */

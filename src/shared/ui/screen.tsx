@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -6,6 +6,7 @@ import {
   StyleSheet,
   View,
   type RefreshControlProps,
+  type ScrollViewInstance,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -25,6 +26,8 @@ type ScreenProps = {
   /** Constrain simple forms to a comfortable reading width (ignored on wide dashboards). */
   narrow?: boolean;
   refreshControl?: React.ReactElement<RefreshControlProps>;
+  /** With `scroll`: lets the screen bring a section into view. */
+  scrollRef?: Ref<ScrollViewInstance>;
   style?: StyleProp<ViewStyle>;
   contentStyle?: StyleProp<ViewStyle>;
 };
@@ -41,6 +44,7 @@ export function Screen({
   scroll,
   narrow,
   refreshControl,
+  scrollRef,
   style,
   contentStyle,
 }: ScreenProps) {
@@ -53,6 +57,7 @@ export function Screen({
         <SafeAreaView edges={isDesktop ? [] : edges} style={[styles.safeFull, style]}>
           {scroll ? (
             <ScrollView
+              ref={scrollRef}
               style={styles.root}
               contentInsetAdjustmentBehavior="automatic"
               contentContainerStyle={[

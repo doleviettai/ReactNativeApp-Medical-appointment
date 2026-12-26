@@ -18,6 +18,7 @@ import { Chip } from '@/shared/ui/chip';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { EmptyState } from '@/shared/ui/feedback';
 import { FilterBar, StatusBadge } from '@/shared/ui/misc';
+import { ResponsiveGrid } from '@/shared/ui/responsive-grid';
 import { listContentStyle, Screen, ScreenFallback } from '@/shared/ui/screen';
 import { Segmented } from '@/shared/ui/segmented';
 import { SlotBoard } from '@/shared/ui/slot-board';
@@ -53,7 +54,7 @@ export default function AdminDoctorDetailScreen() {
   const history = [...list]
     .filter((v) => status === 'all' || v.appointment.status === status)
     .sort((a, b) => slotInstant(b.slot) - slotInstant(a.slot));
-  const stats = doctorStats(list);
+  const stats = doctorStats(list, data.payments);
   const upcomingCount = upcomingByDoctor(list).get(id) ?? 0;
   const today = clinicDate();
   const nextUp = list
@@ -191,17 +192,17 @@ export default function AdminDoctorDetailScreen() {
       ) : null}
 
       {tab === 'stats' ? (
-        <View style={styles.grid}>
+        <ResponsiveGrid mobileColumns={2} tabletColumns={2} desktopColumns={4} gap={Spacing.md}>
           <StatCard label="Lượt hoàn thành" value={stats.counts.completed} icon="checkmark-circle-outline" tone="success" hint={`${fmtPct(stats.completionRate)} tổng lịch hẹn`} />
           <StatCard label="Lượt hủy" value={stats.counts.cancelled} icon="close-circle-outline" tone="danger" hint={`Tỷ lệ hủy ${fmtPct(stats.cancelRate)}`} />
           <StatCard label="Lượt vắng mặt" value={stats.counts.no_show} icon="person-remove-outline" tone="purple" hint={`${fmtPct(stats.noShowRate)} trên lượt đã đến hạn`} />
           <StatCard
-            label="Doanh thu ước tính"
+            label="Thực thu"
             value={fmtVND(stats.revenue)}
             icon="wallet-outline"
-            hint={`${fmtVND(doctor.consultation_fee)} × ${stats.counts.completed} lượt hoàn thành`}
+            hint="khám và dịch vụ, đã trừ tiền hoàn"
           />
-        </View>
+        </ResponsiveGrid>
       ) : null}
 
       {tab === 'appts' ? (
@@ -268,7 +269,6 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   dim: { opacity: 0.5 },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two + 2 },
   upcoming: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three - 4, paddingVertical: Spacing.two },
   time: { width: 56, alignItems: 'center' },
 });

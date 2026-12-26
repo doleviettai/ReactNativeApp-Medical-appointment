@@ -274,14 +274,27 @@ export default function AdminBranchesScreen() {
       } else if (res.status === 'denied') {
         toast({
           tone: 'error',
-          title: 'Quyền GPS bị từ chối',
-          description: 'Hãy cấp quyền vị trí hoặc chọn điểm trực tiếp trên bản đồ.',
+          title: res.reason === 'blocked' ? 'Quyền vị trí đang bị chặn' : 'Quyền GPS bị từ chối',
+          description:
+            res.reason === 'blocked'
+              ? 'Hãy bật lại quyền vị trí trong cài đặt trình duyệt/điện thoại hoặc chọn điểm trực tiếp trên bản đồ.'
+              : 'Hãy cấp quyền vị trí hoặc chọn điểm trực tiếp trên bản đồ.',
         });
       } else {
         toast({
           tone: 'info',
-          title: 'Thiết bị chưa hỗ trợ GPS trực tiếp',
-          description: 'Bạn có thể tìm địa chỉ hoặc chạm/kéo ghim trên bản đồ.',
+          title:
+            res.reason === 'timeout'
+              ? 'Quá thời gian chờ tín hiệu GPS'
+              : res.reason === 'insecure_context'
+                ? 'Cần kết nối HTTPS để dùng GPS'
+                : res.reason === 'gps_unavailable'
+                  ? 'Không lấy được vị trí'
+                  : 'Thiết bị chưa hỗ trợ GPS trực tiếp',
+          description:
+            res.reason === 'gps_unavailable'
+              ? 'Hãy bật định vị trên điện thoại rồi thử lại, hoặc chạm/kéo ghim trên bản đồ.'
+              : 'Bạn có thể tìm địa chỉ hoặc chạm/kéo ghim trên bản đồ.',
         });
       }
     } finally {

@@ -45,6 +45,7 @@ export default function DoctorPatientsScreen() {
         ListHeaderComponent={
           <View style={styles.header}>
             <PageHeader
+              titleInBar
               title="Bệnh nhân của tôi"
               subtitle={`${all.length} bệnh nhân đã đặt lịch khám với bạn`}
             />
