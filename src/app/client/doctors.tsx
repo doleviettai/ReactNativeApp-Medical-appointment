@@ -10,6 +10,7 @@ import { Spacing } from '@/shared/theme/theme';
 import { Button } from '@/shared/ui/button';
 import { FilterChip } from '@/shared/ui/chip';
 import { EmptyState, ErrorState, SkeletonList } from '@/shared/ui/feedback';
+import { PageHeader } from '@/shared/ui/page-header';
 import { Screen, useListContentStyle } from '@/shared/ui/screen';
 import { TextField } from '@/shared/ui/text-field';
 import { ThemedText } from '@/shared/ui/themed-text';
@@ -39,6 +40,18 @@ export default function DoctorsScreen() {
 
   const header = (
     <View style={styles.header}>
+      <PageHeader
+        title="Đội ngũ bác sĩ"
+        subtitle="Tìm kiếm theo tên hoặc chuyên khoa để đặt lịch nhanh"
+        action={
+          <Button
+            title="Đặt lịch khám"
+            icon="add-circle-outline"
+            size="md"
+            onPress={() => router.navigate('/client/booking')}
+          />
+        }
+      />
       <TextField
         icon="search-outline"
         placeholder="Tìm tên bác sĩ hoặc chuyên khoa"

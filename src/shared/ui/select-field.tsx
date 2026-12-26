@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FlatList, Modal, Pressable, StyleSheet, View } from 'react-native';
+import { FlatList, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { searchText } from '@/core/utils/format';
@@ -60,10 +60,15 @@ export function SelectField<T extends string>({
         accessibilityState={{ disabled: !!disabled, expanded: open }}
         disabled={disabled}
         onPress={() => setOpen(true)}
-        style={({ pressed }) => [
+        style={({ pressed, hovered }) => [
           styles.box,
+          Platform.OS === 'web' && !disabled && styles.pointer,
           {
-            borderColor: error ? theme.danger : theme.border,
+            borderColor: error
+              ? theme.danger
+              : Platform.OS === 'web' && hovered && !disabled
+                ? theme.primary
+                : theme.border,
             backgroundColor: disabled ? theme.backgroundElement : theme.surface,
           },
           pressed && styles.pressed,
@@ -184,10 +189,11 @@ const styles = StyleSheet.create({
   box: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.two,
+    gap: Spacing.sm,
     borderWidth: 1,
-    borderRadius: Radius.md,
-    paddingHorizontal: Spacing.three - 4,
+    borderRadius: Radius.sm,
+    borderCurve: 'continuous',
+    paddingHorizontal: Spacing.md,
     minHeight: 46,
   },
   pressed: { opacity: 0.85 },
@@ -215,4 +221,5 @@ const styles = StyleSheet.create({
   },
   disabled: { opacity: 0.45 },
   empty: { textAlign: 'center', paddingVertical: Spacing.four },
+  pointer: { cursor: 'pointer' },
 });

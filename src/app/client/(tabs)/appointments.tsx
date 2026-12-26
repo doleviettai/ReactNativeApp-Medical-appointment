@@ -15,6 +15,7 @@ import { Spacing } from '@/shared/theme/theme';
 import { Button } from '@/shared/ui/button';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { EmptyState, ErrorState, SkeletonList } from '@/shared/ui/feedback';
+import { PageHeader } from '@/shared/ui/page-header';
 import { Screen, useListContentStyle } from '@/shared/ui/screen';
 import { Segmented } from '@/shared/ui/segmented';
 import { SyncStatusBanner } from '@/shared/ui/sync-status-banner';
@@ -74,6 +75,18 @@ export default function MyAppointmentsScreen() {
   const header = (
     <View style={styles.header}>
       <SyncStatusBanner />
+      <PageHeader
+        title="Lịch hẹn của tôi"
+        subtitle="Theo dõi lịch khám sắp tới, mã check-in QR và lịch sử khám"
+        action={
+          <Button
+            title="Đặt lịch khám mới"
+            icon="add-circle-outline"
+            variant="primary"
+            onPress={() => router.navigate('/client/booking')}
+          />
+        }
+      />
       <Segmented
         value={group}
         onChange={setGroup}
@@ -81,12 +94,6 @@ export default function MyAppointmentsScreen() {
           { id: 'upcoming', label: 'Sắp tới', count: upcoming.length },
           { id: 'past', label: 'Đã qua', count: past.length },
         ]}
-      />
-      <Button
-        title="Đặt lịch khám mới"
-        icon="add-circle-outline"
-        variant="soft"
-        onPress={() => router.navigate('/client/booking')}
       />
     </View>
   );

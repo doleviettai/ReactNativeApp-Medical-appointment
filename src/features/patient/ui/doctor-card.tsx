@@ -89,7 +89,7 @@ export function DoctorListCard({
           <ThemedText type="caption" themeColor="textTertiary">
             Giá khám
           </ThemedText>
-          <ThemedText type="smallBold" themeColor="primary" style={styles.tabular}>
+          <ThemedText type="smallBold" themeColor="primary" style={styles.tabular} numberOfLines={1}>
             {fmtVND(doctor.consultation_fee)}
           </ThemedText>
         </View>
@@ -140,7 +140,7 @@ export function DoctorOption({
           <ThemedText type="small" themeColor="textTertiary">
             •
           </ThemedText>
-          <ThemedText type="smallBold" themeColor="primary" style={styles.tabular}>
+          <ThemedText type="smallBold" themeColor="primary" style={styles.tabular} numberOfLines={1}>
             {fmtVND(doctor.consultation_fee)}
           </ThemedText>
         </View>
@@ -177,7 +177,7 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.sm + 2,
     paddingHorizontal: Spacing.sm,
   },
-  metaCell: { flex: 1, paddingHorizontal: Spacing.sm, gap: 2 },
+  metaCell: { flex: 1, minWidth: 0, paddingHorizontal: Spacing.xs + 2, gap: 2 },
   metaBorder: { borderLeftWidth: 1 },
   tabular: { fontVariant: ['tabular-nums'] },
   actions: { flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.xs },

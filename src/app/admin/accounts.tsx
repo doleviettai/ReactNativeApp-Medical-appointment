@@ -1,22 +1,24 @@
 import { useState } from 'react';
-import { FlatList, StyleSheet, View } from 'react-native';
+import { FlatList, ScrollView, StyleSheet, View } from 'react-native';
 
 import type { Profile, Role } from '@/core/domain/types';
-import { useSession } from '@/shared/session/session';
 import { useAdminAction, useAdminSnapshot } from '@/features/admin/hooks/use-admin';
 import { filterAccounts } from '@/features/admin/model/admin-selectors';
 import { parseMoney } from '@/features/admin/model/forms';
+import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
 import { ERROR_MESSAGE, ROLE_LABEL } from '@/shared/i18n/vi';
-import { Radius, Spacing } from '@/shared/theme/theme';
-import { useTheme } from '@/shared/theme/use-theme';
+import { useSession } from '@/shared/session/session';
+import { Spacing, type StatusTone } from '@/shared/theme/theme';
 import { Avatar } from '@/shared/ui/avatar';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
-import { FilterChip } from '@/shared/ui/chip';
+import { Chip, FilterChip } from '@/shared/ui/chip';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
+import { DataTable, type DataTableColumn } from '@/shared/ui/data-table';
 import { EmptyState, Notice } from '@/shared/ui/feedback';
 import { FilterBar } from '@/shared/ui/misc';
-import { listContentStyle, Screen, ScreenFallback } from '@/shared/ui/screen';
+import { PageHeader } from '@/shared/ui/page-header';
+import { Screen, ScreenFallback, useListContentStyle } from '@/shared/ui/screen';
 import { SelectField } from '@/shared/ui/select-field';
 import { TextField } from '@/shared/ui/text-field';
 import { ThemedText } from '@/shared/ui/themed-text';
@@ -26,8 +28,9 @@ const ROLES: Role[] = ['patient', 'doctor', 'admin'];
 
 /** Web: /admin/accounts — role management with the doctor details needed for promotion. */
 export default function AdminAccountsScreen() {
-  const theme = useTheme();
   const toast = useToast();
+  const { isDesktop } = useResponsiveLayout();
+  const contentStyle = useListContentStyle();
   const { user } = useSession();
   const { data, error, reload } = useAdminSnapshot();
   const setRole = useAdminAction('adminSetUserRole');
@@ -48,54 +51,118 @@ export default function AdminAccountsScreen() {
     setDoctor({ specialty: '', room: '', fee: '' });
   }
 
+  const roleTone = (role: Role): StatusTone => (role === 'admin' ? 'purple' : role === 'doctor' ? 'success' : 'info');
+
+  const header = (
+    <View style={styles.header}>
+      <PageHeader
+        title="Tài khoản & Vai trò"
+        subtitle="Quản lý quyền truy cập hệ thống ClinicCare."
+      />
+      <TextField icon="search-outline" placeholder="Tìm theo tên hoặc email" value={query} onChangeText={setQuery} autoCapitalize="none" />
+      <FilterBar
+        value={roleFilter}
+        onChange={setRoleFilter}
+        options={[
+          { id: 'all' as const, label: 'Tất cả', count: data.profiles.length },
+          ...ROLES.map((r) => ({ id: r, label: ROLE_LABEL[r], count: data.profiles.filter((p) => p.role === r).length })),
+        ]}
+      />
+    </View>
+  );
+
+  const tableColumns: DataTableColumn<Profile>[] = [
+    {
+      key: 'user',
+      header: 'Người dùng',
+      flex: 1.4,
+      render: (item) => {
+        const self = item.id === user?.id;
+        return (
+          <View style={styles.personCell}>
+            <Avatar name={item.full_name || item.email} url={item.avatar_url} size={36} />
+            <ThemedText type="smallBold" numberOfLines={1} style={styles.flex}>
+              {item.full_name || 'Chưa cập nhật'}
+              {self ? ' (bạn)' : ''}
+            </ThemedText>
+          </View>
+        );
+      },
+    },
+    {
+      key: 'email',
+      header: 'Email',
+      flex: 1.4,
+      render: (item) => (
+        <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+          {item.email || 'Không có email'}
+        </ThemedText>
+      ),
+    },
+    {
+      key: 'role',
+      header: 'Vai trò',
+      width: 132,
+      render: (item) => <Chip label={ROLE_LABEL[item.role]} tone={roleTone(item.role)} />,
+    },
+    {
+      key: 'action',
+      header: 'Thao tác',
+      width: 132,
+      align: 'right',
+      render: (item) => (
+        <Button
+          title="Đổi vai trò"
+          size="sm"
+          variant="secondary"
+          disabled={item.id === user?.id || !item.email}
+          onPress={() => open(item)}
+        />
+      ),
+    },
+  ];
+
+  const emptyEl = <EmptyState icon="search-outline" title="Không có tài khoản phù hợp." />;
+
   return (
     <Screen>
-      <FlatList
-        data={rows}
-        keyExtractor={(p) => p.id}
-        contentContainerStyle={listContentStyle}
-        keyboardShouldPersistTaps="handled"
-        ListHeaderComponent={
-          <View style={styles.header}>
-            <ThemedText type="small" themeColor="textSecondary">
-              Quản lý quyền truy cập hệ thống ClinicCare.
-            </ThemedText>
-            <TextField icon="search-outline" placeholder="Tìm theo tên hoặc email" value={query} onChangeText={setQuery} autoCapitalize="none" />
-            <FilterBar
-              value={roleFilter}
-              onChange={setRoleFilter}
-              options={[
-                { id: 'all' as const, label: 'Tất cả', count: data.profiles.length },
-                ...ROLES.map((r) => ({ id: r, label: ROLE_LABEL[r], count: data.profiles.filter((p) => p.role === r).length })),
-              ]}
-            />
-          </View>
-        }
-        renderItem={({ item }) => {
-          const self = item.id === user?.id;
-          return (
-            <Card style={styles.row}>
-              <Avatar name={item.full_name || item.email} url={item.avatar_url} size={40} />
-              <View style={styles.flex}>
-                <ThemedText type="smallBold" numberOfLines={1}>
-                  {item.full_name || 'Chưa cập nhật'}
-                  {self ? ' (bạn)' : ''}
-                </ThemedText>
-                <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
-                  {item.email || 'Không có email'}
-                </ThemedText>
-                <View style={[styles.role, { backgroundColor: item.role === 'admin' ? theme.purpleSoft : item.role === 'doctor' ? theme.successSoft : theme.primarySoft }]}>
-                  <ThemedText type="smallBold" themeColor={item.role === 'admin' ? 'purple' : item.role === 'doctor' ? 'success' : 'primary'} style={styles.tiny}>
-                    {ROLE_LABEL[item.role]}
+      {isDesktop ? (
+        <ScrollView contentContainerStyle={contentStyle} keyboardShouldPersistTaps="handled">
+          {header}
+          <DataTable data={rows} columns={tableColumns} keyExtractor={(p) => p.id} empty={emptyEl} />
+        </ScrollView>
+      ) : (
+        <FlatList
+          data={rows}
+          keyExtractor={(p) => p.id}
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={contentStyle}
+          keyboardShouldPersistTaps="handled"
+          ListHeaderComponent={header}
+          renderItem={({ item }) => {
+            const self = item.id === user?.id;
+            return (
+              <Card style={styles.row}>
+                <Avatar name={item.full_name || item.email} url={item.avatar_url} size={40} />
+                <View style={styles.flex}>
+                  <ThemedText type="smallBold" numberOfLines={1}>
+                    {item.full_name || 'Chưa cập nhật'}
+                    {self ? ' (bạn)' : ''}
                   </ThemedText>
+                  <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+                    {item.email || 'Không có email'}
+                  </ThemedText>
+                  <View style={styles.roleWrap}>
+                    <Chip label={ROLE_LABEL[item.role]} tone={roleTone(item.role)} />
+                  </View>
                 </View>
-              </View>
-              <Button title="Đổi vai trò" size="sm" variant="secondary" disabled={self || !item.email} onPress={() => open(item)} />
-            </Card>
-          );
-        }}
-        ListEmptyComponent={<EmptyState icon="search-outline" title="Không có tài khoản phù hợp." />}
-      />
+                <Button title="Đổi vai trò" size="sm" variant="secondary" disabled={self || !item.email} onPress={() => open(item)} />
+              </Card>
+            );
+          }}
+          ListEmptyComponent={emptyEl}
+        />
+      )}
 
       <ConfirmDialog
         open={!!editing}
@@ -148,10 +215,10 @@ export default function AdminAccountsScreen() {
 }
 
 const styles = StyleSheet.create({
-  header: { gap: Spacing.three - 4 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three - 4 },
-  flex: { flex: 1, gap: 2 },
-  role: { alignSelf: 'flex-start', borderRadius: Radius.full, paddingHorizontal: Spacing.two, paddingVertical: 1, marginTop: 2 },
-  tiny: { fontSize: 11, lineHeight: 15 },
-  roles: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
+  header: { gap: Spacing.md },
+  row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
+  personCell: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm },
+  flex: { flex: 1, minWidth: 0, gap: 2 },
+  roleWrap: { marginTop: Spacing.xs },
+  roles: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm },
 });

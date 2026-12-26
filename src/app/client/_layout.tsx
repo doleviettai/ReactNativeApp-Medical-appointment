@@ -23,7 +23,7 @@ const CLIENT_SIDEBAR_ITEMS: SidebarNavItem[] = [
  */
 export default function ClientLayout() {
   const theme = useTheme();
-  const { isDesktopWeb } = useResponsiveLayout();
+  const { isDesktop } = useResponsiveLayout();
   return (
     <TextScaleProvider initial={1.15}>
       <DesktopShell portalLabel="Cổng Bệnh nhân" items={CLIENT_SIDEBAR_ITEMS}>
@@ -37,12 +37,12 @@ export default function ClientLayout() {
             contentStyle: { backgroundColor: theme.background },
           }}>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-          <Stack.Screen name="doctors" options={{ title: 'Danh sách bác sĩ', headerShown: !isDesktopWeb }} />
-          <Stack.Screen name="specialties" options={{ title: 'Các chuyên khoa', headerShown: !isDesktopWeb }} />
+          <Stack.Screen name="doctors" options={{ title: 'Danh sách bác sĩ', headerShown: !isDesktop }} />
+          <Stack.Screen name="specialties" options={{ title: 'Các chuyên khoa', headerShown: !isDesktop }} />
           <Stack.Screen name="doctor/[id]" options={{ title: 'Thông tin bác sĩ' }} />
-          <Stack.Screen name="branches" options={{ title: 'Chi nhánh & Chỉ đường', headerShown: !isDesktopWeb }} />
+          <Stack.Screen name="branches" options={{ title: 'Chi nhánh & Chỉ đường', headerShown: !isDesktop }} />
           <Stack.Screen name="navigate" options={{ title: 'Dẫn đường đến phòng khám' }} />
-          <Stack.Screen name="medications" options={{ title: 'Đơn thuốc & Nhắc uống thuốc', headerShown: !isDesktopWeb }} />
+          <Stack.Screen name="medications" options={{ title: 'Đơn thuốc & Nhắc uống thuốc', headerShown: !isDesktop }} />
         </Stack>
       </DesktopShell>
     </TextScaleProvider>

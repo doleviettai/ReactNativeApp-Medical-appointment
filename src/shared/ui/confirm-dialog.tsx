@@ -72,7 +72,7 @@ export function ConfirmDialog({
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  backdrop: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: Spacing.four },
-  sheet: { width: '100%', maxWidth: 480, borderRadius: Radius.xl, padding: Spacing.four, gap: Spacing.three },
-  actions: { flexDirection: 'row', gap: Spacing.two, marginTop: Spacing.two },
+  backdrop: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: Spacing.xxl },
+  sheet: { width: '100%', maxWidth: 480, borderRadius: Radius.md, borderCurve: 'continuous', padding: Spacing.xxl, gap: Spacing.lg },
+  actions: { flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.sm },
 });

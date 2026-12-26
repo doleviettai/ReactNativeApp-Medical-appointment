@@ -105,7 +105,7 @@ export function DataTable<T>({
 
 const styles = StyleSheet.create({
   table: {
-    borderRadius: Radius.lg,
+    borderRadius: Radius.md,
     borderCurve: 'continuous',
     borderWidth: 1,
     overflow: 'hidden',
@@ -128,6 +128,7 @@ const styles = StyleSheet.create({
   cell: {
     paddingHorizontal: Spacing.sm,
     justifyContent: 'center',
+    minWidth: 0,
   },
   alignRight: { alignItems: 'flex-end' },
   alignCenter: { alignItems: 'center' },

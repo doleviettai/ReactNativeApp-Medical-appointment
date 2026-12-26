@@ -1,7 +1,6 @@
 import { StyleSheet, View } from 'react-native';
 
 import { fmtPct } from '@/core/utils/format';
-import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
 import { Radius, Spacing, type ThemeColor } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Card } from '@/shared/ui/card';
@@ -34,12 +33,11 @@ export function StatCard({
   loading?: boolean;
 }) {
   const theme = useTheme();
-  const { isDesktop } = useResponsiveLayout();
   const up = (trend ?? 0) > 0;
   const flat = !trend || Math.abs(trend) < 0.05;
   const good = flat ? null : up === goodWhenUp;
   return (
-    <Card style={[styles.card, isDesktop ? styles.cardDesktop : styles.cardCompact]}>
+    <Card style={styles.card}>
       <View style={styles.head}>
         <ThemedText type="small" themeColor="textSecondary" style={styles.flex} numberOfLines={2}>
           {label}
@@ -77,11 +75,9 @@ export function StatCard({
 }
 
 const styles = StyleSheet.create({
-  card: { flexGrow: 1, gap: Spacing.xs },
-  cardCompact: { flexBasis: '46%', minWidth: 150 },
-  cardDesktop: { flexBasis: '22%', minWidth: 210 },
-  head: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.two },
-  flex: { flex: 1 },
+  card: { flex: 1, minWidth: 0, gap: Spacing.xs },
+  head: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.sm },
+  flex: { flex: 1, minWidth: 0 },
   icon: { width: 30, height: 30, borderRadius: Radius.sm, alignItems: 'center', justifyContent: 'center' },
-  trend: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  trend: { flexDirection: 'row', alignItems: 'center', gap: Spacing.xs },
 });

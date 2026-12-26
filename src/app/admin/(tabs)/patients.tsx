@@ -14,6 +14,7 @@ import { Button } from '@/shared/ui/button';
 import { Chip, FilterChip } from '@/shared/ui/chip';
 import { DataTable, type DataTableColumn } from '@/shared/ui/data-table';
 import { EmptyState } from '@/shared/ui/feedback';
+import { PageHeader } from '@/shared/ui/page-header';
 import { Screen, ScreenFallback, useListContentStyle } from '@/shared/ui/screen';
 import { TextField } from '@/shared/ui/text-field';
 import { ThemedText } from '@/shared/ui/themed-text';
@@ -47,12 +48,11 @@ export default function AdminPatientsScreen() {
 
   const header = (
     <View style={styles.header}>
-      <View style={styles.between}>
-        <ThemedText type="small" themeColor="textSecondary" style={styles.flex}>
-          <ThemedText type="smallBold">{total}</ThemedText> hồ sơ bệnh nhân
-        </ThemedText>
-        <Button title="Thêm bệnh nhân" icon="person-add-outline" size="sm" onPress={() => router.push('/admin/patient-form')} />
-      </View>
+      <PageHeader
+        title="Quản lý bệnh nhân"
+        subtitle={`${total} hồ sơ bệnh nhân trong hệ thống`}
+        action={<Button title="Thêm bệnh nhân" icon="person-add-outline" onPress={() => router.push('/admin/patient-form')} />}
+      />
       <TextField icon="search-outline" placeholder="Tên, SĐT hoặc email" value={query} onChangeText={setQuery} autoCorrect={false} />
       <View style={styles.wrap}>
         <FilterChip label="Mọi giới tính" selected={!gender} onPress={() => setGender('')} />
@@ -108,29 +108,29 @@ export default function AdminPatientsScreen() {
     {
       key: 'phone',
       header: 'Số điện thoại',
-      width: 140,
-      render: (p) => <ThemedText type="small">{p.phone || '—'}</ThemedText>,
+      width: 116,
+      render: (p) => <ThemedText type="small" numberOfLines={1}>{p.phone || '—'}</ThemedText>,
     },
     {
       key: 'gender',
       header: 'Giới tính',
-      width: 110,
-      render: (p) => <ThemedText type="small">{GENDER_LABEL[p.gender]}</ThemedText>,
+      width: 84,
+      render: (p) => <ThemedText type="small" numberOfLines={1}>{GENDER_LABEL[p.gender]}</ThemedText>,
     },
     {
       key: 'total',
-      header: 'Tổng lịch',
-      width: 96,
+      header: 'Tổng',
+      width: 72,
       align: 'center',
       render: (p) => <ThemedText type="smallBold">{(stats.get(p.id) ?? EMPTY_STAT).count}</ThemedText>,
     },
     {
       key: 'completed',
       header: 'Hoàn thành',
-      width: 108,
+      width: 88,
       align: 'center',
       render: (p) => (
-        <ThemedText type="smallBold" themeColor="success">
+        <ThemedText type="smallBold" themeColor="successText">
           {(stats.get(p.id) ?? EMPTY_STAT).completed}
         </ThemedText>
       ),
@@ -138,7 +138,7 @@ export default function AdminPatientsScreen() {
     {
       key: 'noShow',
       header: 'Vắng mặt',
-      width: 110,
+      width: 92,
       align: 'center',
       render: (p) => {
         const noShow = (stats.get(p.id) ?? EMPTY_STAT).noShow;

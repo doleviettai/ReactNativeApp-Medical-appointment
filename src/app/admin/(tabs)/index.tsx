@@ -14,9 +14,10 @@ import { useTheme } from '@/shared/theme/use-theme';
 import { BarList, ColumnChart, Legend } from '@/shared/ui/bar-chart';
 import { Button } from '@/shared/ui/button';
 import { EmptyState } from '@/shared/ui/feedback';
+import { PageHeader } from '@/shared/ui/page-header';
+import { ResponsiveGrid } from '@/shared/ui/responsive-grid';
 import { Screen, ScreenFallback } from '@/shared/ui/screen';
 import { StatCard } from '@/shared/ui/stat-card';
-import { ThemedText } from '@/shared/ui/themed-text';
 import { useToast } from '@/shared/ui/toast';
 
 const openAppointment = (id: string) => router.push({ pathname: '/admin/appointment/[id]', params: { id } });
@@ -45,20 +46,23 @@ export default function AdminDashboardScreen() {
 
   return (
     <Screen scroll refreshControl={<RefreshControl refreshing={loading} onRefresh={reload} />}>
-      <View>
-        <ThemedText type="label" themeColor="primary">
-          Tổng quan quản trị
-        </ThemedText>
-        <ThemedText type="title">Hôm nay</ThemedText>
-        <ThemedText themeColor="textSecondary">
-          {WEEKDAY_LONG[weekdayOf(d.today)]}, {fmtDate(d.today)} · Dữ liệu theo ngày khám
-        </ThemedText>
-      </View>
+      <PageHeader
+        eyebrow="Tổng quan quản trị"
+        title="Hôm nay"
+        subtitle={`${WEEKDAY_LONG[weekdayOf(d.today)]}, ${fmtDate(d.today)} · Dữ liệu theo ngày khám`}
+        action={
+          <Button
+            title="Tạo lịch hẹn"
+            icon="add"
+            onPress={() => router.push('/admin/appointment-new')}
+          />
+        }
+      />
 
-      <View style={styles.grid}>
+      <ResponsiveGrid mobileColumns={2} tabletColumns={2} desktopColumns={4} gap={Spacing.md}>
         <StatCard label="Lịch hẹn hôm nay" value={d.kpi.today} icon="calendar-outline" trend={d.kpi.todayTrend} hint="so với tuần trước" />
         <StatCard
-          label="Chờ duyệt"
+          label="Chờ xác nhận"
           value={d.kpi.pending}
           icon="hourglass-outline"
           tone="warning"
@@ -76,8 +80,6 @@ export default function AdminDashboardScreen() {
           goodWhenUp={false}
           hint="so với tuần trước"
         />
-      </View>
-      <View style={styles.grid}>
         <StatCard label="Bác sĩ hoạt động" value={d.kpi.activeDoctors} icon="medkit-outline" hint={`trên ${data.doctors.length} bác sĩ`} />
         <StatCard label="Bệnh nhân" value={d.kpi.patients} icon="people-outline" trend={d.kpi.patientsTrend} hint="so với 30 ngày trước" />
         <StatCard label="Lấp đầy 7 ngày tới" value={fmtPct(d.kpi.fill)} icon="pie-chart-outline" hint="khung giờ đã được đặt" />
@@ -89,7 +91,7 @@ export default function AdminDashboardScreen() {
           trend={d.kpi.revenueTrend}
           hint="phí khám × lượt hoàn thành"
         />
-      </View>
+      </ResponsiveGrid>
 
       <View style={isDesktop ? styles.chartsRow : styles.chartsStack}>
         <View style={styles.flex}>
@@ -172,8 +174,7 @@ export default function AdminDashboardScreen() {
 }
 
 const styles = StyleSheet.create({
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.md },
   chartsRow: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.lg },
   chartsStack: { gap: Spacing.lg },
-  flex: { flex: 1 },
+  flex: { flex: 1, minWidth: 0 },
 });

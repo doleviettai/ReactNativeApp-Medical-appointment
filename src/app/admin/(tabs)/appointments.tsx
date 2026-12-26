@@ -26,6 +26,7 @@ import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { DataTable, type DataTableColumn } from '@/shared/ui/data-table';
 import { EmptyState } from '@/shared/ui/feedback';
 import { FilterBar, StatusBadge } from '@/shared/ui/misc';
+import { PageHeader } from '@/shared/ui/page-header';
 import { Screen, ScreenFallback, useListContentStyle } from '@/shared/ui/screen';
 import { SelectField } from '@/shared/ui/select-field';
 import { TextField } from '@/shared/ui/text-field';
@@ -89,16 +90,11 @@ export default function AdminAppointmentsScreen() {
 
   const header = (
     <View style={styles.header}>
-      <View style={styles.between}>
-        <ThemedText type="small" themeColor="textSecondary" style={styles.flex}>
-          <ThemedText type="smallBold">{all.length}</ThemedText> lịch hẹn ·{' '}
-          <ThemedText type="smallBold" themeColor="warning">
-            {pendingCount}
-          </ThemedText>{' '}
-          chờ duyệt
-        </ThemedText>
-        <Button title="Tạo lịch hẹn" icon="add" size="sm" onPress={() => router.push('/admin/appointment-new')} />
-      </View>
+      <PageHeader
+        title="Quản lý lịch hẹn"
+        subtitle={`${all.length} lịch hẹn · ${pendingCount} chờ xác nhận`}
+        action={<Button title="Tạo lịch hẹn" icon="add" onPress={() => router.push('/admin/appointment-new')} />}
+      />
       <TextField
         icon="search-outline"
         placeholder="Tên, SĐT hoặc mã #"
@@ -203,7 +199,7 @@ export default function AdminAppointmentsScreen() {
     {
       key: 'select',
       header: '',
-      width: 48,
+      width: 44,
       align: 'center',
       render: (item) =>
         item.appointment.status === 'pending' ? (
@@ -217,7 +213,7 @@ export default function AdminAppointmentsScreen() {
     {
       key: 'id',
       header: 'Mã',
-      width: 84,
+      width: 72,
       render: (item) => (
         <ThemedText type="smallBold" themeColor="textSecondary">
           #{item.appointment.id}
@@ -270,7 +266,7 @@ export default function AdminAppointmentsScreen() {
     {
       key: 'status',
       header: 'Trạng thái',
-      width: 140,
+      width: 132,
       render: (item) => <StatusBadge status={item.appointment.status} />,
     },
   ];

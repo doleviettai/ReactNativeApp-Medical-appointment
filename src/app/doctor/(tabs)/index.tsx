@@ -4,9 +4,11 @@ import { RefreshControl, StyleSheet, View } from 'react-native';
 import type { AppointmentView, DoctorAction } from '@/core/domain/types';
 import { clinicDate, fmtClock, fmtDate, weekdayOf } from '@/core/utils/format';
 import { useSession } from '@/shared/session/session';
+import { useDoctorBranch } from '@/features/branches/hooks/use-branches';
 import { useDoctorAction, useDoctorWorkspace } from '@/features/doctor/hooks/use-doctor';
 import { doctorDashboard, hasOtherOngoing, type DoctorTab } from '@/features/doctor/model/workspace';
 import { DoctorAppointmentRow, MetricCard } from '@/features/doctor/ui/doctor-parts';
+import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
 import { ERROR_MESSAGE, WEEKDAY_LONG } from '@/shared/i18n/vi';
 import { useOffline } from '@/shared/offline/offline-context';
 import { Spacing } from '@/shared/theme/theme';
@@ -15,7 +17,10 @@ import { Avatar } from '@/shared/ui/avatar';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
 import { EmptyState, ErrorState, SkeletonList } from '@/shared/ui/feedback';
+import { Icon } from '@/shared/ui/icon';
 import { StatusBadge } from '@/shared/ui/misc';
+import { PageHeader } from '@/shared/ui/page-header';
+import { ResponsiveGrid } from '@/shared/ui/responsive-grid';
 import { Screen } from '@/shared/ui/screen';
 import { SyncStatusBanner } from '@/shared/ui/sync-status-banner';
 import { ThemedText } from '@/shared/ui/themed-text';
@@ -28,12 +33,15 @@ const openList = (tab?: DoctorTab) => router.navigate({ pathname: '/doctor/appoi
 export default function DoctorTodayScreen() {
   const theme = useTheme();
   const toast = useToast();
+  const { isDesktop } = useResponsiveLayout();
   const { user } = useSession();
   const { isOnline, doctorBundle } = useOffline();
   const { data, loading, error, reload } = useDoctorWorkspace(user?.id);
+  const { data: liveBranch } = useDoctorBranch(user?.id);
   const action = useDoctorAction(user?.id);
 
   const views = !isOnline && doctorBundle ? doctorBundle.todayAppointments : data?.appointments;
+  const activeBranch = !isOnline && doctorBundle?.branch ? doctorBundle.branch : (liveBranch ?? null);
 
   if (loading && !views) {
     return (
@@ -85,61 +93,102 @@ export default function DoctorTodayScreen() {
     ['Hủy / Vắng', d.metrics.cancelledOrNoShow, 'Trong lịch khám hôm nay'],
   ];
 
+  const currentCaseCard = (
+    <Card accent={d.current ? theme.primary : undefined} style={styles.gap}>
+      <View style={styles.rowBetween}>
+        <ThemedText type="heading">Ca đang khám</ThemedText>
+        {d.current ? <StatusBadge stage="ongoing" /> : null}
+      </View>
+      {d.current ? (
+        <>
+          <View style={styles.person}>
+            <Avatar name={d.current.patient.full_name} size={56} />
+            <View style={styles.flex}>
+              <ThemedText type="subtitle">{d.current.patient.full_name}</ThemedText>
+              <ThemedText themeColor="textSecondary">{d.current.appointment.reason || 'Chưa có lý do khám'}</ThemedText>
+              <ThemedText type="small" themeColor="textTertiary">
+                Bắt đầu lúc {fmtClock(d.current.appointment.started_at!)}
+              </ThemedText>
+            </View>
+          </View>
+          <Button
+            title="Tiếp tục ghi nhận kết quả"
+            iconRight="arrow-forward"
+            onPress={() => openDetail(d.current!.appointment.id)}
+          />
+        </>
+      ) : (
+        <EmptyState title="Chưa có ca đang khám" description="Tiếp nhận bệnh nhân rồi chọn Bắt đầu khám trong hàng đợi." />
+      )}
+    </Card>
+  );
+
+  const queueSection = (
+    <Section title="Hàng đợi hôm nay" count={d.queue.length} link="Xem hàng đợi" onLink={() => openList('queue')}>
+      {d.queue.length ? (
+        rows(d.queue.slice(0, 4))
+      ) : (
+        <EmptyState title="Chưa có bệnh nhân chờ khám" description="Các bệnh nhân đã được tiếp nhận sẽ xuất hiện tại đây." />
+      )}
+    </Section>
+  );
+
   return (
     <Screen scroll refreshControl={<RefreshControl refreshing={loading} onRefresh={reload} />}>
       <SyncStatusBanner />
-      <View>
-        <ThemedText type="label" themeColor="primary">
-          Không gian bác sĩ
-        </ThemedText>
-        <ThemedText type="title">Xin chào, {data?.me.profile.full_name ?? user?.full_name ?? ''}</ThemedText>
-        <ThemedText themeColor="textSecondary">
-          {WEEKDAY_LONG[weekdayOf(today)]}, {fmtDate(today)}
-          {data?.me.doctor.room ? ` · ${data.me.doctor.room}` : ''}
-        </ThemedText>
-      </View>
+      <PageHeader
+        eyebrow="Không gian bác sĩ"
+        title={`Xin chào, ${data?.me.profile.full_name ?? user?.full_name ?? ''}`}
+        subtitle={`${WEEKDAY_LONG[weekdayOf(today)]}, ${fmtDate(today)}${data?.me.doctor.room ? ` · ${data.me.doctor.room}` : ''}`}
+        action={
+          <Button
+            title="Xử lý lịch hẹn"
+            icon="calendar-outline"
+            onPress={() => openList()}
+          />
+        }
+      />
 
-      <View style={styles.metrics}>
+      <ResponsiveGrid mobileColumns={2} tabletColumns={3} desktopColumns={3} gap={Spacing.md}>
         {metrics.map(([title, value, hint]) => (
           <MetricCard key={title} title={title} value={value} hint={hint} />
         ))}
-      </View>
+      </ResponsiveGrid>
 
-      <Card accent={d.current ? theme.primary : undefined} style={styles.gap}>
-        <View style={styles.rowBetween}>
-          <ThemedText type="heading">Ca đang khám</ThemedText>
-          {d.current ? <StatusBadge stage="ongoing" /> : null}
-        </View>
-        {d.current ? (
-          <>
-            <View style={styles.person}>
-              <Avatar name={d.current.patient.full_name} size={56} />
-              <View style={styles.flex}>
-                <ThemedText type="subtitle">{d.current.patient.full_name}</ThemedText>
-                <ThemedText themeColor="textSecondary">{d.current.appointment.reason || 'Chưa có lý do khám'}</ThemedText>
-                <ThemedText type="small" themeColor="textTertiary">
-                  Bắt đầu lúc {fmtClock(d.current.appointment.started_at!)}
-                </ThemedText>
-              </View>
+      {activeBranch ? (
+        <Card accent={theme.primary} style={styles.gap}>
+          <View style={styles.rowBetween}>
+            <View style={styles.branchTitleRow}>
+              <Icon name="location-outline" size={18} color="primary" />
+              <ThemedText type="heading">{activeBranch.name}</ThemedText>
             </View>
-            <Button
-              title="Tiếp tục ghi nhận kết quả"
-              iconRight="arrow-forward"
-              onPress={() => openDetail(d.current!.appointment.id)}
-            />
-          </>
-        ) : (
-          <EmptyState title="Chưa có ca đang khám" description="Tiếp nhận bệnh nhân rồi chọn Bắt đầu khám trong hàng đợi." />
-        )}
-      </Card>
+            <ThemedText type="caption" themeColor="primary">
+              Đồng bộ v{activeBranch.location_version}
+            </ThemedText>
+          </View>
+          <ThemedText type="small" themeColor="textSecondary">
+            {activeBranch.address}
+          </ThemedText>
+          <ThemedText type="caption" themeColor="textTertiary">
+            {[activeBranch.district, activeBranch.city].filter(Boolean).join(', ')}
+            {activeBranch.latitude !== null && activeBranch.longitude !== null
+              ? ` · GPS: ${activeBranch.latitude.toFixed(5)}, ${activeBranch.longitude.toFixed(5)}`
+              : ''}
+          </ThemedText>
+        </Card>
+      ) : null}
 
-      <Section title="Hàng đợi hôm nay" count={d.queue.length} link="Xem hàng đợi" onLink={() => openList('queue')}>
-        {d.queue.length ? (
-          rows(d.queue.slice(0, 4))
-        ) : (
-          <EmptyState title="Chưa có bệnh nhân chờ khám" description="Các bệnh nhân đã được tiếp nhận sẽ xuất hiện tại đây." />
-        )}
-      </Section>
+      {isDesktop ? (
+        <View style={styles.desktopSplit}>
+          <View style={styles.splitCol}>{currentCaseCard}</View>
+          <View style={styles.splitCol}>{queueSection}</View>
+        </View>
+      ) : (
+        <>
+          {currentCaseCard}
+          {queueSection}
+        </>
+      )}
 
       <Section title="Lịch khám hôm nay" count={d.today.length} link="Xem tất cả" onLink={() => openList()}>
         {d.today.length ? (
@@ -199,8 +248,10 @@ function Section({
 
 const styles = StyleSheet.create({
   flex: { flex: 1, gap: 2 },
-  gap: { gap: Spacing.two + 2 },
-  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.md },
-  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
-  person: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
+  gap: { gap: Spacing.md },
+  desktopSplit: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.lg },
+  splitCol: { flex: 1, minWidth: 0 },
+  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.sm },
+  branchTitleRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.xs, flex: 1 },
+  person: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
 });

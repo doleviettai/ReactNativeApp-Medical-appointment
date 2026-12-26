@@ -29,6 +29,7 @@ import { Card } from '@/shared/ui/card';
 import { FilterChip } from '@/shared/ui/chip';
 import { EmptyState, ErrorState, SkeletonList } from '@/shared/ui/feedback';
 import { Divider, FilterBar, InfoBox, InfoRow, StatusBadge } from '@/shared/ui/misc';
+import { PageHeader } from '@/shared/ui/page-header';
 import { Screen, useListContentStyle } from '@/shared/ui/screen';
 import { SyncStatusBanner } from '@/shared/ui/sync-status-banner';
 import { TextField } from '@/shared/ui/text-field';
@@ -110,6 +111,18 @@ export default function DoctorAppointmentsScreen() {
   const header = (
     <View style={styles.header}>
       <SyncStatusBanner />
+      <PageHeader
+        title="Lịch hẹn của tôi"
+        subtitle="Theo dõi trạng thái, tiếp nhận và khám bệnh nhân"
+        action={
+          <Button
+            title="Tạo khung giờ"
+            icon="add"
+            size="sm"
+            onPress={() => router.push('/doctor/slot-generator')}
+          />
+        }
+      />
       <FilterBar
         value={tab}
         onChange={(t) => {
@@ -356,14 +369,14 @@ const styles = StyleSheet.create({
   },
   splitLeft: { flex: 1.15, minWidth: 0 },
   splitListContent: { gap: Spacing.md, paddingBottom: Spacing.xxxl },
-  splitRight: { flex: 1, minWidth: 360, maxWidth: 480 },
+  splitRight: { flex: 1, minWidth: 320, maxWidth: 440 },
   detailScroll: { paddingBottom: Spacing.xxxl },
   detailCard: { gap: Spacing.md },
   personRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
   detailSection: { gap: Spacing.xs },
   detailActions: { gap: Spacing.sm },
   selectedWrap: {
-    borderRadius: Radius.lg + 2,
+    borderRadius: Radius.md + 2,
     borderCurve: 'continuous',
     borderWidth: 2,
     padding: 2,

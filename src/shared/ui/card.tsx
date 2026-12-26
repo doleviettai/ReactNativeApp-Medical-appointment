@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
 
 import { Radius, Spacing } from '@/shared/theme/theme';
@@ -20,7 +20,7 @@ type CardProps = ViewProps & {
   footer?: ReactNode;
 };
 
-/** Clean white surface with continuous soft corners and crisp hairline border (no harsh shadows). */
+/** Clean white surface with continuous 12px corners and crisp hairline border (no harsh shadows). */
 export function Card({
   onPress,
   accent,
@@ -33,6 +33,8 @@ export function Card({
   ...rest
 }: CardProps) {
   const theme = useTheme();
+  const [focused, setFocused] = useState(false);
+  const isWeb = Platform.OS === 'web';
   const base = [
     styles.card,
     { backgroundColor: theme.surface, borderColor: theme.border },
@@ -59,11 +61,14 @@ export function Card({
             accessibilityRole="button"
             accessibilityLabel={accessibilityLabel}
             onPress={onPress}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
             style={({ pressed, hovered }) => [
               styles.body,
               { gap },
-              Platform.OS === 'web' && styles.pointer,
-              Platform.OS === 'web' && hovered && { opacity: 0.95 },
+              isWeb && styles.pointer,
+              isWeb && focused && { boxShadow: `0 0 0 2px ${theme.primarySoft}`, borderRadius: Radius.sm },
+              isWeb && hovered && { opacity: 0.95 },
               pressed && styles.pressed,
             ]}>
             {children}
@@ -78,10 +83,13 @@ export function Card({
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       onPress={onPress}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
       style={({ pressed, hovered }) => [
         base,
-        Platform.OS === 'web' && styles.pointer,
-        Platform.OS === 'web' && hovered && { borderColor: theme.primary },
+        isWeb && styles.pointer,
+        isWeb && focused && { borderColor: theme.primary, boxShadow: `0 0 0 3px ${theme.primarySoft}` },
+        isWeb && hovered && { borderColor: theme.primary },
         pressed && [{ borderColor: theme.primary, backgroundColor: theme.surfaceSubtle }, styles.pressed],
       ]}
       {...rest}>
@@ -92,7 +100,7 @@ export function Card({
 
 const styles = StyleSheet.create({
   card: {
-    borderRadius: Radius.lg,
+    borderRadius: Radius.md,
     borderCurve: 'continuous',
     borderWidth: 1,
   },
@@ -100,5 +108,5 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.94 },
   pointer: { cursor: 'pointer' },
   main: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.sm },
-  body: { flex: 1 },
+  body: { flex: 1, minWidth: 0 },
 });

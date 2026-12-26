@@ -1,8 +1,8 @@
 import { router } from 'expo-router';
 import type { ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
-import { Radius, Spacing } from '@/shared/theme/theme';
+import { MinTouchTarget, Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Icon } from '@/shared/ui/icon';
 import { Screen } from '@/shared/ui/screen';
@@ -59,7 +59,13 @@ function AuthTab({ href, label, active }: { href: '/login' | '/register'; label:
       accessibilityRole="tab"
       accessibilityState={{ selected: active }}
       onPress={() => !active && router.replace(href)}
-      style={[styles.tab, active && { backgroundColor: theme.surface, boxShadow: '0 1px 3px rgba(15,23,42,0.12)' }]}>
+      style={({ pressed, hovered }) => [
+        styles.tab,
+        Platform.OS === 'web' && !active && styles.pointer,
+        active && { backgroundColor: theme.surface, boxShadow: '0 1px 3px rgba(15,23,42,0.12)' },
+        !active && Platform.OS === 'web' && hovered && { backgroundColor: theme.surfaceSubtle },
+        pressed && { opacity: 0.85 },
+      ]}>
       <ThemedText type="label" themeColor={active ? 'primary' : 'textSecondary'}>
         {label}
       </ThemedText>
@@ -68,11 +74,12 @@ function AuthTab({ href, label, active }: { href: '/login' | '/register'; label:
 }
 
 const styles = StyleSheet.create({
-  scroll: { flexGrow: 1, justifyContent: 'center', padding: Spacing.three, gap: Spacing.four, alignItems: 'center' },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three, alignSelf: 'stretch', maxWidth: 480, width: '100%', marginHorizontal: 'auto' },
-  logo: { width: 48, height: 48, borderRadius: Radius.lg, alignItems: 'center', justifyContent: 'center' },
-  card: { width: '100%', maxWidth: 480, borderRadius: Radius.xl, borderWidth: 1, padding: Spacing.four, gap: Spacing.four },
-  tabs: { flexDirection: 'row', borderRadius: Radius.md, padding: 4 },
-  tab: { flex: 1, alignItems: 'center', paddingVertical: Spacing.two + 2, borderRadius: Radius.sm },
-  heading: { gap: Spacing.one },
+  scroll: { flexGrow: 1, justifyContent: 'center', padding: Spacing.lg, gap: Spacing.xxl, alignItems: 'center' },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md, alignSelf: 'stretch', maxWidth: 480, width: '100%', marginHorizontal: 'auto' },
+  logo: { width: 48, height: 48, borderRadius: Radius.md, borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center' },
+  card: { width: '100%', maxWidth: 480, borderRadius: Radius.md, borderCurve: 'continuous', borderWidth: 1, padding: Spacing.xxl, gap: Spacing.xxl },
+  tabs: { flexDirection: 'row', borderRadius: Radius.sm, padding: Spacing.xs, gap: Spacing.xs },
+  tab: { flex: 1, minHeight: MinTouchTarget, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.sm },
+  heading: { gap: Spacing.xs },
+  pointer: { cursor: 'pointer' },
 });

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { MinTouchTarget, Radius, Spacing, type ThemeColor } from '@/shared/theme/theme';
@@ -20,9 +21,9 @@ const VARIANT: Record<Variant, { bg: ThemeColor | 'transparent'; fg: ThemeColor;
 };
 
 const SIZE: Record<Size, { height: number; paddingHorizontal: number; icon: number }> = {
-  sm: { height: 40, paddingHorizontal: Spacing.md, icon: 16 },
+  sm: { height: MinTouchTarget, paddingHorizontal: Spacing.md, icon: 16 },
   md: { height: MinTouchTarget, paddingHorizontal: Spacing.lg, icon: 18 },
-  lg: { height: 50, paddingHorizontal: Spacing.xl, icon: 19 },
+  lg: { height: 50, paddingHorizontal: Spacing.xxl, icon: 19 },
 };
 
 export type ButtonProps = {
@@ -54,9 +55,12 @@ export function Button({
 }: ButtonProps) {
   const theme = useTheme();
   const { scale } = useTextScale();
+  const [focused, setFocused] = useState(false);
   const v = VARIANT[variant];
   const s = SIZE[size];
   const inactive = disabled || loading;
+  const isWeb = Platform.OS === 'web';
+
   return (
     <Pressable
       accessibilityRole="button"
@@ -64,19 +68,33 @@ export function Button({
       accessibilityState={{ disabled: !!inactive, busy: !!loading }}
       disabled={inactive}
       onPress={onPress}
-      hitSlop={size === 'sm' ? { top: 4, bottom: 4, left: 4, right: 4 } : undefined}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
       style={({ pressed, hovered }) => [
         styles.base,
-        Platform.OS === 'web' && !inactive && styles.pointer,
+        isWeb && !inactive && styles.pointer,
         {
           // minHeight (not height) so larger text can grow the button instead of clipping it.
-          minHeight: Math.max(size === 'sm' ? 40 : MinTouchTarget, Math.round(s.height * scale)),
+          minHeight: Math.max(MinTouchTarget, Math.round(s.height * scale)),
           paddingHorizontal: s.paddingHorizontal,
-          backgroundColor: v.bg === 'transparent' ? 'transparent' : theme[v.bg],
-          borderColor: v.border ? theme[v.border] : 'transparent',
+          backgroundColor:
+            isWeb && hovered && !inactive && variant === 'ghost'
+              ? theme.surfaceSubtle
+              : v.bg === 'transparent'
+                ? 'transparent'
+                : theme[v.bg],
+          borderColor:
+            isWeb && focused && !inactive
+              ? theme.primaryDark
+              : isWeb && hovered && !inactive && variant === 'secondary'
+                ? theme.primary
+                : v.border
+                  ? theme[v.border]
+                  : 'transparent',
+          boxShadow: isWeb && focused && !inactive ? `0 0 0 3px ${theme.primarySoft}` : undefined,
         },
         fullWidth && styles.fullWidth,
-        Platform.OS === 'web' && hovered && !inactive && styles.hovered,
+        isWeb && hovered && !inactive && variant !== 'ghost' && styles.hovered,
         pressed && !inactive && styles.pressed,
         inactive && styles.disabled,
         style,
@@ -88,10 +106,10 @@ export function Button({
           <Icon name={icon} size={Math.round(s.icon * scale)} color={v.fg} />
         ) : null}
         <ThemedText
-          type="label"
+          type={size === 'lg' ? 'heading' : 'label'}
           themeColor={v.fg}
           numberOfLines={scale > 1 ? 2 : 1}
-          style={[styles.text, size === 'lg' && styles.lgText]}>
+          style={styles.text}>
           {title}
         </ThemedText>
         {iconRight && !loading ? <Icon name={iconRight} size={Math.round(s.icon * scale)} color={v.fg} /> : null}
@@ -102,7 +120,7 @@ export function Button({
 
 const styles = StyleSheet.create({
   base: {
-    borderRadius: Radius.md,
+    borderRadius: Radius.sm,
     borderCurve: 'continuous',
     borderWidth: 1,
     alignItems: 'center',
@@ -115,5 +133,4 @@ const styles = StyleSheet.create({
   hovered: { opacity: 0.92 },
   pointer: { cursor: 'pointer' },
   disabled: { opacity: 0.45 },
-  lgText: { fontSize: 15 },
 });

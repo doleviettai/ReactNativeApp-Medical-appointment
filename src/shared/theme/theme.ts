@@ -8,10 +8,10 @@ import { Platform, type TextStyle } from 'react-native';
 
 export const Colors = {
   light: {
-    // Ink & Typography
+    // Ink & Typography (WCAG AA >= 4.5:1 on surface & background)
     text: '#0F2430',
     textSecondary: '#4B6473',
-    textTertiary: '#7B92A0',
+    textTertiary: '#5B7280',
 
     // Airy Surfaces & Hairlines
     background: '#F6F9FB',
@@ -63,7 +63,7 @@ export const Colors = {
     // Ink & Typography
     text: '#EDF4F7',
     textSecondary: '#9CB2BF',
-    textTertiary: '#6D8594',
+    textTertiary: '#8EA5B3',
 
     // Deep Calm Slate Surfaces
     background: '#0A1318',
@@ -179,18 +179,18 @@ export const Shadows = {
   subtle: '0 1px 2px rgba(15, 36, 48, 0.04)',
 } as const;
 
-/** Clear typographic ramp (sentence case, tabular numerals for times/prices). */
+/** Clear typographic ramp (24 / 18 / 16 / 14 / 12, tabular numerals for times/prices). */
 export const Typography = {
   title: { fontSize: 24, lineHeight: 32, fontWeight: '700', letterSpacing: -0.3 },
-  subtitle: { fontSize: 18, lineHeight: 25, fontWeight: '700', letterSpacing: -0.2 },
-  heading: { fontSize: 16, lineHeight: 22, fontWeight: '600' },
-  default: { fontSize: 15, lineHeight: 22, fontWeight: '400' },
+  subtitle: { fontSize: 18, lineHeight: 26, fontWeight: '700', letterSpacing: -0.2 },
+  heading: { fontSize: 16, lineHeight: 24, fontWeight: '600' },
+  default: { fontSize: 16, lineHeight: 24, fontWeight: '400' },
   label: { fontSize: 14, lineHeight: 20, fontWeight: '600' },
-  small: { fontSize: 13, lineHeight: 19, fontWeight: '400' },
-  smallBold: { fontSize: 13, lineHeight: 19, fontWeight: '600' },
-  caption: { fontSize: 12, lineHeight: 17, fontWeight: '500' },
+  small: { fontSize: 14, lineHeight: 20, fontWeight: '400' },
+  smallBold: { fontSize: 14, lineHeight: 20, fontWeight: '600' },
+  caption: { fontSize: 12, lineHeight: 16, fontWeight: '500' },
   link: { fontSize: 14, lineHeight: 20, fontWeight: '600' },
-  number: { fontSize: 22, lineHeight: 28, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  number: { fontSize: 24, lineHeight: 30, fontWeight: '700', fontVariant: ['tabular-nums'] },
 } as const satisfies Record<string, TextStyle>;
 
 /** Responsive breakpoints (synced with useResponsiveLayout). */
@@ -202,11 +202,11 @@ export const Breakpoints = {
 /** Minimum interactive touch target on iOS, Android and Web (HIG / Material / R13). */
 export const MinTouchTarget = 44;
 
-/** Keeps desktop web content bounded (1200–1280px) and centered without over-stretching. */
-export const MaxContentWidth = 1280;
+/** Keeps desktop content bounded (1200px) and centered without over-stretching. */
+export const MaxContentWidth = 1200;
 
-/** Keeps narrow single-column forms crisp on desktop web. */
-export const MaxFormWidth = 860;
+/** Keeps single-column forms crisp and readable (640px max). */
+export const MaxFormWidth = 640;
 
 /** Width from which lists switch to 2 columns (tablet / desktop web). */
 export const WideBreakpoint = Breakpoints.tablet;
