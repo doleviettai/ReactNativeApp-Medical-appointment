@@ -100,6 +100,21 @@ export function PatientAppointmentCard({
             }
             fullWidth
           />
+          <Button
+            title="Tìm phòng bên trong bệnh viện (2D/3D)"
+            icon="compass-outline"
+            variant="secondary"
+            onPress={() =>
+              router.push({
+                pathname: '/client/indoor-nav',
+                params: {
+                  branchId: a.branch_id ?? doctor.doctor.branch_id ?? 'b1',
+                  appointmentId: a.id,
+                },
+              })
+            }
+            fullWidth
+          />
           <QrCheckinCard appointment={a} slot={slot} isOffline={isOffline} />
         </View>
       ) : null}

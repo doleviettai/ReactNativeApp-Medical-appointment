@@ -5,6 +5,7 @@
  */
 import { slotInstant } from '../domain/appointment-rules';
 import { addDays, clinicDate } from '../utils/format';
+import { createInitialIndoorDb, type IndoorDbSlice } from './indoor-seed';
 import type {
   Appointment,
   AppointmentEvent,
@@ -50,6 +51,7 @@ export interface MockDb {
   patientRiskFlagHistory: PatientRiskFlagHistory[];
   notifications: AppNotification[];
   auditLogs: AuditLog[];
+  indoor: IndoorDbSlice;
   /** idempotency key → resource id (prevents duplicate mutations on retry). */
   idempotencyKeys: Record<string, { userId: string; operation: string; resourceId: string; createdAt: string }>;
   /** profile id → password (mock only; real auth lives in Supabase). */
@@ -616,6 +618,7 @@ export function createMockDb(now: Date = new Date()): MockDb {
     notifications: [],
     auditLogs: [],
     branchLocationHistory: [],
+    indoor: createInitialIndoorDb(now),
     idempotencyKeys: {},
     passwords: {
       'u-p1': DEMO_ACCOUNTS.patient.password,

@@ -42,6 +42,10 @@ export type AppErrorCode =
   | 'INVALID_COORDINATES'
   /** Prescription schedule not explicitly specified by doctor. */
   | 'PRESCRIPTION_SCHEDULE_INCOMPLETE'
+  /** Indoor map version is not a draft and cannot be edited directly. */
+  | 'INDOOR_VERSION_LOCKED'
+  /** Indoor map failed pre-publish validation. */
+  | 'INDOOR_MAP_INVALID'
   /** Network failure (retryable). */
   | 'NETWORK_ERROR'
   | 'UNKNOWN';

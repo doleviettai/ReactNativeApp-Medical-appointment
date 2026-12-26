@@ -9,7 +9,11 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/expo.icon",
-      "bundleIdentifier": "com.medicalappointment.app"
+      "bundleIdentifier": "com.medicalappointment.app",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "ClinicCare cần quyền truy cập vị trí khi bạn sử dụng ứng dụng để tìm phòng khám gần nhất và dẫn đường đến bệnh viện.",
+        "NSCameraUsageDescription": "ClinicCare cần quyền truy cập camera để quét mã QR định vị bên trong bệnh viện và mã QR check-in."
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -19,7 +23,12 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.medicalappointment.app"
+      "package": "com.medicalappointment.app",
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "CAMERA"
+      ]
     },
     "web": {
       "output": "single",

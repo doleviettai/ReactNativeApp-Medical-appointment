@@ -363,7 +363,46 @@ export async function adminListBranchLocationHistory(
 
 export type GeocodeResult =
   | { ok: true; places: GeocodedPlace[] }
-  | { ok: false; errorCode: 'OFFLINE' | 'EMPTY_QUERY' | 'PROVIDER_UNAVAILABLE' };
+  | { ok: false; errorCode: 'OFFLINE' | 'EMPTY_QUERY' | 'TIMEOUT' | 'ABORTED' | 'PROVIDER_UNAVAILABLE' };
+
+/** Creates a combined timeout + external AbortSignal controller (pure TS, works on Web/RN/Node). */
+function createLinkedAbortController(externalSignal?: AbortSignal, timeoutMs = 10_000): {
+  signal: AbortSignal | undefined;
+  didTimeout: () => boolean;
+  cleanup: () => void;
+} {
+  if (typeof AbortController === 'undefined') {
+    return { signal: externalSignal, didTimeout: () => false, cleanup: () => {} };
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      if (timer) clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+    },
+  };
+}
 
 /**
  * Searches real addresses using OpenStreetMap Nominatim (or backend geocoding proxy if configured).
@@ -371,7 +410,7 @@ export type GeocodeResult =
  */
 export async function searchAddresses(
   query: string,
-  options: { fetchImpl?: typeof fetch; baseUrl?: string; isOnline?: boolean; limit?: number } = {},
+  options: { fetchImpl?: typeof fetch; baseUrl?: string; isOnline?: boolean; limit?: number; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<GeocodeResult> {
   const q = query.trim();
   if (!q) return { ok: false, errorCode: 'EMPTY_QUERY' };
@@ -382,24 +421,29 @@ export async function searchAddresses(
   const url = `${baseUrl}/search?format=json&addressdetails=1&countrycodes=vn&accept-language=vi&limit=${limit}&q=${encodeURIComponent(q)}`;
 
   const fetcher = options.fetchImpl ?? fetch;
+  const linked = createLinkedAbortController(options.signal, options.timeoutMs ?? 10_000);
   try {
-    const res = await fetcher(url, { headers: { Accept: 'application/json' } });
+    const res = await fetcher(url, { headers: { Accept: 'application/json' }, signal: linked.signal });
     if (!res.ok) return { ok: false, errorCode: 'PROVIDER_UNAVAILABLE' };
     const raw = (await res.json()) as unknown;
     return { ok: true, places: parseNominatimSearchResults(raw) };
   } catch {
+    if (options.signal?.aborted) return { ok: false, errorCode: 'ABORTED' };
+    if (linked.didTimeout()) return { ok: false, errorCode: 'TIMEOUT' };
     return { ok: false, errorCode: 'PROVIDER_UNAVAILABLE' };
+  } finally {
+    linked.cleanup();
   }
 }
 
 export type ReverseGeocodeResult =
   | { ok: true; place: GeocodedPlace | null }
-  | { ok: false; errorCode: 'OFFLINE' | 'INVALID_COORDINATES' | 'PROVIDER_UNAVAILABLE' };
+  | { ok: false; errorCode: 'OFFLINE' | 'INVALID_COORDINATES' | 'TIMEOUT' | 'ABORTED' | 'PROVIDER_UNAVAILABLE' };
 
 /** Reverse-geocodes exact coordinates to a human-readable address via Nominatim or backend proxy. */
 export async function reverseGeocode(
   coords: Coordinates,
-  options: { fetchImpl?: typeof fetch; baseUrl?: string; isOnline?: boolean } = {},
+  options: { fetchImpl?: typeof fetch; baseUrl?: string; isOnline?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<ReverseGeocodeResult> {
   if (!isValidCoordinates(coords.latitude, coords.longitude)) {
     return { ok: false, errorCode: 'INVALID_COORDINATES' };
@@ -410,13 +454,18 @@ export async function reverseGeocode(
   const url = `${baseUrl}/reverse?format=json&addressdetails=1&accept-language=vi&lat=${coords.latitude}&lon=${coords.longitude}`;
 
   const fetcher = options.fetchImpl ?? fetch;
+  const linked = createLinkedAbortController(options.signal, options.timeoutMs ?? 10_000);
   try {
-    const res = await fetcher(url, { headers: { Accept: 'application/json' } });
+    const res = await fetcher(url, { headers: { Accept: 'application/json' }, signal: linked.signal });
     if (!res.ok) return { ok: false, errorCode: 'PROVIDER_UNAVAILABLE' };
     const raw = (await res.json()) as NominatimRawItem;
     return { ok: true, place: parseNominatimItem(raw) };
   } catch {
+    if (options.signal?.aborted) return { ok: false, errorCode: 'ABORTED' };
+    if (linked.didTimeout()) return { ok: false, errorCode: 'TIMEOUT' };
     return { ok: false, errorCode: 'PROVIDER_UNAVAILABLE' };
+  } finally {
+    linked.cleanup();
   }
 }
 
@@ -467,19 +516,20 @@ export type NavigationRouteResult =
   | { ok: true; route: NavigationRoute }
   | {
       ok: false;
-      errorCode: 'OFFLINE' | 'INVALID_COORDINATES' | 'QUOTA_EXCEEDED' | 'PROVIDER_UNAVAILABLE' | 'NO_ROUTE';
+      errorCode: 'OFFLINE' | 'INVALID_COORDINATES' | 'QUOTA_EXCEEDED' | 'PROVIDER_UNAVAILABLE' | 'NO_ROUTE' | 'TIMEOUT' | 'ABORTED';
       httpStatus?: number;
     };
 
 /**
  * Fetches a full turn-by-turn driving route (GeoJSON polyline + real maneuver steps)
  * from an OSRM-compatible routing engine (`EXPO_PUBLIC_ROUTING_API_URL` backend proxy or public OSRM).
+ * Supports external `AbortSignal` so destination changes immediately cancel superseded requests.
  * Never exposes routing API keys in the client and never fabricates fake turn-by-turn steps on failure.
  */
 export async function fetchNavigationRoute(
   origin: Coordinates,
   destination: Coordinates,
-  options: { fetchImpl?: typeof fetch; providerUrl?: string; isOnline?: boolean; timeoutMs?: number } = {},
+  options: { fetchImpl?: typeof fetch; providerUrl?: string; isOnline?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<NavigationRouteResult> {
   if (
     !isValidCoordinates(origin.latitude, origin.longitude) ||
@@ -498,14 +548,10 @@ export async function fetchNavigationRoute(
     `?overview=full&geometries=geojson&steps=true&alternatives=false`;
 
   const fetcher = options.fetchImpl ?? fetch;
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeoutId =
-    controller && (options.timeoutMs ?? 12_000) > 0
-      ? setTimeout(() => controller.abort(), options.timeoutMs ?? 12_000)
-      : null;
+  const linked = createLinkedAbortController(options.signal, options.timeoutMs ?? 12_000);
 
   try {
-    const res = await fetcher(url, controller ? { signal: controller.signal } : undefined);
+    const res = await fetcher(url, linked.signal ? { signal: linked.signal } : undefined);
     if (res.status === 429) {
       return { ok: false, errorCode: 'QUOTA_EXCEEDED', httpStatus: 429 };
     }
@@ -522,9 +568,11 @@ export async function fetchNavigationRoute(
     }
     return { ok: true, route };
   } catch {
+    if (options.signal?.aborted) return { ok: false, errorCode: 'ABORTED' };
+    if (linked.didTimeout()) return { ok: false, errorCode: 'TIMEOUT' };
     return { ok: false, errorCode: 'PROVIDER_UNAVAILABLE' };
   } finally {
-    if (timeoutId) clearTimeout(timeoutId);
+    linked.cleanup();
   }
 }
 

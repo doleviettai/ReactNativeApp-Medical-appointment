@@ -25,6 +25,7 @@ export default function DoctorLayout() {
     { href: '/doctor/patients', match: '/doctor/patients', label: 'Bệnh nhân', icon: 'people-outline' },
     { href: '/doctor/reports', match: '/doctor/reports', label: 'Báo cáo', icon: 'bar-chart-outline' },
     { href: '/doctor/activity', match: '/doctor/activity', label: 'Nhật ký hoạt động', icon: 'list-outline' },
+    { href: '/doctor/indoor-map', match: '/doctor/indoor-map', label: 'Sơ đồ bệnh viện', icon: 'map-outline' },
     { href: '/doctor/profile', match: '/doctor/profile', label: 'Hồ sơ bác sĩ', icon: 'person-circle-outline' },
   ];
 
@@ -47,6 +48,7 @@ export default function DoctorLayout() {
         <Stack.Screen name="professional-form" options={{ title: 'Thông tin chuyên môn' }} />
         <Stack.Screen name="reports" options={{ title: 'Báo cáo', headerShown: !isDesktop }} />
         <Stack.Screen name="activity" options={{ title: 'Nhật ký hoạt động', headerShown: !isDesktop }} />
+        <Stack.Screen name="indoor-map" options={{ title: 'Sơ đồ nội viện', headerShown: !isDesktop }} />
       </Stack>
     </DesktopShell>
   );

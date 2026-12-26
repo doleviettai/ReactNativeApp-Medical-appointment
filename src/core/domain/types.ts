@@ -434,7 +434,10 @@ export type AuditAction =
   | 'unflag_patient_no_show'
   | 'update_no_show_policy'
   | 'create_follow_up'
-  | 'update_branch';
+  | 'update_branch'
+  | 'publish_indoor_map'
+  | 'rollback_indoor_map'
+  | 'update_indoor_edge_status';
 
 export interface AuditLog {
   id: string;

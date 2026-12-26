@@ -144,6 +144,14 @@ export const ERROR_MESSAGE: Record<AppErrorCode, { title: string; description: s
     title: 'Đơn thuốc chưa có giờ uống cụ thể',
     description: 'Bác sĩ chưa kê rõ các khung giờ uống thuốc nên hệ thống không tự suy đoán lịch nhắc.',
   },
+  INDOOR_VERSION_LOCKED: {
+    title: 'Phiên bản sơ đồ đang khóa',
+    description: 'Không thể chỉnh sửa trực tiếp sơ đồ đã xuất bản hoặc lưu trữ. Hãy tạo bản nháp mới.',
+  },
+  INDOOR_MAP_INVALID: {
+    title: 'Sơ đồ chưa hợp lệ để xuất bản',
+    description: 'Sơ đồ còn lỗi định tuyến hoặc phòng chưa hợp lệ. Hãy kiểm tra danh sách lỗi trước khi xuất bản.',
+  },
   NETWORK_ERROR: {
     title: 'Mất kết nối mạng',
     description: 'Không thể kết nối máy chủ. Thao tác sẽ được lưu vào hàng đợi đồng bộ.',

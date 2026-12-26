@@ -10,6 +10,11 @@ import {
   type GeocodedPlace,
   type RouteEstimate,
 } from '@/core/domain/geo-rules';
+import {
+  mapFailureToLocationState,
+  mapSuccessToLocationState,
+  type LocationState,
+} from '@/core/domain/location-rules';
 import type { Branch } from '@/core/domain/types';
 import {
   useAddressSearch,
@@ -20,7 +25,12 @@ import {
 import { useDoctors, usePatientAppointments, useSpecialties } from '@/features/patient/hooks/use-patient';
 import { nextAppointment } from '@/features/patient/model/patient-selectors';
 import { useOffline } from '@/shared/offline/offline-context';
-import { requestCurrentLocation } from '@/shared/platform/location';
+import {
+  checkLocationPermission,
+  getPlatformEnvironment,
+  requestCurrentLocation,
+  subscribeLocationLifecycle,
+} from '@/shared/platform/location';
 import { useSession } from '@/shared/session/session';
 import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
@@ -30,6 +40,7 @@ import { FilterChip } from '@/shared/ui/chip';
 import { EmptyState, Notice } from '@/shared/ui/feedback';
 import { Icon } from '@/shared/ui/icon';
 import { InAppRouteMap } from '@/shared/ui/in-app-route-map';
+import { LocationPermissionCard } from '@/shared/ui/location-permission-card';
 import { PageHeader } from '@/shared/ui/page-header';
 import { Screen } from '@/shared/ui/screen';
 import { SelectField } from '@/shared/ui/select-field';
@@ -69,8 +80,14 @@ export default function ClientBranchesScreen() {
   const travelReminderMut = useScheduleTravelReminder();
   const originSearchMut = useAddressSearch();
 
+  const platformEnv = useMemo(() => getPlatformEnvironment(), []);
   const [userCoords, setUserCoords] = useState<Coordinates | null>(null);
-  const [gpsStatus, setGpsStatus] = useState<'idle' | 'granted' | 'denied' | 'unavailable'>('idle');
+  const [originSource, setOriginSource] = useState<'idle' | 'gps' | 'manual'>('idle');
+  const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
+  const [gpsStale, setGpsStale] = useState(false);
+  const [locationState, setLocationState] = useState<LocationState>('not_requested');
+  const [showPrePrompt, setShowPrePrompt] = useState(false);
+  const [pickOriginMode, setPickOriginMode] = useState(false);
   const [originQuery, setOriginQuery] = useState('');
   const [originResults, setOriginResults] = useState<GeocodedPlace[]>([]);
   const [manualLat, setManualLat] = useState('');
@@ -78,6 +95,26 @@ export default function ClientBranchesScreen() {
   const [showManualOrigin, setShowManualOrigin] = useState(false);
   const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
   const [estimates, setEstimates] = useState<Record<string, RouteEstimate>>({});
+
+  useEffect(() => {
+    let active = true;
+    void checkLocationPermission().then((perm) => {
+      if (!active) return;
+      if (perm === 'blocked') setLocationState('blocked');
+      else if (perm === 'unsupported' || perm === 'insecure_context') setLocationState('unsupported');
+    });
+    const unsub = subscribeLocationLifecycle((perm) => {
+      if (!active) return;
+      if (perm === 'blocked') setLocationState('blocked');
+      else if (perm === 'granted') {
+        setLocationState((prev) => (prev === 'blocked' || prev === 'denied' ? 'granted_precise' : prev));
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
 
   const baseBranches: Branch[] = useMemo(
     () => (!isOnline && patientBundle ? patientBundle.branches : (liveBranches ?? [])),
@@ -132,28 +169,48 @@ export default function ClientBranchesScreen() {
     [visibleBranches],
   );
 
-  async function handleRequestGps() {
+  async function executeRequestGps() {
+    setShowPrePrompt(false);
+    setPickOriginMode(false);
+    setLocationState('locating');
     const res = await requestCurrentLocation();
-    setGpsStatus(res.status);
     if (res.status === 'granted') {
       setUserCoords(res.coords);
+      setOriginSource('gps');
+      setGpsAccuracy(res.fix.accuracyMeters);
+      setGpsStale(res.isStale);
+      setLocationState(mapSuccessToLocationState(res.fix, res.precision));
       setShowManualOrigin(false);
-      toast({ tone: 'success', title: 'Đã xác định vị trí GPS hiện tại' });
+      toast({
+        tone: res.precision === 'approximate' ? 'info' : 'success',
+        title: res.precision === 'approximate' ? 'Đã lấy vị trí gần đúng' : 'Đã xác định vị trí GPS hiện tại',
+      });
     } else if (res.status === 'denied') {
+      setLocationState(mapFailureToLocationState(res.reason));
       setShowManualOrigin(true);
-      toast({
-        tone: 'info',
-        title: 'Chưa được cấp quyền GPS',
-        description: 'Bạn có thể tìm địa chỉ xuất phát hoặc nhập tọa độ bên dưới.',
-      });
     } else {
+      setLocationState(mapFailureToLocationState(res.reason));
       setShowManualOrigin(true);
-      toast({
-        tone: 'info',
-        title: 'GPS chưa khả dụng trên thiết bị này',
-        description: 'Hãy tìm địa chỉ hoặc nhập tọa độ xuất phát để tính khoảng cách.',
-      });
     }
+  }
+
+  async function handleRequestGps() {
+    const perm = await checkLocationPermission();
+    if (perm === 'prompt' && locationState === 'not_requested' && !showPrePrompt) {
+      setShowPrePrompt(true);
+      return;
+    }
+    if (perm === 'blocked') {
+      setLocationState('blocked');
+      setShowManualOrigin(true);
+      return;
+    }
+    if (perm === 'unsupported' || perm === 'insecure_context') {
+      setLocationState('unsupported');
+      setShowManualOrigin(true);
+      return;
+    }
+    await executeRequestGps();
   }
 
   async function handleSearchOriginAddress() {
@@ -269,9 +326,22 @@ export default function ClientBranchesScreen() {
             Vị trí của bạn & lọc khoảng cách
           </ThemedText>
           <View style={styles.wrap}>
-            <Button title="Lấy vị trí GPS hiện tại" icon="locate-outline" size="sm" onPress={handleRequestGps} />
             <Button
-              title={showManualOrigin ? 'Ẩn nhập thủ công' : 'Chọn vị trí khác'}
+              title={locationState === 'locating' ? 'Đang định vị…' : 'Xác định vị trí của tôi'}
+              icon="locate-outline"
+              size="sm"
+              loading={locationState === 'locating'}
+              onPress={handleRequestGps}
+            />
+            <Button
+              title={pickOriginMode ? 'Hủy chọn trên bản đồ' : 'Chọn trên bản đồ'}
+              icon="pin-outline"
+              size="sm"
+              variant={pickOriginMode ? 'primary' : 'secondary'}
+              onPress={() => setPickOriginMode((v) => !v)}
+            />
+            <Button
+              title={showManualOrigin ? 'Ẩn nhập thủ công' : 'Nhập địa chỉ / tọa độ'}
               icon="search-outline"
               size="sm"
               variant="secondary"
@@ -280,7 +350,9 @@ export default function ClientBranchesScreen() {
           </View>
           {userCoords ? (
             <ThemedText type="caption" themeColor="primary">
-              Đang dùng vị trí của bạn: {userCoords.latitude.toFixed(5)}, {userCoords.longitude.toFixed(5)}
+              Đang dùng vị trí của bạn ({originSource === 'gps' ? 'GPS' : 'Thủ công'}): {userCoords.latitude.toFixed(5)},{' '}
+              {userCoords.longitude.toFixed(5)}
+              {gpsAccuracy !== null ? ` (±${gpsAccuracy} m)` : ''}
             </ThemedText>
           ) : null}
           {userCoords ? (
@@ -297,15 +369,29 @@ export default function ClientBranchesScreen() {
           ) : null}
         </View>
 
-        {gpsStatus === 'denied' ? (
-          <Notice tone="warning">
-            Bạn đã từ chối quyền truy cập GPS. Hãy tìm địa chỉ xuất phát hoặc nhập tọa độ để tính khoảng cách.
-          </Notice>
-        ) : null}
-        {gpsStatus === 'unavailable' ? (
-          <Notice tone="info">
-            GPS chưa khả dụng trên thiết bị này. Bạn vẫn có thể tìm phòng khám hoặc nhập địa chỉ xuất phát.
-          </Notice>
+        {showPrePrompt ||
+        locationState === 'locating' ||
+        locationState === 'denied' ||
+        locationState === 'blocked' ||
+        locationState === 'gps_unavailable' ||
+        locationState === 'unsupported' ||
+        locationState === 'timeout' ||
+        locationState === 'granted_approximate' ||
+        locationState === 'low_accuracy' ? (
+          <LocationPermissionCard
+            state={showPrePrompt ? 'not_requested' : locationState}
+            platformEnv={platformEnv}
+            accuracyMeters={gpsAccuracy}
+            isStale={gpsStale}
+            showPrePrompt={showPrePrompt}
+            onRequestLocation={() => void executeRequestGps()}
+            onChooseManual={() => {
+              setShowPrePrompt(false);
+              setShowManualOrigin(true);
+              setPickOriginMode(true);
+            }}
+            onDismissPrePrompt={() => setShowPrePrompt(false)}
+          />
         ) : null}
 
         {showManualOrigin ? (
@@ -422,6 +508,19 @@ export default function ClientBranchesScreen() {
             selectedBranchId={selectedBranch?.id ?? null}
             onSelectBranch={(id) => setSelectedBranchId(id)}
             userCoords={userCoords}
+            userAccuracyMeters={gpsAccuracy}
+            pickOriginMode={pickOriginMode}
+            onPickOrigin={(coords) => {
+              setUserCoords(coords);
+              setOriginSource('manual');
+              setGpsAccuracy(null);
+              setPickOriginMode(false);
+              toast({
+                tone: 'success',
+                title: 'Đã chọn vị trí xuất phát trên bản đồ',
+                description: `${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`,
+              });
+            }}
             isOnline={isOnline}
             height={300}
           />
@@ -480,6 +579,13 @@ export default function ClientBranchesScreen() {
                     params: {
                       branchId: selectedBranch.id,
                       ...(upcoming ? { appointmentId: upcoming.appointment.id } : {}),
+                      ...(userCoords
+                        ? {
+                            originLat: String(userCoords.latitude),
+                            originLng: String(userCoords.longitude),
+                            originMode: originSource === 'gps' ? 'gps' : 'manual',
+                          }
+                        : {}),
                     },
                   })
                 }

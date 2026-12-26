@@ -45,6 +45,9 @@ export interface InAppRouteMapProps {
   /** Admin pin-picker mode: draggable & tap-to-place clinic coordinate marker. */
   editablePin?: Coordinates | null;
   onEditablePinChange?: (coords: Coordinates) => void;
+  /** Patient tap-to-pick-origin mode when GPS is unavailable or weak. */
+  pickOriginMode?: boolean;
+  onPickOrigin?: (coords: Coordinates) => void;
   /** Change token (e.g. search selection or branch version) that re-centers the viewport. */
   focusKey?: string;
   /** Whether the device has Internet connectivity for loading map tiles. */
@@ -77,6 +80,8 @@ export function InAppRouteMap({
   onFollowUserChange,
   editablePin = null,
   onEditablePinChange,
+  pickOriginMode = false,
+  onPickOrigin,
   focusKey,
   isOnline = true,
   height = 340,
@@ -90,6 +95,13 @@ export function InAppRouteMap({
   } | null>(null);
   const [mapStyle, setMapStyle] = useState<MapStyleMode>('osm');
   const [draggingPin, setDraggingPin] = useState(false);
+  const [tileStats, setTileStats] = useState<{ style: MapStyleMode; loaded: number; failed: number; fallbackUsed: boolean }>({
+    style: 'osm',
+    loaded: 0,
+    failed: 0,
+    fallbackUsed: false,
+  });
+  const [tileRetryNonce, setTileRetryNonce] = useState(0);
 
   const touchOriginRef = useRef<{ x: number; y: number; localX: number; localY: number; moved: boolean } | null>(null);
   const dragStartRef = useRef<{ touchX: number; touchY: number; worldX: number; worldY: number; zoom: number } | null>(
@@ -179,17 +191,42 @@ export function InAppRouteMap({
     touchOriginRef.current = null;
   };
 
-  const handleMapTapIfEditable = (localX: number, localY: number) => {
-    if (!onEditablePinChange) return;
+  const handleMapTap = (localX: number, localY: number) => {
+    const tapTarget = onEditablePinChange ?? (pickOriginMode ? onPickOrigin : undefined);
+    if (!tapTarget) return;
     const cWorld = latLngToWorldPx(center, zoom);
     const worldSize = TILE_SIZE * Math.pow(2, zoom);
     const targetWorldX = (((cWorld.x + (localX - size.width / 2)) % worldSize) + worldSize) % worldSize;
     const targetWorldY = Math.max(0, Math.min(worldSize, cWorld.y + (localY - size.height / 2)));
     const next = worldPxToLatLng(targetWorldX, targetWorldY, zoom);
     if (isValidCoordinates(next.latitude, next.longitude)) {
-      onEditablePinChange({ latitude: roundCoord(next.latitude), longitude: roundCoord(next.longitude) });
+      tapTarget({ latitude: roundCoord(next.latitude), longitude: roundCoord(next.longitude) });
     }
   };
+
+  const handleTileLoad = () => {
+    setTileStats((prev) =>
+      prev.style === mapStyle
+        ? { ...prev, loaded: prev.loaded + 1 }
+        : { style: mapStyle, loaded: 1, failed: 0, fallbackUsed: prev.fallbackUsed },
+    );
+  };
+
+  const handleTileError = () => {
+    setTileStats((prev) => {
+      const sameStyle = prev.style === mapStyle;
+      const nextFailed = sameStyle ? prev.failed + 1 : 1;
+      const nextLoaded = sameStyle ? prev.loaded : 0;
+      if (mapStyle === 'osm' && !prev.fallbackUsed && nextLoaded === 0 && nextFailed >= 3) {
+        // Automatic one-time fallback from OSM to Carto Voyager when OSM tiles fail
+        setMapStyle('carto_light');
+        return { style: 'carto_light', loaded: 0, failed: 0, fallbackUsed: true };
+      }
+      return { style: mapStyle, loaded: nextLoaded, failed: nextFailed, fallbackUsed: prev.fallbackUsed };
+    });
+  };
+
+  const tileServiceFailed = isOnline && tileStats.style === mapStyle && tileStats.loaded === 0 && tileStats.failed >= 4;
 
   const handlePinDragGrant = (e: GestureResponderEvent) => {
     if (!editablePin || !onEditablePinChange) return;
@@ -284,11 +321,11 @@ export function InAppRouteMap({
       }}
       onTouchEnd={(e) => {
         const origin = touchOriginRef.current;
-        if (origin && !origin.moved && onEditablePinChange && !draggingPin) {
+        if (origin && !origin.moved && (onEditablePinChange || (pickOriginMode && onPickOrigin)) && !draggingPin) {
           const dx = Math.abs(e.nativeEvent.pageX - origin.x);
           const dy = Math.abs(e.nativeEvent.pageY - origin.y);
           if (dx <= 6 && dy <= 6) {
-            handleMapTapIfEditable(origin.localX, origin.localY);
+            handleMapTap(origin.localX, origin.localY);
           }
         }
         touchOriginRef.current = null;
@@ -317,12 +354,14 @@ export function InAppRouteMap({
       {/* Slippy Map Raster Tiles (OpenStreetMap / Carto) */}
       {tiles.map((t) => (
         <Image
-          key={t.key}
+          key={`${t.key}-${tileRetryNonce}`}
           source={{ uri: t.url }}
           style={[styles.tile, { left: t.left, top: t.top }]}
           contentFit="cover"
           cachePolicy="memory-disk"
-          recyclingKey={t.key}
+          recyclingKey={`${t.key}-${tileRetryNonce}`}
+          onLoad={handleTileLoad}
+          onError={handleTileError}
         />
       ))}
 
@@ -333,6 +372,25 @@ export function InAppRouteMap({
           <ThemedText type="caption" style={styles.flex}>
             Đang ngoại tuyến — không thể tải nền bản đồ trực tuyến khi chưa có dữ liệu bản đồ offline.
           </ThemedText>
+        </View>
+      ) : tileServiceFailed ? (
+        <View style={[styles.offlineOverlay, { backgroundColor: theme.surface, borderColor: theme.danger }]}>
+          <Icon name="alert-circle-outline" size={18} color="danger" />
+          <ThemedText type="caption" style={styles.flex}>
+            Không tải được nền bản đồ trực tuyến. Tuyến đường và vị trí vẫn hiển thị.
+          </ThemedText>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Thử tải lại nền bản đồ"
+            onPress={() => {
+              setTileStats({ style: mapStyle, loaded: 0, failed: 0, fallbackUsed: false });
+              setTileRetryNonce((n) => n + 1);
+            }}
+            style={[styles.retryTileBtn, { borderColor: theme.primary }]}>
+            <ThemedText type="caption" themeColor="primary" style={{ fontWeight: '700' }}>
+              Thử lại
+            </ThemedText>
+          </Pressable>
         </View>
       ) : null}
 
@@ -478,6 +536,15 @@ export function InAppRouteMap({
               Chạm bản đồ hoặc kéo ghim đỏ
             </ThemedText>
           </View>
+        ) : pickOriginMode && onPickOrigin ? (
+          <View
+            pointerEvents="none"
+            style={[styles.editHintChip, { backgroundColor: theme.surface, borderColor: theme.primary }]}>
+            <Icon name="locate-outline" size={14} color="primary" />
+            <ThemedText type="caption" themeColor="primary">
+              Chạm lên bản đồ để chọn điểm xuất phát
+            </ThemedText>
+          </View>
         ) : null}
       </View>
 
@@ -556,6 +623,14 @@ const styles = StyleSheet.create({
     padding: Spacing.two,
     borderRadius: Radius.sm,
     borderWidth: 1,
+  },
+  retryTileBtn: {
+    paddingHorizontal: Spacing.two,
+    paddingVertical: 4,
+    borderRadius: Radius.sm,
+    borderWidth: 1,
+    minHeight: 32,
+    justifyContent: 'center',
   },
   flex: { flex: 1 },
   routeSegment: {

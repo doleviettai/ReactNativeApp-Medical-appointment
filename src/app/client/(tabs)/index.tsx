@@ -170,6 +170,20 @@ export default function ClientHomeScreen() {
   const secondaryRows = (
     <View style={styles.secondaryList}>
       <CompactRow
+        icon="compass-outline"
+        title="Tìm phòng & Chỉ đường nội viện (2D/3D)"
+        subtitle="Bản đồ tòa nhà, tầng, thang máy và quét mã QR vị trí"
+        onPress={() =>
+          router.push({
+            pathname: '/client/indoor-nav',
+            params: {
+              branchId: upcomingBranch?.id ?? 'b1',
+              appointmentId: upcoming?.appointment.id,
+            },
+          })
+        }
+      />
+      <CompactRow
         icon="layers-outline"
         title="Danh mục chuyên khoa"
         subtitle="Tìm bác sĩ theo từng chuyên khoa"

@@ -4,12 +4,16 @@ import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { isValidCoordinates, type Coordinates, type GeocodedPlace } from '@/core/domain/geo-rules';
 import {
+  mapFailureToLocationState,
+  mapSuccessToLocationState,
+  type LocationState,
+} from '@/core/domain/location-rules';
+import {
   createInitialNavState,
   evaluateGpsQuality,
   evaluateNavigationProgress,
   formatDistanceVi,
   type GpsFix,
-  type GpsSignalQuality,
   type NavigationProgressUpdate,
   type NavigationRoute,
   type NavigationStep,
@@ -19,8 +23,15 @@ import type { AppointmentView, Branch } from '@/core/domain/types';
 import { useAddressSearch, useBranches, useNavigationRoute } from '@/features/branches/hooks/use-branches';
 import { usePatientAppointments } from '@/features/patient/hooks/use-patient';
 import { nextAppointment } from '@/features/patient/model/patient-selectors';
+import { LOCATION_STATE_COPY } from '@/shared/i18n/location-vi';
 import { useOffline } from '@/shared/offline/offline-context';
-import { requestCurrentLocation, watchLocation, type LocationErrorReason } from '@/shared/platform/location';
+import {
+  checkLocationPermission,
+  getPlatformEnvironment,
+  requestCurrentLocation,
+  subscribeLocationLifecycle,
+  watchLocation,
+} from '@/shared/platform/location';
 import {
   isVoiceGuidanceSupported,
   speakVietnamese,
@@ -31,9 +42,11 @@ import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
+import { FilterChip } from '@/shared/ui/chip';
 import { EmptyState, Notice } from '@/shared/ui/feedback';
 import { Icon, type IconName } from '@/shared/ui/icon';
 import { InAppRouteMap } from '@/shared/ui/in-app-route-map';
+import { LocationPermissionCard } from '@/shared/ui/location-permission-card';
 import { QrCheckinCard } from '@/shared/ui/qr-checkin-card';
 import { Screen } from '@/shared/ui/screen';
 import { TextField } from '@/shared/ui/text-field';
@@ -57,22 +70,23 @@ function formatClockTime(iso: string): string {
   return `${hh}:${mm}`;
 }
 
-function gpsStatusMeta(
+function gpsBadgeFromState(
   mode: 'idle' | 'gps' | 'manual',
-  errorReason: LocationErrorReason | null,
-  quality: GpsSignalQuality,
+  locState: LocationState,
 ): { label: string; tone: 'success' | 'warning' | 'danger' | 'info' } {
   if (mode === 'manual') return { label: 'Xuất phát thủ công', tone: 'info' };
-  if (errorReason === 'denied') return { label: 'GPS bị từ chối', tone: 'danger' };
-  if (errorReason === 'unavailable') return { label: 'Không có GPS', tone: 'warning' };
-  if (errorReason === 'timeout' || quality === 'lost') return { label: 'Mất tín hiệu GPS', tone: 'danger' };
-  if (quality === 'poor') return { label: 'GPS rất yếu (>80m)', tone: 'danger' };
-  if (quality === 'weak') return { label: 'GPS yếu', tone: 'warning' };
-  return { label: 'GPS ổn định', tone: 'success' };
+  const copy = LOCATION_STATE_COPY[locState];
+  return { label: copy.badge, tone: copy.tone };
 }
 
 export default function InAppNavigationScreen() {
-  const { branchId, appointmentId } = useLocalSearchParams<{ branchId?: string; appointmentId?: string }>();
+  const { branchId, appointmentId, originLat, originLng, originMode: initialOriginMode } = useLocalSearchParams<{
+    branchId?: string;
+    appointmentId?: string;
+    originLat?: string;
+    originLng?: string;
+    originMode?: string;
+  }>();
   const theme = useTheme();
   const toast = useToast();
   const { user } = useSession();
@@ -100,21 +114,42 @@ export default function InAppNavigationScreen() {
     return nextAppointment(appointments);
   }, [appointments, appointmentId]);
 
+  const [overrideBranchId, setOverrideBranchId] = useState<string | null>(null);
+
   const targetBranch: Branch | null = useMemo(() => {
-    const requestedId = branchId || linkedAppointment?.appointment.branch_id || linkedAppointment?.doctor.doctor.branch_id;
+    const requestedId =
+      overrideBranchId ||
+      branchId ||
+      linkedAppointment?.appointment.branch_id ||
+      linkedAppointment?.doctor.doctor.branch_id;
     if (requestedId) {
       const found = branches.find((b) => b.id === requestedId);
       if (found) return found;
     }
     return branches[0] ?? null;
-  }, [branches, branchId, linkedAppointment]);
+  }, [branches, overrideBranchId, branchId, linkedAppointment]);
 
-  // GPS & Navigation state
-  const [originMode, setOriginMode] = useState<'idle' | 'gps' | 'manual'>('idle');
-  const [userCoords, setUserCoords] = useState<Coordinates | null>(null);
+  // Initial origin passed from branches screen (if valid)
+  const initialOrigin = useMemo<Coordinates | null>(() => {
+    const lat = Number(originLat);
+    const lng = Number(originLng);
+    return originLat && originLng && isValidCoordinates(lat, lng) ? { latitude: lat, longitude: lng } : null;
+  }, [originLat, originLng]);
+
+  const platformEnv = useMemo(() => getPlatformEnvironment(), []);
+
+  // GPS & Navigation state (15 explicit states)
+  const [originMode, setOriginMode] = useState<'idle' | 'gps' | 'manual'>(() =>
+    initialOrigin ? (initialOriginMode === 'gps' ? 'gps' : 'manual') : 'idle',
+  );
+  const [userCoords, setUserCoords] = useState<Coordinates | null>(() => initialOrigin);
   const [lastFix, setLastFix] = useState<GpsFix | null>(null);
-  const [gpsError, setGpsError] = useState<LocationErrorReason | null>(null);
-  const [gpsQuality, setGpsQuality] = useState<GpsSignalQuality>('good');
+  const [isFixStaleFlag, setIsFixStaleFlag] = useState(false);
+  const [locationState, setLocationState] = useState<LocationState>(() =>
+    initialOrigin ? 'located' : 'not_requested',
+  );
+  const [showPrePrompt, setShowPrePrompt] = useState(false);
+  const [pickOriginMode, setPickOriginMode] = useState(false);
 
   const [isNavigating, setIsNavigating] = useState(false);
   const [followUser, setFollowUser] = useState(true);
@@ -138,11 +173,13 @@ export default function InAppNavigationScreen() {
   const routeRef = useRef<NavigationRoute | null>(null);
   const voiceEnabledRef = useRef(voiceEnabled);
   const routeRequestIdRef = useRef(0);
+  const routeAbortRef = useRef<AbortController | null>(null);
   const routeFetchInFlightRef = useRef(false);
   const lastAutoRouteFetchAtRef = useRef(0);
   const lastSpokenStepRef = useRef<number>(-1);
   const reroutingRef = useRef(false);
   const stopWatchRef = useRef<(() => void) | null>(null);
+  const isNavigatingRef = useRef(isNavigating);
 
   useEffect(() => {
     routeRef.current = route;
@@ -151,6 +188,10 @@ export default function InAppNavigationScreen() {
   useEffect(() => {
     voiceEnabledRef.current = voiceEnabled;
   }, [voiceEnabled]);
+
+  useEffect(() => {
+    isNavigatingRef.current = isNavigating;
+  }, [isNavigating]);
 
   const destinationCoords = useMemo<Coordinates | null>(() => {
     if (!targetBranch || !isValidCoordinates(targetBranch.latitude, targetBranch.longitude)) return null;
@@ -164,6 +205,7 @@ export default function InAppNavigationScreen() {
         return;
       }
       if (!isOnline) {
+        setLocationState('network_error');
         setRouteError('Mất kết nối Internet. Chưa có dữ liệu tuyến đường offline được tải trước.');
         return;
       }
@@ -172,34 +214,54 @@ export default function InAppNavigationScreen() {
         reroutingRef.current = true;
         setRerouting(true);
       }
+
+      // Abort any superseded in-flight routing request to save bandwidth & prevent race conditions
+      routeAbortRef.current?.abort();
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      routeAbortRef.current = controller;
+
       routeFetchInFlightRef.current = true;
       setRouteError(null);
       const reqId = ++routeRequestIdRef.current;
 
-      const res = await routeMut.run(origin, destinationCoords, { isOnline });
-      routeFetchInFlightRef.current = false;
+      const res = await routeMut.run(origin, destinationCoords, {
+        isOnline,
+        signal: controller?.signal,
+      });
+      if (reqId === routeRequestIdRef.current) {
+        routeFetchInFlightRef.current = false;
+      }
       if (isReroute) {
         reroutingRef.current = false;
         setRerouting(false);
       }
-      // Discard out-of-order responses from superseded requests
+      // Discard out-of-order or intentionally aborted responses
       if (reqId !== routeRequestIdRef.current) return;
 
       if (!res.ok) {
+        setLocationState('map_service_error');
         setRouteError('Không thể kết nối máy chủ tìm đường.');
         return;
       }
 
       if (!res.value.ok) {
+        if (res.value.errorCode === 'ABORTED') return;
         const msg =
           res.value.errorCode === 'OFFLINE'
             ? 'Không có Internet để tải tuyến đường mới.'
-            : res.value.errorCode === 'QUOTA_EXCEEDED'
-              ? 'Hệ thống tìm đường đang quá tải (vượt hạn mức). Vui lòng thử lại sau ít phút.'
-              : res.value.errorCode === 'NO_ROUTE'
-                ? 'Không tìm thấy tuyến đường phù hợp đến chi nhánh này.'
-                : 'Dịch vụ tìm đường OSRM tạm thời không phản hồi. Vui lòng thử lại.';
+            : res.value.errorCode === 'TIMEOUT'
+              ? 'Quá thời gian chờ phản hồi từ máy chủ tìm đường. Vui lòng thử lại.'
+              : res.value.errorCode === 'QUOTA_EXCEEDED'
+                ? 'Hệ thống tìm đường đang quá tải (vượt hạn mức). Vui lòng thử lại sau ít phút.'
+                : res.value.errorCode === 'NO_ROUTE'
+                  ? 'Không tìm thấy tuyến đường phù hợp đến chi nhánh này.'
+                  : 'Dịch vụ tìm đường OSRM tạm thời không phản hồi. Vui lòng thử lại.';
         setRouteError(msg);
+        if (res.value.errorCode === 'OFFLINE') {
+          setLocationState('network_error');
+        } else {
+          setLocationState('map_service_error');
+        }
         return;
       }
 
@@ -223,10 +285,12 @@ export default function InAppNavigationScreen() {
     [destinationCoords, isOnline, routeMut, toast],
   );
 
-  // Clean up GPS watcher and speech synthesis on unmount
+  // Clean up GPS watcher, routing AbortController, and speech synthesis on unmount
   const stopNavigation = useCallback(() => {
     stopWatchRef.current?.();
     stopWatchRef.current = null;
+    routeAbortRef.current?.abort();
+    routeAbortRef.current = null;
     stopVoiceGuidance();
     setIsNavigating(false);
     setFollowUser(false);
@@ -236,17 +300,46 @@ export default function InAppNavigationScreen() {
     return () => {
       stopWatchRef.current?.();
       stopWatchRef.current = null;
+      routeAbortRef.current?.abort();
+      routeAbortRef.current = null;
       stopVoiceGuidance();
     };
   }, []);
 
-  // Process incoming live GPS fix during active navigation
+  // Passively observe permission & foreground resume (never prompts on mount!)
+  useEffect(() => {
+    let active = true;
+    void checkLocationPermission().then((perm) => {
+      if (!active) return;
+      if (perm === 'blocked') setLocationState('blocked');
+      else if (perm === 'unsupported' || perm === 'insecure_context') setLocationState('unsupported');
+    });
+
+    const unsub = subscribeLocationLifecycle((perm) => {
+      if (!active) return;
+      if (perm === 'blocked' || perm === 'denied') {
+        if (isNavigatingRef.current) {
+          stopNavigation();
+        }
+        setLocationState(perm === 'blocked' ? 'blocked' : 'denied');
+      } else if (perm === 'granted') {
+        setLocationState((prev) => (prev === 'blocked' || prev === 'denied' ? 'granted_precise' : prev));
+      }
+    });
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [stopNavigation]);
+
+  // Process incoming live GPS fix during active navigation (already noise/jump filtered)
   const handleLiveGpsFix = useCallback(
-    (fix: GpsFix) => {
-      setGpsError(null);
+    (fix: GpsFix, meta?: { precision: 'precise' | 'approximate' | 'unknown'; isLowAccuracy: boolean }) => {
       setLastFix(fix);
+      setIsFixStaleFlag(false);
       setUserCoords(fix.coords);
-      setGpsQuality(evaluateGpsQuality(fix.accuracyMeters, fix.timestampMs));
+      setLocationState(mapSuccessToLocationState(fix, meta?.precision ?? 'unknown'));
 
       const activeRoute = routeRef.current;
       if (!activeRoute) {
@@ -262,7 +355,11 @@ export default function InAppNavigationScreen() {
       const update = evaluateNavigationProgress(activeRoute, navStateRef.current, fix);
       navStateRef.current = update.nextState;
       setProgress(update);
-      setGpsQuality(update.gpsQuality);
+      if (update.gpsQuality === 'lost') {
+        setLocationState('signal_lost');
+      } else if (update.gpsQuality === 'poor') {
+        setLocationState('low_accuracy');
+      }
 
       if (voiceEnabledRef.current && update.activeStep && update.activeStep.index !== lastSpokenStepRef.current) {
         lastSpokenStepRef.current = update.activeStep.index;
@@ -276,7 +373,7 @@ export default function InAppNavigationScreen() {
     [requestRoute],
   );
 
-  // Automatically recalculate route asynchronously if Admin updates clinic coordinates in real time
+  // Automatically recalculate route asynchronously if Admin updates clinic coordinates or user switches branch
   useEffect(() => {
     const sig = targetBranch
       ? `${targetBranch.id}:${targetBranch.location_version}:${targetBranch.latitude}:${targetBranch.longitude}`
@@ -285,11 +382,16 @@ export default function InAppNavigationScreen() {
     prevDestSigRef.current = sig;
     if (!prev || !sig || prev === sig) return;
 
+    const prevBranchId = prev.split(':')[0];
+    const sameBranchCoordsUpdated = prevBranchId === targetBranch?.id;
+
     let cancelled = false;
     navStateRef.current = createInitialNavState();
     const timer = setTimeout(() => {
       if (cancelled) return;
-      setLocationUpdatedNotice(true);
+      if (sameBranchCoordsUpdated) {
+        setLocationUpdatedNotice(true);
+      }
       setRoute(null);
       setProgress(null);
       if (userCoords && destinationCoords && isOnline) {
@@ -313,7 +415,7 @@ export default function InAppNavigationScreen() {
       toast({
         tone: 'error',
         title: 'Không thể tìm địa chỉ xuất phát',
-        description: !isOnline ? 'Thiết bị đang ngoại tuyến.' : 'Vui lòng thử lại hoặc nhập tọa độ.',
+        description: !isOnline ? 'Thiết bị đang ngoại tuyến.' : 'Vui lòng thử lại hoặc chọn trực tiếp trên bản đồ.',
       });
       return;
     }
@@ -327,10 +429,66 @@ export default function InAppNavigationScreen() {
   useEffect(() => {
     if (!isNavigating || originMode !== 'gps') return;
     const timer = setInterval(() => {
-      setGpsQuality(evaluateGpsQuality(lastFix?.accuracyMeters ?? null, lastFix?.timestampMs ?? null));
+      const q = evaluateGpsQuality(lastFix?.accuracyMeters ?? null, lastFix?.timestampMs ?? null);
+      if (q === 'lost') {
+        setLocationState('signal_lost');
+      }
     }, 5_000);
     return () => clearInterval(timer);
   }, [isNavigating, originMode, lastFix]);
+
+  const executeGpsLocationAndStart = async () => {
+    if (!destinationCoords) {
+      toast({ tone: 'error', title: 'Chi nhánh chưa có tọa độ bản đồ' });
+      return;
+    }
+
+    setShowPrePrompt(false);
+    setPickOriginMode(false);
+    setLocationState('locating');
+
+    const res = await requestCurrentLocation();
+    if (res.status === 'granted') {
+      setOriginMode('gps');
+      setLastFix(res.fix);
+      setIsFixStaleFlag(res.isStale);
+      setUserCoords(res.coords);
+      setLocationState(mapSuccessToLocationState(res.fix, res.precision));
+      setIsNavigating(true);
+      setFollowUser(true);
+
+      if (res.precision === 'approximate') {
+        toast({
+          tone: 'info',
+          title: 'Đang dùng vị trí gần đúng',
+          description: `Độ chính xác ±${res.fix.accuracyMeters ?? '?'} m. Bạn vẫn có thể tiếp tục hoặc chọn điểm chính xác trên bản đồ.`,
+        });
+      }
+
+      await requestRoute(res.coords, false);
+
+      // Start live GPS watch (stopped immediately when user exits navigation or revokes permission)
+      stopWatchRef.current?.();
+      stopWatchRef.current = watchLocation(handleLiveGpsFix, (reason) => {
+        const nextState = mapFailureToLocationState(reason);
+        setLocationState(nextState);
+        if (reason === 'denied' || reason === 'blocked') {
+          stopNavigation();
+          toast({
+            tone: 'error',
+            title: 'Quyền vị trí đã bị tắt',
+            description: 'Hãy bật lại quyền vị trí trong cài đặt hoặc chọn điểm xuất phát thủ công.',
+          });
+        }
+      });
+    } else if (res.status === 'denied') {
+      setOriginMode('idle');
+      setLocationState(mapFailureToLocationState(res.reason));
+    } else {
+      setOriginMode('idle');
+      setLocationState(mapFailureToLocationState(res.reason));
+    }
+  };
 
   const handleStartLiveNavigation = async () => {
     if (!destinationCoords) {
@@ -346,57 +504,32 @@ export default function InAppNavigationScreen() {
       return;
     }
 
-    // Request real GPS permission on explicit user action
-    const res = await requestCurrentLocation();
-    if (res.status === 'granted') {
-      setOriginMode('gps');
-      setGpsError(null);
-      setLastFix(res.fix);
-      setUserCoords(res.coords);
-      setGpsQuality(evaluateGpsQuality(res.fix.accuracyMeters, res.fix.timestampMs));
-      setIsNavigating(true);
-      setFollowUser(true);
-
-      await requestRoute(res.coords, false);
-
-      // Start live GPS watch (stopped immediately when user exits navigation)
-      stopWatchRef.current?.();
-      stopWatchRef.current = watchLocation(handleLiveGpsFix, (reason) => {
-        setGpsError(reason);
-        if (reason === 'denied') {
-          stopNavigation();
-          toast({
-            tone: 'error',
-            title: 'Quyền GPS bị từ chối',
-            description: 'Hãy cấp quyền vị trí hoặc chọn điểm xuất phát thủ công.',
-          });
-        }
-      });
-    } else if (res.status === 'denied') {
-      setOriginMode('idle');
-      setGpsError('denied');
-      toast({
-        tone: 'info',
-        title: 'Bạn đã từ chối quyền GPS',
-        description: 'Bạn có thể chọn điểm xuất phát thủ công bên dưới để xem chỉ đường.',
-      });
-    } else {
-      setOriginMode('idle');
-      setGpsError('unavailable');
-      toast({
-        tone: 'info',
-        title: 'GPS không khả dụng trên thiết bị này',
-        description: 'Hãy chọn hoặc nhập tọa độ xuất phát thủ công bên dưới.',
-      });
+    // Smart permission flow: explain before triggering browser/OS prompt if not yet requested
+    const perm = await checkLocationPermission();
+    if (perm === 'prompt' && locationState === 'not_requested' && !showPrePrompt) {
+      setShowPrePrompt(true);
+      return;
     }
+    if (perm === 'blocked') {
+      setLocationState('blocked');
+      return;
+    }
+    if (perm === 'unsupported' || perm === 'insecure_context') {
+      setLocationState('unsupported');
+      return;
+    }
+
+    await executeGpsLocationAndStart();
   };
 
   const handleSelectManualOrigin = async (coords: Coordinates) => {
     stopWatchRef.current?.();
     stopWatchRef.current = null;
     setOriginMode('manual');
-    setGpsError(null);
+    setPickOriginMode(false);
+    setShowPrePrompt(false);
     setUserCoords(coords);
+    setLocationState('located');
     setFollowUser(false);
     setProgress(null);
     navStateRef.current = createInitialNavState();
@@ -458,7 +591,19 @@ export default function InAppNavigationScreen() {
     : route
       ? formatClockTime(new Date(Date.parse(route.fetchedAtIso) + route.durationSeconds * 1000).toISOString())
       : null;
-  const gpsBadge = gpsStatusMeta(originMode, gpsError, gpsQuality);
+  const gpsBadge = gpsBadgeFromState(originMode, locationState);
+  const showPermissionCard =
+    showPrePrompt ||
+    locationState === 'locating' ||
+    locationState === 'requesting_permission' ||
+    locationState === 'denied' ||
+    locationState === 'blocked' ||
+    locationState === 'gps_unavailable' ||
+    locationState === 'unsupported' ||
+    locationState === 'timeout' ||
+    locationState === 'signal_lost' ||
+    locationState === 'low_accuracy' ||
+    locationState === 'granted_approximate';
 
   return (
     <Screen scroll>
@@ -540,9 +685,24 @@ export default function InAppNavigationScreen() {
           </View>
           <View style={styles.wrap}>
             <Button
+              title="Chỉ đường bên trong bệnh viện"
+              icon="compass-outline"
+              size="sm"
+              onPress={() =>
+                router.push({
+                  pathname: '/client/indoor-nav',
+                  params: {
+                    branchId: targetBranch.id,
+                    appointmentId: linkedAppointment?.appointment.id,
+                  },
+                })
+              }
+            />
+            <Button
               title="Mở lịch khám của tôi"
               icon="calendar-outline"
               size="sm"
+              variant="secondary"
               onPress={() => router.push('/client/appointments')}
             />
             {linkedAppointment ? (
@@ -565,6 +725,47 @@ export default function InAppNavigationScreen() {
         </Card>
       ) : null}
 
+      {/* Smart Permission & GPS Status Guidance Card */}
+      {showPermissionCard ? (
+        <LocationPermissionCard
+          state={showPrePrompt ? 'not_requested' : locationState}
+          platformEnv={platformEnv}
+          accuracyMeters={lastFix?.accuracyMeters ?? null}
+          isStale={isFixStaleFlag}
+          showPrePrompt={showPrePrompt}
+          onRequestLocation={() => void executeGpsLocationAndStart()}
+          onChooseManual={() => {
+            setShowPrePrompt(false);
+            setPickOriginMode(true);
+            toast({
+              tone: 'info',
+              title: 'Chế độ chọn điểm trên bản đồ',
+              description: 'Chạm trực tiếp lên bản đồ hoặc tìm địa chỉ xuất phát bên dưới.',
+            });
+          }}
+          onDismissPrePrompt={() => setShowPrePrompt(false)}
+        />
+      ) : null}
+
+      {/* Destination Branch Switcher (Section IV #12: Allow changing destination directly) */}
+      {branches.length > 1 ? (
+        <View style={styles.wrap}>
+          {branches.map((b) => (
+            <FilterChip
+              key={b.id}
+              label={b.name.replace('ClinicCare ', '')}
+              selected={b.id === targetBranch.id}
+              onPress={() => {
+                if (b.id !== targetBranch.id) {
+                  setOverrideBranchId(b.id);
+                  setLocationUpdatedNotice(false);
+                }
+              }}
+            />
+          ))}
+        </View>
+      ) : null}
+
       {/* Interactive In-App Map */}
       <InAppRouteMap
         branches={[targetBranch]}
@@ -575,6 +776,15 @@ export default function InAppNavigationScreen() {
         nextManeuverCoords={nextStep?.location ?? null}
         followUser={followUser}
         onFollowUserChange={setFollowUser}
+        pickOriginMode={pickOriginMode}
+        onPickOrigin={(coords) => {
+          toast({
+            tone: 'success',
+            title: 'Đã chọn điểm xuất phát trên bản đồ',
+            description: `${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`,
+          });
+          void handleSelectManualOrigin(coords);
+        }}
         isOnline={isOnline}
         height={340}
       />
@@ -663,9 +873,9 @@ export default function InAppNavigationScreen() {
         <View style={styles.wrap}>
           {!isNavigating ? (
             <Button
-              title="Bắt đầu dẫn đường GPS"
+              title={locationState === 'locating' ? 'Đang định vị…' : 'Bắt đầu dẫn đường GPS'}
               icon="navigate"
-              loading={routeMut.busy}
+              loading={routeMut.busy || locationState === 'locating'}
               disabled={!destinationCoords}
               onPress={handleStartLiveNavigation}
             />
@@ -677,6 +887,13 @@ export default function InAppNavigationScreen() {
               onPress={stopNavigation}
             />
           )}
+          <Button
+            title={pickOriginMode ? 'Hủy chọn trên bản đồ' : 'Chọn điểm trên bản đồ'}
+            icon="pin-outline"
+            size="sm"
+            variant={pickOriginMode ? 'primary' : 'secondary'}
+            onPress={() => setPickOriginMode((v) => !v)}
+          />
           <Button
             title="Thoát dẫn đường"
             icon="exit-outline"

@@ -9,6 +9,7 @@ exports.createMockDb = createMockDb;
  */
 const appointment_rules_1 = require("../domain/appointment-rules");
 const format_1 = require("../utils/format");
+const indoor_seed_1 = require("./indoor-seed");
 exports.DEMO_ACCOUNTS = {
     patient: { email: 'benhnhan@cliniccare.vn', password: 'cliniccare123' },
     doctor: { email: 'bacsi@cliniccare.vn', password: 'cliniccare123' },
@@ -538,6 +539,7 @@ function createMockDb(now = new Date()) {
         notifications: [],
         auditLogs: [],
         branchLocationHistory: [],
+        indoor: (0, indoor_seed_1.createInitialIndoorDb)(now),
         idempotencyKeys: {},
         passwords: {
             'u-p1': exports.DEMO_ACCOUNTS.patient.password,

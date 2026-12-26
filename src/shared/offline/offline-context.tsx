@@ -15,6 +15,7 @@ import type {
 } from '@/core/domain/types';
 import { getNextRetryDelayMs, OfflineSyncManager } from '@/core/offline/sync-engine';
 import { hydrateBranchLocations, initBranchLocationSync } from '@/shared/platform/branch-sync';
+import { initIndoorMapSync } from '@/shared/platform/indoor-sync';
 import { getInitialOnlineState, subscribeNetworkStatus } from '@/shared/platform/network';
 import { createOfflineStorage } from '@/shared/platform/offline-storage';
 import { useSession } from '@/shared/session/session';
@@ -69,9 +70,14 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     activeUserIdRef.current = user?.id ?? null;
   }, [user]);
 
-  // Initialize centralized clinic branch location persistence & realtime sync on app start
+  // Initialize centralized clinic branch & indoor map persistence & realtime sync on app start
   useEffect(() => {
-    return initBranchLocationSync();
+    const stopBranch = initBranchLocationSync();
+    const stopIndoor = initIndoorMapSync();
+    return () => {
+      stopBranch();
+      stopIndoor();
+    };
   }, []);
 
   // Load cached data when user logs in; purge previous user's cache when logging out / switching accounts
