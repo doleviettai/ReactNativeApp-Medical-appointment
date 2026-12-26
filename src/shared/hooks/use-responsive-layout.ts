@@ -34,7 +34,7 @@ export function useResponsiveLayout(): ResponsiveLayout {
   const isDesktop = width >= Breakpoints.desktop;
   const isTablet = !isMobile && !isDesktop;
   const isDesktopWeb = isWeb && isDesktop;
-  const horizontalPadding = isDesktopWeb ? Spacing.xxxl : isMobile ? Spacing.lg : Spacing.xxl;
+  const horizontalPadding = width >= 1280 ? Spacing.xxxl : isMobile ? Spacing.lg : Spacing.xxl;
   const gridColumns: 1 | 2 | 3 = isDesktop ? 3 : isTablet ? 2 : 1;
 
   return {

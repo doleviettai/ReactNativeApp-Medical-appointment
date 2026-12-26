@@ -14,7 +14,7 @@ export const STATUS_META: Record<
   AppointmentStatus,
   { label: string; tone: StatusTone; color: string; bg: string; text: string }
 > = {
-  pending: { label: 'Chờ duyệt', tone: 'warning', color: '#C97A10', bg: '#FEF5E7', text: '#945706' },
+  pending: { label: 'Chờ xác nhận', tone: 'warning', color: '#C97A10', bg: '#FEF5E7', text: '#945706' },
   confirmed: { label: 'Đã xác nhận', tone: 'success', color: '#0E8A5F', bg: '#E7F7F0', text: '#0A6646' },
   completed: { label: 'Hoàn thành', tone: 'neutral', color: '#5A6F7D', bg: '#EEF3F6', text: '#3E525F' },
   cancelled: { label: 'Đã hủy', tone: 'danger', color: '#C93B3B', bg: '#FDECEC', text: '#9E2626' },
@@ -25,8 +25,8 @@ export const DOCTOR_STAGE_META: Record<
   DoctorStage,
   { label: string; tone: StatusTone; color: string; bg: string; text: string }
 > = {
-  pending: { ...STATUS_META.pending, label: 'Chờ xác nhận' },
-  confirmed: { ...STATUS_META.confirmed, label: 'Sắp khám' },
+  pending: STATUS_META.pending,
+  confirmed: STATUS_META.confirmed,
   waiting: { label: 'Đã đến · Chờ khám', tone: 'info', color: '#0284C7', bg: '#E6F4FE', text: '#0369A1' },
   ongoing: { label: 'Đang khám', tone: 'info', color: '#0B7A75', bg: '#E6F4F3', text: '#075955' },
   completed: STATUS_META.completed,
@@ -143,6 +143,14 @@ export const ERROR_MESSAGE: Record<AppErrorCode, { title: string; description: s
   PRESCRIPTION_SCHEDULE_INCOMPLETE: {
     title: 'Đơn thuốc chưa có giờ uống cụ thể',
     description: 'Bác sĩ chưa kê rõ các khung giờ uống thuốc nên hệ thống không tự suy đoán lịch nhắc.',
+  },
+  INDOOR_VERSION_LOCKED: {
+    title: 'Phiên bản sơ đồ đang khóa',
+    description: 'Không thể chỉnh sửa trực tiếp sơ đồ đã xuất bản hoặc lưu trữ. Hãy tạo bản nháp mới.',
+  },
+  INDOOR_MAP_INVALID: {
+    title: 'Sơ đồ chưa hợp lệ để xuất bản',
+    description: 'Sơ đồ còn lỗi định tuyến hoặc phòng chưa hợp lệ. Hãy kiểm tra danh sách lỗi trước khi xuất bản.',
   },
   NETWORK_ERROR: {
     title: 'Mất kết nối mạng',

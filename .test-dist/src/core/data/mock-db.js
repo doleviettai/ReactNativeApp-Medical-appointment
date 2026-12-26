@@ -9,6 +9,7 @@ exports.createMockDb = createMockDb;
  */
 const appointment_rules_1 = require("../domain/appointment-rules");
 const format_1 = require("../utils/format");
+const indoor_seed_1 = require("./indoor-seed");
 exports.DEMO_ACCOUNTS = {
     patient: { email: 'benhnhan@cliniccare.vn', password: 'cliniccare123' },
     doctor: { email: 'bacsi@cliniccare.vn', password: 'cliniccare123' },
@@ -123,6 +124,8 @@ function createMockDb(now = new Date()) {
             id: 'b1',
             name: 'ClinicCare Quận 1 (Trụ sở chính)',
             address: '125 Nguyễn Trãi, Phường Bến Thành, Quận 1, TP. Hồ Chí Minh',
+            city: 'TP. Hồ Chí Minh',
+            district: 'Quận 1',
             latitude: 10.7719,
             longitude: 106.6938,
             phone: '028 3822 1001',
@@ -130,6 +133,8 @@ function createMockDb(now = new Date()) {
             operating_hours: '07:30 - 18:00 (Thứ 2 - Thứ 7)',
             contact_email: 'q1@cliniccare.vn',
             is_active: true,
+            location_version: 1,
+            updated_by: 'u-admin',
             created_at: stamp(24 * 365),
             updated_at: stamp(24 * 10),
         },
@@ -137,6 +142,8 @@ function createMockDb(now = new Date()) {
             id: 'b2',
             name: 'ClinicCare Quận 3',
             address: '240 Võ Văn Tần, Phường 5, Quận 3, TP. Hồ Chí Minh',
+            city: 'TP. Hồ Chí Minh',
+            district: 'Quận 3',
             latitude: 10.7756,
             longitude: 106.6872,
             phone: '028 3930 2002',
@@ -144,6 +151,8 @@ function createMockDb(now = new Date()) {
             operating_hours: '08:00 - 17:30 (Thứ 2 - Thứ 7)',
             contact_email: 'q3@cliniccare.vn',
             is_active: true,
+            location_version: 1,
+            updated_by: 'u-admin',
             created_at: stamp(24 * 300),
             updated_at: stamp(24 * 10),
         },
@@ -151,6 +160,8 @@ function createMockDb(now = new Date()) {
             id: 'b3',
             name: 'ClinicCare Thủ Đức',
             address: '18 Võ Văn Ngân, Phường Trường Thọ, TP. Thủ Đức, TP. Hồ Chí Minh',
+            city: 'TP. Hồ Chí Minh',
+            district: 'TP. Thủ Đức',
             latitude: 10.8505,
             longitude: 106.7623,
             phone: '028 3722 3003',
@@ -158,6 +169,8 @@ function createMockDb(now = new Date()) {
             operating_hours: '07:30 - 17:00 (Thứ 2 - Chủ nhật)',
             contact_email: 'thuduc@cliniccare.vn',
             is_active: true,
+            location_version: 1,
+            updated_by: 'u-admin',
             created_at: stamp(24 * 200),
             updated_at: stamp(24 * 5),
         },
@@ -525,6 +538,8 @@ function createMockDb(now = new Date()) {
         patientRiskFlagHistory: [],
         notifications: [],
         auditLogs: [],
+        branchLocationHistory: [],
+        indoor: (0, indoor_seed_1.createInitialIndoorDb)(now),
         idempotencyKeys: {},
         passwords: {
             'u-p1': exports.DEMO_ACCOUNTS.patient.password,

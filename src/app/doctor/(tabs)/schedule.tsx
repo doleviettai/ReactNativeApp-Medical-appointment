@@ -8,9 +8,9 @@ import { ERROR_MESSAGE } from '@/shared/i18n/vi';
 import { useSession } from '@/shared/session/session';
 import { Button } from '@/shared/ui/button';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
+import { PageHeader } from '@/shared/ui/page-header';
 import { Screen, ScreenFallback } from '@/shared/ui/screen';
 import { SlotBoard } from '@/shared/ui/slot-board';
-import { ThemedText } from '@/shared/ui/themed-text';
 import { useToast } from '@/shared/ui/toast';
 
 /** Web: doctor ScheduleView. The calendar grid becomes day sections of slot chips. */
@@ -25,9 +25,11 @@ export default function DoctorScheduleScreen() {
 
   return (
     <Screen scroll>
-      <ThemedText type="small" themeColor="textSecondary">
-        Chạm vào khung giờ trống để xóa, chạm vào khung đã đặt để xem lịch hẹn.
-      </ThemedText>
+      <PageHeader
+        title="Lịch làm việc"
+        subtitle="Chạm vào khung giờ trống để xóa, chạm vào khung đã đặt để xem lịch hẹn."
+        action={<Button title="Tạo khung giờ" icon="add" onPress={() => router.push('/doctor/slot-generator')} />}
+      />
       <SlotBoard
         slots={data.slots}
         appointments={data.appointments}
@@ -35,7 +37,6 @@ export default function DoctorScheduleScreen() {
         onOpenAppointment={(id) => router.push({ pathname: '/doctor/appointment/[id]', params: { id } })}
         onPressFree={setDeleting}
         info={(m) => toast({ tone: 'info', title: 'Khung giờ bị khóa', description: m })}
-        actions={<Button title="Tạo khung giờ" icon="add" size="sm" onPress={() => router.push('/doctor/slot-generator')} />}
       />
       <ConfirmDialog
         open={!!deleting}

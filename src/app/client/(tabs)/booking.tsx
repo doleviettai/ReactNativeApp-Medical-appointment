@@ -27,7 +27,7 @@ import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
 import { FilterChip } from '@/shared/ui/chip';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
-import { EmptyState, Notice, Skeleton, SkeletonList } from '@/shared/ui/feedback';
+import { EmptyState, ErrorState, Notice, Skeleton, SkeletonList } from '@/shared/ui/feedback';
 import { Icon } from '@/shared/ui/icon';
 import { Divider } from '@/shared/ui/misc';
 import { Screen, useListContentStyle } from '@/shared/ui/screen';
@@ -57,7 +57,8 @@ export default function BookingScreen() {
   const params = useLocalSearchParams<{ doctorId?: string }>();
   const theme = useTheme();
   const toast = useToast();
-  const { isDesktop } = useResponsiveLayout();
+  const { width, isDesktop } = useResponsiveLayout();
+  const desktopSummaryWidth = width >= 1200 ? 360 : 316;
   const contentStyle = useListContentStyle();
   const { user } = useSession();
   const { isOnline, enqueueMutation } = useOffline();
@@ -221,7 +222,7 @@ export default function BookingScreen() {
 
   // Desktop persistent right-hand booking summary panel
   const renderDesktopSummary = () => (
-    <View style={styles.desktopRight}>
+    <View style={[styles.desktopRight, { width: desktopSummaryWidth }]}>
       <Card style={styles.summary} accent={theme.primary}>
         <ThemedText type="subtitle">Tóm tắt lịch hẹn</ThemedText>
         <Divider />
@@ -323,6 +324,7 @@ export default function BookingScreen() {
         </View>
         <ThemedText type="heading">Chọn bác sĩ ({list.length})</ThemedText>
         {doctors.loading && !doctors.data ? <SkeletonList count={3} height={96} /> : null}
+        {doctors.error && !doctors.data ? <ErrorState onRetry={doctors.reload} /> : null}
       </View>
     );
 
@@ -420,6 +422,8 @@ export default function BookingScreen() {
           <ThemedText type="heading">Chọn giờ khám · {longDate(date)}</ThemedText>
           {slots.loading && !slots.data ? (
             <Skeleton height={140} radius={Radius.md} />
+          ) : slots.error && !slots.data ? (
+            <ErrorState onRetry={slots.reload} description="Không tải được khung giờ khám." />
           ) : free === 0 ? (
             <EmptyState
               icon="time-outline"

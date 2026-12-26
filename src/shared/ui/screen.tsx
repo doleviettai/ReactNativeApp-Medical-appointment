@@ -44,13 +44,13 @@ export function Screen({
   style,
   contentStyle,
 }: ScreenProps) {
-  const { horizontalPadding, isDesktopWeb } = useResponsiveLayout();
+  const { horizontalPadding, isDesktop } = useResponsiveLayout();
   const maxWidth = narrow ? MaxFormWidth : MaxContentWidth;
 
   return (
     <ThemedView style={styles.root}>
       <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <SafeAreaView edges={isDesktopWeb ? [] : edges} style={[styles.safeFull, style]}>
+        <SafeAreaView edges={isDesktop ? [] : edges} style={[styles.safeFull, style]}>
           {scroll ? (
             <ScrollView
               style={styles.root}
@@ -113,6 +113,9 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
   },
 });
+
+/** Standard design-system alias for Screen. */
+export const ScreenContainer = Screen;
 
 /** Loading skeleton or error state for a screen whose query has no data yet. */
 export function ScreenFallback({ error, onRetry, count = 4 }: { error: unknown; onRetry: () => void; count?: number }) {

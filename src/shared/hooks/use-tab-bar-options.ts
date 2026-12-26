@@ -15,11 +15,11 @@ export function useTabBarOptions() {
   const theme = useTheme();
   const { scale } = useTextScale();
   const { bottom } = useSafeAreaInsets();
-  const { isDesktopWeb } = useResponsiveLayout();
+  const { isDesktop } = useResponsiveLayout();
   const fontSize = Math.round(12 * scale);
   const lineHeight = Math.round(fontSize * 1.35);
 
-  if (isDesktopWeb) {
+  if (isDesktop) {
     return {
       headerShown: false,
       tabBarStyle: { display: 'none' as const },

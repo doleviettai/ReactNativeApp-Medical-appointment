@@ -41,7 +41,7 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-    "test": "tsc -p tsconfig.test.json && node --test .test-dist/tests/advanced-features.test.js"
+    "test": "tsc -p tsconfig.test.json && node --test .test-dist/tests/advanced-features.test.js .test-dist/tests/clinic-location.test.js .test-dist/tests/indoor-navigation.test.js .test-dist/tests/gps-geolocation.test.js"
   },
   "private": true
 }

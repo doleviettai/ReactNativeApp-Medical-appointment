@@ -13,6 +13,7 @@ const CLIENT_SIDEBAR_ITEMS: SidebarNavItem[] = [
   { href: '/client/specialties', match: '/client/specialties', label: 'Chuyên khoa', icon: 'layers-outline' },
   { href: '/client/medications', match: '/client/medications', label: 'Đơn thuốc & Nhắc lịch', icon: 'medkit-outline' },
   { href: '/client/branches', match: '/client/branches', label: 'Chi nhánh & Bản đồ', icon: 'map-outline' },
+  { href: '/client/indoor-nav', match: '/client/indoor-nav', label: 'Tìm phòng nội viện', icon: 'compass-outline' },
   { href: '/client/profile', match: '/client/profile', label: 'Tài khoản', icon: 'person-circle-outline' },
 ];
 
@@ -23,7 +24,7 @@ const CLIENT_SIDEBAR_ITEMS: SidebarNavItem[] = [
  */
 export default function ClientLayout() {
   const theme = useTheme();
-  const { isDesktopWeb } = useResponsiveLayout();
+  const { isDesktop } = useResponsiveLayout();
   return (
     <TextScaleProvider initial={1.15}>
       <DesktopShell portalLabel="Cổng Bệnh nhân" items={CLIENT_SIDEBAR_ITEMS}>
@@ -37,12 +38,13 @@ export default function ClientLayout() {
             contentStyle: { backgroundColor: theme.background },
           }}>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-          <Stack.Screen name="doctors" options={{ title: 'Danh sách bác sĩ', headerShown: !isDesktopWeb }} />
-          <Stack.Screen name="specialties" options={{ title: 'Các chuyên khoa', headerShown: !isDesktopWeb }} />
+          <Stack.Screen name="doctors" options={{ title: 'Danh sách bác sĩ', headerShown: !isDesktop }} />
+          <Stack.Screen name="specialties" options={{ title: 'Các chuyên khoa', headerShown: !isDesktop }} />
           <Stack.Screen name="doctor/[id]" options={{ title: 'Thông tin bác sĩ' }} />
-          <Stack.Screen name="branches" options={{ title: 'Chi nhánh & Chỉ đường', headerShown: !isDesktopWeb }} />
+          <Stack.Screen name="branches" options={{ title: 'Chi nhánh & Chỉ đường', headerShown: !isDesktop }} />
+          <Stack.Screen name="indoor-nav" options={{ title: 'Tìm phòng & Chỉ đường nội viện', headerShown: !isDesktop }} />
           <Stack.Screen name="navigate" options={{ title: 'Dẫn đường đến phòng khám' }} />
-          <Stack.Screen name="medications" options={{ title: 'Đơn thuốc & Nhắc uống thuốc', headerShown: !isDesktopWeb }} />
+          <Stack.Screen name="medications" options={{ title: 'Đơn thuốc & Nhắc uống thuốc', headerShown: !isDesktop }} />
         </Stack>
       </DesktopShell>
     </TextScaleProvider>

@@ -1,12 +1,13 @@
 import { router, usePathname, type Href } from 'expo-router';
-import type { ReactNode } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useState, type ReactNode } from 'react';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
 import { useSession } from '@/shared/session/session';
 import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Avatar } from '@/shared/ui/avatar';
+import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { Icon, type IconName } from '@/shared/ui/icon';
 import { ThemedText } from '@/shared/ui/themed-text';
 
@@ -27,17 +28,18 @@ type DesktopShellProps = {
 };
 
 /**
- * Persistent left Sidebar + clean Top Header for Desktop Web (>= 1024px).
- * On iOS, Android, and Mobile/Tablet viewports (< 1024px), renders `children` directly
- * so native Bottom Tabs and Stack headers remain 100% intact.
+ * Persistent left Sidebar + clean Top Header for Desktop viewports (>= 1024px).
+ * On Mobile & Tablet viewports (< 1024px, including mobile web), renders `children` directly
+ * so Bottom Tabs and Stack headers remain active.
  */
 export function DesktopShell({ portalLabel, items, children }: DesktopShellProps) {
-  const { isDesktopWeb } = useResponsiveLayout();
+  const { isDesktop, isWeb } = useResponsiveLayout();
   const theme = useTheme();
   const pathname = usePathname();
   const { user, signOut } = useSession();
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
 
-  if (!isDesktopWeb) {
+  if (!isDesktop) {
     return <>{children}</>;
   }
 
@@ -75,14 +77,14 @@ export function DesktopShell({ portalLabel, items, children }: DesktopShellProps
                 onPress={() => router.navigate(item.href)}
                 style={({ pressed, hovered }) => [
                   styles.navItem,
-                  Platform.OS === 'web' && styles.pointer,
+                  isWeb && styles.pointer,
                   active && { backgroundColor: theme.primarySoft },
-                  !active && hovered && { backgroundColor: theme.surfaceSubtle },
+                  !active && isWeb && hovered && { backgroundColor: theme.surfaceSubtle },
                   pressed && { opacity: 0.85 },
                 ]}>
                 <Icon name={item.icon} size={20} color={active ? 'primary' : 'textSecondary'} />
                 <ThemedText
-                  type={active ? 'label' : 'default'}
+                  type={active ? 'label' : 'small'}
                   themeColor={active ? 'primary' : 'textSecondary'}
                   style={styles.flex}
                   numberOfLines={1}>
@@ -108,7 +110,7 @@ export function DesktopShell({ portalLabel, items, children }: DesktopShellProps
                 <ThemedText type="smallBold" numberOfLines={1}>
                   {user.full_name}
                 </ThemedText>
-                <ThemedText type="caption" themeColor="textTertiary" numberOfLines={1}>
+                <ThemedText type="caption" themeColor="textSecondary" numberOfLines={1}>
                   {user.email}
                 </ThemedText>
               </View>
@@ -116,15 +118,15 @@ export function DesktopShell({ portalLabel, items, children }: DesktopShellProps
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Đăng xuất"
-              onPress={signOut}
+              onPress={() => setConfirmSignOut(true)}
               style={({ pressed, hovered }) => [
                 styles.signOutBtn,
-                Platform.OS === 'web' && styles.pointer,
-                { borderColor: theme.border, backgroundColor: hovered ? theme.dangerSoft : theme.surface },
+                isWeb && styles.pointer,
+                { borderColor: theme.border, backgroundColor: isWeb && hovered ? theme.dangerSoft : theme.surface },
                 pressed && { opacity: 0.85 },
               ]}>
-              <Icon name="log-out-outline" size={16} color="danger" />
-              <ThemedText type="smallBold" themeColor="danger">
+              <Icon name="log-out-outline" size={16} color="dangerText" />
+              <ThemedText type="smallBold" themeColor="dangerText">
                 Đăng xuất
               </ThemedText>
             </Pressable>
@@ -138,12 +140,25 @@ export function DesktopShell({ portalLabel, items, children }: DesktopShellProps
           <ThemedText type="subtitle" numberOfLines={1}>
             {activeItem?.label ?? portalLabel}
           </ThemedText>
-          <ThemedText type="caption" themeColor="textTertiary">
+          <ThemedText type="caption" themeColor="textSecondary">
             {portalLabel}
           </ThemedText>
         </View>
         <View style={styles.contentHost}>{children}</View>
       </View>
+
+      <ConfirmDialog
+        open={confirmSignOut}
+        title="Đăng xuất?"
+        message="Bạn sẽ cần đăng nhập lại để tiếp tục sử dụng ClinicCare."
+        confirmLabel="Đăng xuất"
+        tone="danger"
+        onClose={() => setConfirmSignOut(false)}
+        onConfirm={() => {
+          setConfirmSignOut(false);
+          signOut();
+        }}
+      />
     </View>
   );
 }
@@ -151,7 +166,7 @@ export function DesktopShell({ portalLabel, items, children }: DesktopShellProps
 const styles = StyleSheet.create({
   shell: { flex: 1, flexDirection: 'row' },
   sidebar: {
-    width: 272,
+    width: 248,
     borderRightWidth: 1,
     justifyContent: 'space-between',
   },
@@ -164,9 +179,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   brandMark: {
-    width: 38,
-    height: 38,
-    borderRadius: Radius.md,
+    width: 36,
+    height: 36,
+    borderRadius: Radius.sm,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
@@ -181,7 +196,7 @@ const styles = StyleSheet.create({
     gap: Spacing.md,
     minHeight: 44,
     paddingHorizontal: Spacing.md,
-    borderRadius: Radius.md,
+    borderRadius: Radius.sm,
     borderCurve: 'continuous',
   },
   badge: {
@@ -207,8 +222,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: Spacing.sm,
-    minHeight: 40,
-    borderRadius: Radius.md,
+    minHeight: 44,
+    borderRadius: Radius.sm,
     borderCurve: 'continuous',
     borderWidth: 1,
   },
@@ -216,13 +231,13 @@ const styles = StyleSheet.create({
   topBar: {
     height: 64,
     borderBottomWidth: 1,
-    paddingHorizontal: Spacing.xxxl,
+    paddingHorizontal: Spacing.xxl,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: Spacing.md,
   },
-  contentHost: { flex: 1 },
-  flex: { flex: 1 },
+  contentHost: { flex: 1, minWidth: 0 },
+  flex: { flex: 1, minWidth: 0 },
   pointer: { cursor: 'pointer' },
 });

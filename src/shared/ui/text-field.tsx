@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Pressable, StyleSheet, TextInput, View, type TextInputProps } from 'react-native';
+import { Platform, Pressable, StyleSheet, TextInput, View, type TextInputProps } from 'react-native';
 
-import { Fonts, MinTouchTarget, Radius, Spacing } from '@/shared/theme/theme';
+import { Fonts, MinTouchTarget, Radius, Spacing, Typography } from '@/shared/theme/theme';
 import { useTextScale } from '@/shared/theme/text-scale';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Icon, type IconName } from '@/shared/ui/icon';
@@ -17,7 +17,7 @@ export type TextFieldProps = TextInputProps & {
   password?: boolean;
 };
 
-/** Label + input + hint/error with clear focus border and >= 44pt touch height. */
+/** Label + input + hint/error with clear focus ring, 8px radius, and >= 44pt touch height. */
 export function TextField({
   label,
   required,
@@ -35,6 +35,7 @@ export function TextField({
   const [focused, setFocused] = useState(false);
   const [hidden, setHidden] = useState(true);
   const borderColor = error ? theme.danger : focused ? theme.primary : theme.border;
+  const isWeb = Platform.OS === 'web';
 
   return (
     <View style={styles.field}>
@@ -57,9 +58,13 @@ export function TextField({
             borderColor,
             borderWidth: focused || error ? 1.5 : 1,
             backgroundColor: editable ? theme.surface : theme.surfaceSubtle,
+            boxShadow:
+              isWeb && focused
+                ? `0 0 0 3px ${error ? theme.dangerSoft : theme.primarySoft}`
+                : undefined,
           },
         ]}>
-        {icon ? <Icon name={icon} size={18} color={focused ? 'primary' : 'textTertiary'} /> : null}
+        {icon ? <Icon name={icon} size={18} color={error ? 'danger' : focused ? 'primary' : 'textTertiary'} /> : null}
         <TextInput
           accessibilityLabel={label ?? rest.placeholder}
           {...rest}
@@ -76,41 +81,60 @@ export function TextField({
             setFocused(false);
             rest.onBlur?.(e);
           }}
-          style={[styles.input, { color: theme.text, fontSize: 15 * scale }, multiline && styles.multilineInput, style]}
+          style={[
+            styles.input,
+            { color: theme.text, fontSize: Typography.default.fontSize * scale },
+            multiline && styles.multilineInput,
+            style,
+          ]}
         />
         {password ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={hidden ? 'Hiện mật khẩu' : 'Ẩn mật khẩu'}
             onPress={() => setHidden((h) => !h)}
-            hitSlop={10}
-            style={styles.eyeBtn}>
+            hitSlop={8}
+            style={[styles.eyeBtn, isWeb && styles.pointer]}>
             <Icon name={hidden ? 'eye-outline' : 'eye-off-outline'} size={18} color="textTertiary" />
           </Pressable>
         ) : null}
       </View>
-      {error || hint ? (
-        <ThemedText type="small" themeColor={error ? 'danger' : 'textTertiary'} accessibilityLiveRegion="polite">
-          {error || hint}
+      {error ? (
+        <View style={styles.errorRow} accessibilityLiveRegion="polite">
+          <Icon name="alert-circle-outline" size={14} color="dangerText" />
+          <ThemedText type="small" themeColor="dangerText" style={styles.flex}>
+            {error}
+          </ThemedText>
+        </View>
+      ) : hint ? (
+        <ThemedText type="small" themeColor="textSecondary">
+          {hint}
         </ThemedText>
       ) : null}
     </View>
   );
 }
 
+/** Standard design-system alias for TextField. */
+export const Input = TextField;
+export type InputProps = TextFieldProps;
+
 const styles = StyleSheet.create({
-  field: { gap: Spacing.xs + 2 },
+  field: { gap: Spacing.xs },
   box: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.sm,
-    borderRadius: Radius.md,
+    borderRadius: Radius.sm,
     borderCurve: 'continuous',
     paddingHorizontal: Spacing.md,
-    minHeight: MinTouchTarget + 4,
+    minHeight: MinTouchTarget + 2,
   },
   multiline: { alignItems: 'flex-start', paddingVertical: Spacing.sm },
-  input: { flex: 1, fontSize: 15, fontFamily: Fonts.sans, paddingVertical: Spacing.sm },
+  input: { flex: 1, minWidth: 0, fontFamily: Fonts.sans, paddingVertical: Spacing.sm },
   multilineInput: { minHeight: 88 },
-  eyeBtn: { minWidth: 32, minHeight: 32, alignItems: 'center', justifyContent: 'center' },
+  eyeBtn: { minWidth: 36, minHeight: 36, alignItems: 'center', justifyContent: 'center' },
+  errorRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.xs },
+  flex: { flex: 1 },
+  pointer: { cursor: 'pointer' },
 });

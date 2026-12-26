@@ -3,6 +3,7 @@ import { Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { env } from '@/core/config/env';
 import { fmtDate, timeLabel, weekdayOf } from '@/core/utils/format';
+import { useBranches } from '@/features/branches/hooks/use-branches';
 import { usePatientMedications } from '@/features/medications/hooks/use-medications';
 import { usePatientAppointments } from '@/features/patient/hooks/use-patient';
 import { nextAppointment } from '@/features/patient/model/patient-selectors';
@@ -16,9 +17,11 @@ import { useTheme } from '@/shared/theme/use-theme';
 import { Avatar } from '@/shared/ui/avatar';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
-import { Skeleton } from '@/shared/ui/feedback';
+import { ErrorState, Skeleton } from '@/shared/ui/feedback';
 import { Icon, type IconName } from '@/shared/ui/icon';
 import { StatusBadge } from '@/shared/ui/misc';
+import { PageHeader } from '@/shared/ui/page-header';
+import { ResponsiveGrid } from '@/shared/ui/responsive-grid';
 import { Screen } from '@/shared/ui/screen';
 import { SyncStatusBanner } from '@/shared/ui/sync-status-banner';
 import { ThemedText } from '@/shared/ui/themed-text';
@@ -36,18 +39,25 @@ export default function ClientHomeScreen() {
   const { user } = useSession();
   const { isOnline, patientBundle } = useOffline();
   const { data: profile } = useProfile(user?.id ?? '');
-  const { data: appointments, loading } = usePatientAppointments(user?.id);
+  const { data: appointments, loading, error, reload } = usePatientAppointments(user?.id);
   const { data: medsData } = usePatientMedications(user?.id);
+  const { data: liveBranches } = useBranches();
 
   const effectiveAppointments = !isOnline && patientBundle ? patientBundle.upcomingAppointments : appointments;
+  const effectiveBranches = !isOnline && patientBundle ? patientBundle.branches : (liveBranches ?? []);
   const upcoming = effectiveAppointments ? nextAppointment(effectiveAppointments) : null;
+  const upcomingBranch = upcoming
+    ? effectiveBranches.find((b) => b.id === (upcoming.appointment.branch_id ?? upcoming.doctor.doctor.branch_id)) ?? null
+    : null;
   const pendingFollowUp = (!isOnline && patientBundle ? patientBundle.followUps : (medsData?.followUps ?? [])).find(
     (f) => f.status === 'pending',
   );
   const name = (profile?.full_name || user?.full_name || '').trim().split(' ').slice(-1)[0];
 
   const upcomingSection = loading && !appointments ? (
-    <Skeleton height={180} radius={Radius.lg} />
+    <Skeleton height={180} radius={Radius.md} />
+  ) : error && !effectiveAppointments ? (
+    <ErrorState onRetry={reload} description="Không tải được lịch khám sắp tới." />
   ) : upcoming ? (
     <Card
       accent={statusPalette(theme, STATUS_META[upcoming.appointment.status].tone).dot}
@@ -94,6 +104,16 @@ export default function ClientHomeScreen() {
       <ThemedText type="small" themeColor="textSecondary">
         {PATIENT_STATUS_HELP[upcoming.appointment.status]}
       </ThemedText>
+      {upcomingBranch ? (
+        <View style={[styles.scheduleStrip, { backgroundColor: theme.primarySoft, borderColor: theme.borderSubtle }]}>
+          <ThemedText type="smallBold" themeColor="primary">
+            {upcomingBranch.name}
+          </ThemedText>
+          <ThemedText type="caption" themeColor="textSecondary">
+            {upcomingBranch.address}
+          </ThemedText>
+        </View>
+      ) : null}
     </Card>
   ) : (
     <Card style={styles.emptyUpcoming}>
@@ -115,10 +135,10 @@ export default function ClientHomeScreen() {
       style={styles.followUpCard}
       onPress={() => router.push('/client/medications')}
       accessibilityLabel="Xem nhắc tái khám">
-      <View style={styles.rowBetween}>
-        <View style={styles.row}>
+      <View style={styles.followUpHeader}>
+        <View style={styles.followUpTitleRow}>
           <Icon name="alarm-outline" size={18} color="warning" />
-          <ThemedText type="heading" themeColor="warningText">
+          <ThemedText type="heading" themeColor="warningText" style={styles.flex} numberOfLines={2}>
             Nhắc tái khám · {fmtDate(pendingFollowUp.recommended_date)}
           </ThemedText>
         </View>
@@ -150,6 +170,20 @@ export default function ClientHomeScreen() {
   const secondaryRows = (
     <View style={styles.secondaryList}>
       <CompactRow
+        icon="compass-outline"
+        title="Tìm phòng & Chỉ đường nội viện (2D/3D)"
+        subtitle="Bản đồ tòa nhà, tầng, thang máy và quét mã QR vị trí"
+        onPress={() =>
+          router.push({
+            pathname: '/client/indoor-nav',
+            params: {
+              branchId: upcomingBranch?.id ?? 'b1',
+              appointmentId: upcoming?.appointment.id,
+            },
+          })
+        }
+      />
+      <CompactRow
         icon="layers-outline"
         title="Danh mục chuyên khoa"
         subtitle="Tìm bác sĩ theo từng chuyên khoa"
@@ -168,14 +202,13 @@ export default function ClientHomeScreen() {
 
   const quickServices = (
     <View style={styles.section}>
-      <ThemedText type="heading">Tiện ích khám bệnh</ThemedText>
-      <View style={styles.grid}>
+      <ThemedText type="subtitle">Tiện ích khám bệnh</ThemedText>
+      <ResponsiveGrid mobileColumns={2} tabletColumns={2} desktopColumns={4} gap={Spacing.md}>
         <ServiceTile
           icon="people-outline"
           tone="info"
           title="Đội ngũ bác sĩ"
           subtitle="Chuyên khoa & giá khám"
-          isDesktop={isDesktop}
           onPress={() => router.push('/client/doctors')}
         />
         <ServiceTile
@@ -183,7 +216,6 @@ export default function ClientHomeScreen() {
           tone="success"
           title="Lịch hẹn của tôi"
           subtitle="Theo dõi & check-in QR"
-          isDesktop={isDesktop}
           onPress={() => router.navigate('/client/appointments')}
         />
         <ServiceTile
@@ -191,7 +223,6 @@ export default function ClientHomeScreen() {
           tone="purple"
           title="Đơn thuốc"
           subtitle="Nhắc uống & tái khám"
-          isDesktop={isDesktop}
           onPress={() => router.push('/client/medications')}
         />
         <ServiceTile
@@ -199,10 +230,9 @@ export default function ClientHomeScreen() {
           tone="warning"
           title="Chi nhánh"
           subtitle="Bản đồ & chỉ đường"
-          isDesktop={isDesktop}
           onPress={() => router.push('/client/branches')}
         />
-      </View>
+      </ResponsiveGrid>
     </View>
   );
 
@@ -211,10 +241,11 @@ export default function ClientHomeScreen() {
       {/* Top Row: Greeting + Sync Status */}
       {isDesktop ? (
         <View style={styles.desktopTopRow}>
-          <View style={styles.greeting}>
-            <ThemedText type="title">Xin chào{name ? `, ${name}` : ''}</ThemedText>
-            <ThemedText themeColor="textSecondary">Chăm sóc sức khỏe chủ động cùng ClinicCare</ThemedText>
-          </View>
+          <PageHeader
+            title={`Xin chào${name ? `, ${name}` : ''}`}
+            subtitle="Chăm sóc sức khỏe chủ động cùng ClinicCare"
+            style={styles.flex}
+          />
           <View style={styles.desktopSyncWrap}>
             <SyncStatusBanner />
           </View>
@@ -222,10 +253,10 @@ export default function ClientHomeScreen() {
       ) : (
         <>
           <SyncStatusBanner />
-          <View style={styles.greeting}>
-            <ThemedText type="title">Xin chào{name ? `, ${name}` : ''}</ThemedText>
-            <ThemedText themeColor="textSecondary">Chăm sóc sức khỏe chủ động cùng ClinicCare</ThemedText>
-          </View>
+          <PageHeader
+            title={`Xin chào${name ? `, ${name}` : ''}`}
+            subtitle="Chăm sóc sức khỏe chủ động cùng ClinicCare"
+          />
         </>
       )}
 
@@ -274,14 +305,12 @@ function ServiceTile({
   tone,
   title,
   subtitle,
-  isDesktop,
   onPress,
 }: {
   icon: IconName;
   tone: StatusTone;
   title: string;
   subtitle: string;
-  isDesktop: boolean;
   onPress: () => void;
 }) {
   const theme = useTheme();
@@ -294,7 +323,6 @@ function ServiceTile({
       onPress={onPress}
       style={({ pressed, hovered }) => [
         styles.tile,
-        isDesktop ? styles.tileDesktop : styles.tileCompact,
         Platform.OS === 'web' && styles.pointer,
         {
           backgroundColor: theme.surface,
@@ -384,8 +412,9 @@ const styles = StyleSheet.create({
     gap: Spacing.md,
     minWidth: 0,
   },
-  greeting: { gap: Spacing.xs, flex: 1 },
   followUpCard: { gap: Spacing.sm },
+  followUpHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.sm },
+  followUpTitleRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: Spacing.sm },
   upcomingCard: { gap: Spacing.md },
   emptyUpcoming: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
   emptyIcon: {
@@ -408,23 +437,20 @@ const styles = StyleSheet.create({
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.sm, flexWrap: 'wrap' },
   row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm },
   section: { gap: Spacing.md },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.md },
   tile: {
-    flexGrow: 1,
+    flex: 1,
     minHeight: 112,
     padding: Spacing.lg,
-    borderRadius: Radius.lg,
+    borderRadius: Radius.md,
     borderCurve: 'continuous',
     borderWidth: 1,
     gap: Spacing.md,
     justifyContent: 'space-between',
   },
-  tileCompact: { flexBasis: '46%' },
-  tileDesktop: { flexBasis: '22%' },
   tileIcon: {
     width: 44,
     height: 44,
-    borderRadius: Radius.md,
+    borderRadius: Radius.sm,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
@@ -438,7 +464,7 @@ const styles = StyleSheet.create({
     minHeight: 60,
     paddingHorizontal: Spacing.lg,
     paddingVertical: Spacing.md,
-    borderRadius: Radius.lg,
+    borderRadius: Radius.md,
     borderCurve: 'continuous',
     borderWidth: 1,
   },

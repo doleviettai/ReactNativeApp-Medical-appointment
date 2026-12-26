@@ -19,10 +19,16 @@ export default function LoginScreen() {
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [emailError, setEmailError] = useState('');
+  const [passwordError, setPasswordError] = useState('');
 
   async function submit() {
-    if (!isEmail(email) || !password) {
-      setError('Nhập email hợp lệ và mật khẩu.');
+    const nextEmailError = !isEmail(email) ? 'Nhập địa chỉ email hợp lệ.' : '';
+    const nextPasswordError = !password ? 'Vui lòng nhập mật khẩu.' : '';
+    setEmailError(nextEmailError);
+    setPasswordError(nextPasswordError);
+    if (nextEmailError || nextPasswordError) {
+      setError('');
       return;
     }
     setSubmitting(true);
@@ -40,6 +46,8 @@ export default function LoginScreen() {
     setEmail(account.email);
     setPassword(account.password);
     setError('');
+    setEmailError('');
+    setPasswordError('');
   }
 
   return (
@@ -51,7 +59,11 @@ export default function LoginScreen() {
           icon="mail-outline"
           placeholder="ban@email.com"
           value={email}
-          onChangeText={setEmail}
+          onChangeText={(v) => {
+            setEmail(v);
+            if (emailError) setEmailError('');
+          }}
+          error={emailError}
           keyboardType="email-address"
           autoCapitalize="none"
           autoComplete="email"
@@ -65,7 +77,11 @@ export default function LoginScreen() {
           placeholder="Nhập mật khẩu của bạn"
           password
           value={password}
-          onChangeText={setPassword}
+          onChangeText={(v) => {
+            setPassword(v);
+            if (passwordError) setPasswordError('');
+          }}
+          error={passwordError}
           autoComplete="current-password"
           returnKeyType="go"
           onSubmitEditing={submit}
