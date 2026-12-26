@@ -2,8 +2,11 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { FlatList, RefreshControl, StyleSheet, View } from 'react-native';
 
+import { feePaid, FREE_CANCEL_HOURS, refundsOnCancel } from '@/core/domain/payment-rules';
 import type { AppointmentView } from '@/core/domain/types';
-import { fmtDate, timeLabel } from '@/core/utils/format';
+import { fmtDate, fmtVND, timeLabel } from '@/core/utils/format';
+import { usePatientBilling } from '@/features/billing/hooks/use-billing';
+import { VisitPayment } from '@/features/billing/ui/visit-payment';
 import { useCancelAppointment, usePatientAppointments } from '@/features/patient/hooks/use-patient';
 import { splitAppointments } from '@/features/patient/model/patient-selectors';
 import { PatientAppointmentCard } from '@/features/patient/ui/appointment-card';
@@ -14,7 +17,7 @@ import { useSession } from '@/shared/session/session';
 import { Spacing } from '@/shared/theme/theme';
 import { Button } from '@/shared/ui/button';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
-import { EmptyState, ErrorState, SkeletonList } from '@/shared/ui/feedback';
+import { EmptyState, ErrorState, Notice, SkeletonList } from '@/shared/ui/feedback';
 import { PageHeader } from '@/shared/ui/page-header';
 import { Screen, useListContentStyle } from '@/shared/ui/screen';
 import { Segmented } from '@/shared/ui/segmented';
@@ -36,6 +39,7 @@ export default function MyAppointmentsScreen() {
   const { data, loading, error, reload } = usePatientAppointments(user?.id);
   const { isOnline, patientBundle, enqueueMutation } = useOffline();
   const cancel = useCancelAppointment();
+  const { data: billing } = usePatientBilling();
   const [group, setGroup] = useState<Group>('upcoming');
   const [cancelling, setCancelling] = useState<AppointmentView | null>(null);
   const [cancelReason, setCancelReason] = useState('');
@@ -43,6 +47,9 @@ export default function MyAppointmentsScreen() {
   const sourceList = !isOnline && patientBundle ? patientBundle.upcomingAppointments : (data ?? []);
   const { upcoming, past } = splitAppointments(sourceList);
   const items = group === 'upcoming' ? upcoming : past;
+
+  const paidFee = cancelling && billing ? feePaid(cancelling.appointment.id, billing.payments) : 0;
+  const refunded = !!cancelling && refundsOnCancel(cancelling.appointment, cancelling.slot, true);
 
   async function confirmCancel() {
     if (!user || !cancelling) return;
@@ -64,7 +71,12 @@ export default function MyAppointmentsScreen() {
     }
     const result = await cancel.run(user.id, cancelling.appointment.id, reasonText);
     if (result.ok) {
-      toast({ tone: 'success', title: 'Đã hủy lịch hẹn', description: 'Bạn có thể đặt lịch khác bất cứ lúc nào.' });
+      toast({
+        tone: 'success',
+        title: 'Đã hủy lịch hẹn',
+        description:
+          paidFee > 0 && refunded ? 'Mở mục Thanh toán để gửi tài khoản nhận tiền hoàn.' : 'Bạn có thể đặt lịch khác bất cứ lúc nào.',
+      });
     } else {
       toast({ tone: 'error', ...ERROR_MESSAGE[result.code] });
     }
@@ -76,6 +88,7 @@ export default function MyAppointmentsScreen() {
     <View style={styles.header}>
       <SyncStatusBanner />
       <PageHeader
+        titleInBar
         title="Lịch hẹn của tôi"
         subtitle="Theo dõi lịch khám sắp tới, mã check-in QR và lịch sử khám"
         action={
@@ -124,7 +137,12 @@ export default function MyAppointmentsScreen() {
           refreshControl={<RefreshControl refreshing={loading} onRefresh={reload} />}
           renderItem={({ item }) => (
             <View style={styles.cell}>
-              <PatientAppointmentCard view={item} isOffline={!isOnline} onCancel={() => setCancelling(item)} />
+              <PatientAppointmentCard
+                view={item}
+                isOffline={!isOnline}
+                onCancel={() => setCancelling(item)}
+                payment={<VisitPayment view={item} billing={isOnline ? billing : undefined} />}
+              />
             </View>
           )}
           ListEmptyComponent={
@@ -167,6 +185,13 @@ export default function MyAppointmentsScreen() {
             </ThemedText>
           ) : undefined
         }>
+        {paidFee > 0 ? (
+          <Notice tone={refunded ? 'success' : 'danger'} title={refunded ? `Bạn được hoàn ${fmtVND(paidFee)}` : `Bạn không được hoàn ${fmtVND(paidFee)}`}>
+            {refunded
+              ? 'Phòng khám sẽ chuyển lại toàn bộ tiền khám đã trả.'
+              : `Chỉ hoàn tiền khi hủy trước giờ khám ít nhất ${FREE_CANCEL_HOURS} giờ. Bạn có thể đổi giờ khám thay vì hủy.`}
+          </Notice>
+        ) : null}
         <TextField
           label="Lý do (không bắt buộc)"
           placeholder="Ví dụ: Có việc bận, muốn đổi ngày khác"

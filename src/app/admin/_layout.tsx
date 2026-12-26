@@ -1,6 +1,9 @@
 import { Stack } from 'expo-router';
 
+import { needsConfirmation } from '@/core/domain/payment-rules';
 import { useAdminSnapshot } from '@/features/admin/hooks/use-admin';
+import { refundsToPay, transfersToCheck } from '@/features/billing/model/billing';
+import { useUnreadCount } from '@/features/notifications/hooks/use-notifications';
 import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
 import { useTheme } from '@/shared/theme/use-theme';
 import { DesktopShell, type SidebarNavItem } from '@/shared/ui/desktop-shell';
@@ -13,17 +16,24 @@ import { DesktopShell, type SidebarNavItem } from '@/shared/ui/desktop-shell';
 export default function AdminLayout() {
   const theme = useTheme();
   const { isDesktop } = useResponsiveLayout();
+  const unread = useUnreadCount();
   const { data } = useAdminSnapshot();
-  const pending = data?.appointments.filter((v) => v.appointment.status === 'pending').length ?? 0;
+  const pending = data?.appointments.filter(needsConfirmation).length ?? 0;
+  const money = data ? transfersToCheck(data).length + refundsToPay(data).length : 0;
 
   const sidebarItems: SidebarNavItem[] = [
     { href: '/admin', match: '/admin', exact: true, label: 'Tổng quan', icon: 'grid-outline' },
     { href: '/admin/appointments', match: '/admin/appointments', label: 'Lịch hẹn', icon: 'calendar-outline', badge: pending },
+    { href: '/admin/check-in', match: '/admin/check-in', label: 'Tiếp nhận bệnh nhân', icon: 'qr-code-outline' },
+    { href: '/admin/cashier', match: '/admin/cashier', label: 'Thu ngân', icon: 'wallet-outline', badge: money },
+    { href: '/admin/notifications', match: '/admin/notifications', label: 'Thông báo', icon: 'notifications-outline', badge: unread },
     { href: '/admin/doctors', match: '/admin/doctors', label: 'Bác sĩ', icon: 'medkit-outline' },
     { href: '/admin/patients', match: '/admin/patients', label: 'Bệnh nhân', icon: 'people-outline' },
     { href: '/admin/slots', match: '/admin/slots', label: 'Khung giờ', icon: 'time-outline' },
     { href: '/admin/doctor-absence', match: '/admin/doctor-absence', label: 'Bác sĩ nghỉ & Điều phối', icon: 'alert-circle-outline' },
     { href: '/admin/specialties', match: '/admin/specialties', label: 'Chuyên khoa', icon: 'layers-outline' },
+    { href: '/admin/services', match: '/admin/services', label: 'Bảng giá dịch vụ', icon: 'pricetags-outline' },
+    { href: '/admin/payment-settings', match: '/admin/payment-settings', label: 'Tài khoản nhận tiền', icon: 'card-outline' },
     { href: '/admin/branches', match: '/admin/branches', label: 'Vị trí phòng khám', icon: 'location-outline' },
     { href: '/admin/indoor-maps', match: '/admin/indoor-maps', label: 'Bản đồ nội viện 2D/3D', icon: 'map-outline' },
     { href: '/admin/accounts', match: '/admin/accounts', label: 'Tài khoản & Vai trò', icon: 'shield-checkmark-outline' },
@@ -44,6 +54,12 @@ export default function AdminLayout() {
           contentStyle: { backgroundColor: theme.background },
         }}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="notifications" options={{ title: 'Thông báo', headerShown: !isDesktop }} />
+        <Stack.Screen name="check-in" options={{ title: 'Tiếp nhận bệnh nhân', headerShown: !isDesktop }} />
+        <Stack.Screen name="cashier" options={{ title: 'Thu ngân', headerShown: !isDesktop }} />
+        <Stack.Screen name="services" options={{ title: 'Bảng giá dịch vụ', headerShown: !isDesktop }} />
+        <Stack.Screen name="service-form" options={{ title: 'Dịch vụ' }} />
+        <Stack.Screen name="payment-settings" options={{ title: 'Tài khoản nhận tiền', headerShown: !isDesktop }} />
         <Stack.Screen name="appointment/[id]" options={{ title: 'Chi tiết lịch hẹn' }} />
         <Stack.Screen name="appointment-new" options={{ title: 'Tạo lịch hẹn' }} />
         <Stack.Screen name="reschedule" options={{ title: 'Đổi lịch hẹn' }} />
@@ -58,7 +74,7 @@ export default function AdminLayout() {
         <Stack.Screen name="specialty-form" options={{ title: 'Chuyên khoa' }} />
         <Stack.Screen name="branches" options={{ title: 'Vị trí phòng khám & Chi nhánh', headerShown: !isDesktop }} />
         <Stack.Screen name="indoor-maps" options={{ title: 'Bản đồ nội viện (2D/3D)', headerShown: !isDesktop }} />
-        <Stack.Screen name="accounts" options={{ title: 'Tài khoản và vai trò', headerShown: !isDesktop }} />
+        <Stack.Screen name="accounts" options={{ title: 'Tài khoản & Vai trò', headerShown: !isDesktop }} />
         <Stack.Screen name="reports" options={{ title: 'Báo cáo', headerShown: !isDesktop }} />
         <Stack.Screen name="no-show-analytics" options={{ title: 'Phân tích No-Show & Rủi ro', headerShown: !isDesktop }} />
         <Stack.Screen name="profile" options={{ title: 'Hồ sơ cá nhân', headerShown: !isDesktop }} />

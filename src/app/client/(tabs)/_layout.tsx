@@ -1,5 +1,6 @@
 import { Tabs } from 'expo-router';
 
+import { NotificationBell } from '@/features/notifications/ui/notification-bell';
 import { useTabBarOptions } from '@/shared/hooks/use-tab-bar-options';
 import { Icon, type IconName } from '@/shared/ui/icon';
 
@@ -17,7 +18,7 @@ const TABS: { name: string; title: string; icon: IconName; active: IconName; hea
 export default function ClientTabs() {
   const options = useTabBarOptions();
   return (
-    <Tabs screenOptions={options}>
+    <Tabs screenOptions={{ ...options, headerRight: () => <NotificationBell href="/client/notifications" /> }}>
       {TABS.map((t) => (
         <Tabs.Screen
           key={t.name}

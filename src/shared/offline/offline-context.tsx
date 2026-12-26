@@ -7,6 +7,7 @@ import {
   fetchPatientOfflineBundle,
 } from '@/core/data/offline-repository';
 import { subscribe as subscribeDb } from '@/core/data/clinic-repository';
+import { refreshRemote } from '@/core/data/remote';
 import type {
   OfflineDoctorBundle,
   OfflinePatientBundle,
@@ -23,7 +24,7 @@ import { useSession } from '@/shared/session/session';
 interface OfflineContextValue {
   /** Effective connectivity state (respects simulated offline mode too). */
   isOnline: boolean;
-  /** Manual offline simulation toggle for testing offline-first behavior. */
+  /** Pretends to be offline; only offered with demo data (see SyncStatusBanner). */
   simulatedOffline: boolean;
   setSimulatedOffline: (offline: boolean) => void;
   syncing: boolean;
@@ -146,6 +147,8 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
         } else {
           setLastSyncedAt(new Date().toISOString());
         }
+      } catch {
+        // No connection or server error: keep the last saved copy; the next trigger syncs again.
       } finally {
         syncInFlightRef.current = false;
         setSyncing(false);
@@ -154,11 +157,18 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     [user],
   );
 
+  // Back online: screens that failed or show old data reload by themselves.
+  const wasOffline = useRef(false);
+  useEffect(() => {
+    if (isOnline && wasOffline.current) refreshRemote();
+    wasOffline.current = !isOnline;
+  }, [isOnline]);
+
   // Auto-sync when connectivity returns or user changes while online
   useEffect(() => {
-    if (user && isOnline) {
-      void syncNow(false);
-    }
+    if (!user || !isOnline) return;
+    const timer = setTimeout(() => void syncNow(false), 0);
+    return () => clearTimeout(timer);
   }, [user, isOnline, syncNow]);
 
   // Schedule automatic retry when deferred items reach their next_retry_at backoff timestamp

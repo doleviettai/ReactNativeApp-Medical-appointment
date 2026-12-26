@@ -13,6 +13,7 @@ import { BarList, ColumnChart, Legend } from '@/shared/ui/bar-chart';
 import { FilterChip } from '@/shared/ui/chip';
 import { EmptyState } from '@/shared/ui/feedback';
 import { Divider } from '@/shared/ui/misc';
+import { ResponsiveGrid } from '@/shared/ui/responsive-grid';
 import { Screen, ScreenFallback } from '@/shared/ui/screen';
 import { StatCard } from '@/shared/ui/stat-card';
 import { ThemedText } from '@/shared/ui/themed-text';
@@ -49,12 +50,12 @@ export default function AdminReportsScreen() {
         ))}
       </View>
 
-      <View style={styles.grid}>
+      <ResponsiveGrid mobileColumns={2} tabletColumns={2} desktopColumns={4} gap={Spacing.md}>
         <StatCard label="Tổng lịch hẹn" value={r.total} icon="calendar-outline" />
         <StatCard label="Hoàn thành" value={r.counts.completed} icon="checkmark-circle-outline" tone="success" hint={fmtPct(r.completionRate)} />
         <StatCard label="Tỷ lệ hủy" value={fmtPct(r.cancelRate)} icon="close-circle-outline" tone="danger" hint={`${r.counts.cancelled} lượt`} />
-        <StatCard label="Doanh thu ước tính" value={fmtCompactVND(r.revenue)} icon="wallet-outline" tone="success" hint="phí khám × lượt hoàn thành" />
-      </View>
+        <StatCard label="Thực thu" value={fmtCompactVND(r.revenue)} icon="wallet-outline" tone="success" hint="khám và dịch vụ, đã trừ tiền hoàn" />
+      </ResponsiveGrid>
 
       {r.total === 0 ? (
         <EmptyState icon="search-outline" title="Không có lịch hẹn trong khoảng thời gian này" description="Chọn khoảng ngày khác để xem báo cáo." />
@@ -79,7 +80,7 @@ export default function AdminReportsScreen() {
             />
           </Section>
 
-          <Section title="Doanh thu ước tính theo bác sĩ" subtitle="Ước tính = phí khám × lượt hoàn thành">
+          <Section title="Thực thu theo bác sĩ" subtitle="Tiền khám và dịch vụ của các lịch trong kỳ, đã trừ tiền hoàn">
             <BarList
               data={[...r.byDoctor]
                 .sort((a, b) => b.revenue - a.revenue)
@@ -87,7 +88,7 @@ export default function AdminReportsScreen() {
             />
           </Section>
 
-          <Section title="Doanh thu ước tính theo chuyên khoa">
+          <Section title="Thực thu theo chuyên khoa">
             <BarList
               color={theme.accent}
               data={[...r.bySpecialty]
@@ -133,7 +134,6 @@ export default function AdminReportsScreen() {
 
 const styles = StyleSheet.create({
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two + 2 },
   gapSm: { gap: Spacing.two },
   between: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   flex: { flex: 1 },

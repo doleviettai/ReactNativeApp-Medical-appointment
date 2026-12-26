@@ -6,7 +6,10 @@ import {
   listPatientAppointments,
   listSlots,
   listSpecialties,
+  listUpcomingSlots,
+  rescheduleByPatient,
 } from '@/core/data/clinic-repository';
+import { getMyQueue } from '@/core/data/check-in-repository';
 import { isSlotBookable } from '@/core/domain/appointment-rules';
 import { addDays, clinicDate } from '@/core/utils/format';
 import { useMutation } from '@/shared/hooks/use-mutation';
@@ -54,3 +57,10 @@ export const usePatientAppointments = (userId: string | undefined) =>
 
 export const useBookAppointment = () => useMutation(bookAppointment);
 export const useCancelAppointment = () => useMutation(cancelByPatient);
+export const useRescheduleAppointment = () => useMutation(rescheduleByPatient);
+
+export const useUpcomingSlots = (doctorId: string) => useQuery(`upcoming-slots:${doctorId}`, () => listUpcomingSlots([doctorId]));
+
+/** Place in today's queue; pass `userId = undefined` when the patient is not waiting. */
+export const useMyQueue = (userId: string | undefined, appointmentId: string) =>
+  useQuery(userId ? `my-queue:${userId}:${appointmentId}` : null, () => getMyQueue(userId!, appointmentId));

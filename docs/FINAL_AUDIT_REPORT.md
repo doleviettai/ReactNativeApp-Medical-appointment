@@ -124,7 +124,7 @@ Vòng audit độc lập lần 2 được thực hiện lại từ đầu trên 
 
 ## F. Các vấn đề chưa thể xử lý (do giới hạn môi trường / thiết bị / hạ tầng ngoài local)
 
-1. **Thiết bị thật iOS/Android & Native Modules**: Dự án hiện chạy trên Expo Go chưa cài native binary (`expo-location`, `expo-notifications`, `expo-speech`, `expo-sqlite`, `expo-secure-store`). GPS thật, thông báo đẩy OS và lưu trữ native cần cài qua `npx expo install` và kiểm thử trên thiết bị/emulator thật (hiện tại Web đã kiểm thử GPS/OSRM/IndexedDB/CSV thực tế, còn adapter native trả về trạng thái trung thực, không giả lập).
+1. **Thiết bị thật iOS/Android & Native Modules**: Các gói native (`expo-location`, `expo-speech`, `expo-notifications`, `expo-sqlite`) đã được cài. GPS và giọng đọc đã chạy thử trên máy ảo Android (26/12/2026), nhưng chưa thử trên điện thoại thật và iPhone.
 2. **Backend Supabase thực tế**: Ứng dụng hiện vận hành bằng in-memory repository (`src/core/data/*`) phản chiếu đúng schema SQL của `supabase/migrations/20261225_001_advanced_features.sql`. Khi kết nối Supabase project thật cần chạy migration SQL lên PostgreSQL và thay thế các hàm repository bằng `@supabase/supabase-js` + Auth/RLS.
 3. **Live Traffic & Production Routing Quota**: Public OSRM (`https://router.project-osrm.org`) không trả dữ liệu kẹt xe trực tiếp (`isLiveTraffic: false`) và có rate limit. Môi trường production nên cấu hình `EXPO_PUBLIC_ROUTING_API_URL` (server OSRM/Mapbox/Google proxy riêng) và `EXPO_PUBLIC_ROUTING_API_KEY`.
 

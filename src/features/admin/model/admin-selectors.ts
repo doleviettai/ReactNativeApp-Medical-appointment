@@ -9,12 +9,14 @@ import {
   inRange,
   pctChange,
   rate,
+  receivedByAppointment,
   revenue,
   statusCounts,
   type StatusCounts,
 } from '@/core/domain/analytics';
 import { isSlotBookable, slotInstant } from '@/core/domain/appointment-rules';
-import type { AppointmentStatus, AppointmentView, DoctorCard, Gender, Profile, Role } from '@/core/domain/types';
+import { collectedBetween, needsConfirmation } from '@/core/domain/payment-rules';
+import type { AppointmentStatus, AppointmentView, DoctorCard, Gender, Payment, Profile, Role } from '@/core/domain/types';
 import { addDays, clinicDate, searchText } from '@/core/utils/format';
 
 const bySlotAsc = (a: AppointmentView, b: AppointmentView) => slotInstant(a.slot) - slotInstant(b.slot);
@@ -33,15 +35,15 @@ export function adminDashboard(snap: AdminSnapshot, now: Date = new Date()) {
   const count = (list: AppointmentView[], statuses: AppointmentStatus[]) =>
     list.filter((v) => statuses.includes(v.appointment.status)).length;
 
-  const pending = all.filter((v) => v.appointment.status === 'pending').sort(bySlotAsc);
+  const pending = all.filter(needsConfirmation).sort(bySlotAsc);
   const createdIn = (fromOffset: number, toOffset: number) =>
     pending.filter((v) => {
       const d = day(v.appointment.created_at);
       return d > addDays(t, fromOffset) && d <= addDays(t, toOffset);
     }).length;
 
-  const cur = between(addDays(t, -13), t);
-  const prev = between(addDays(t, -27), addDays(t, -14));
+  const collected = collectedBetween(snap.payments, addDays(t, -13), t);
+  const collectedBefore = collectedBetween(snap.payments, addDays(t, -27), addDays(t, -14));
   const fillNext = fillRate(snap.slots, t, addDays(t, 6));
   const fillPrev = fillRate(snap.slots, addDays(t, -7), addDays(t, -1));
   const activeDoctors = snap.doctors.filter((d) => d.doctor.is_active).length;
@@ -68,8 +70,8 @@ export function adminDashboard(snap: AdminSnapshot, now: Date = new Date()) {
       patientsTrend: pctChange(patients.length, patientsBefore),
       fill: fillNext.rate,
       fillDelta: (fillNext.rate - fillPrev.rate) * 100,
-      revenue: revenue(cur),
-      revenueTrend: pctChange(revenue(cur), revenue(prev)),
+      revenue: collected,
+      revenueTrend: pctChange(collected, collectedBefore),
     },
     last7: byDay(all, addDays(t, -6), t),
     last7Total: thisWeek.length,
@@ -151,7 +153,9 @@ export function adminActions(v: AppointmentView) {
   const active = a.status === 'pending' || a.status === 'confirmed';
   return {
     confirm: a.status === 'pending',
-    cancel: active && !a.started_at,
+    cancel: active && !a.started_at && !a.awaiting_results_at,
+    checkIn: active && !a.checked_in_at && v.slot.slot_date === clinicDate(),
+    priority: a.status === 'confirmed' && !!a.checked_in_at && !a.started_at,
     reschedule: active && !a.started_at && !a.checked_in_at,
     complete: a.status === 'confirmed',
     noShow: a.status === 'confirmed' && !a.started_at,
@@ -189,7 +193,7 @@ export function filterDoctors(
     .sort((a, b) => a.profile.full_name.localeCompare(b.profile.full_name, 'vi'));
 }
 
-export function doctorStats(views: readonly AppointmentView[]) {
+export function doctorStats(views: readonly AppointmentView[], payments: readonly Payment[]) {
   const c = statusCounts(views);
   return {
     counts: c,
@@ -197,7 +201,7 @@ export function doctorStats(views: readonly AppointmentView[]) {
     completionRate: rate(c.completed, views.length),
     cancelRate: rate(c.cancelled, views.length),
     noShowRate: rate(c.no_show, c.no_show + c.completed),
-    revenue: revenue(views),
+    revenue: revenue(views, receivedByAppointment(payments)),
   };
 }
 
@@ -295,13 +299,14 @@ export interface ReportRow {
 export function buildReport(snap: AdminSnapshot, from: string, to: string) {
   const list = snap.appointments.filter((v) => inRange(v, from, to));
   const counts = statusCounts(list);
+  const received = receivedByAppointment(snap.payments);
   const row = (id: string, name: string, items: AppointmentView[], sub?: string): ReportRow => ({
     id,
     name,
     sub,
     total: items.length,
     counts: statusCounts(items),
-    revenue: revenue(items),
+    revenue: revenue(items, received),
   });
   const byDoctor = snap.doctors
     .map((d) => row(d.doctor.id, d.profile.full_name, list.filter((v) => v.doctor.doctor.id === d.doctor.id), d.specialty?.name))
@@ -319,7 +324,7 @@ export function buildReport(snap: AdminSnapshot, from: string, to: string) {
     list,
     total: list.length,
     counts,
-    revenue: revenue(list),
+    revenue: revenue(list, received),
     completionRate: rate(counts.completed, list.length),
     cancelRate: rate(counts.cancelled, list.length),
     days: from && to && from <= to ? byDay(list, from, to) : [],

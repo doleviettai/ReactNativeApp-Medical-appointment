@@ -25,6 +25,7 @@ import {
 } from '../domain/navigation-rules';
 import type { AppNotification, Branch, BranchLocationHistory } from '../domain/types';
 import { AppError } from '../errors';
+import { isRemote, rpc, rpcWrite, sync } from './remote';
 import { db, delay, emitChange, enqueueNotification, nowIso, requireAdmin, uid, writeAuditLog } from './store';
 
 export const DEFAULT_NOMINATIM_BASE_URL = 'https://nominatim.openstreetmap.org';
@@ -87,6 +88,8 @@ export function getBranchSyncSnapshot(): BranchSyncSnapshot {
  * Immediately emits change notifications so active Admin/Doctor/Patient views update in real time.
  */
 export function applySyncedBranchSnapshot(snapshot: Partial<BranchSyncSnapshot>): boolean {
+  // The server is the only source of branches; device snapshots exist for the demo data.
+  if (isRemote()) return false;
   let changed = false;
 
   if (Array.isArray(snapshot.branches)) {
@@ -141,7 +144,7 @@ export function applySyncedBranchSnapshot(snapshot: Partial<BranchSyncSnapshot>)
 }
 
 export async function listBranches(filter: BranchFilter = {}): Promise<Branch[]> {
-  await delay(60);
+  await sync(['branches', 'doctors'], 60);
   let allowedBranchIds: Set<string> | null = null;
 
   if (filter.doctorId) {
@@ -171,14 +174,14 @@ export async function listBranches(filter: BranchFilter = {}): Promise<Branch[]>
 }
 
 export async function getBranchById(branchId: string): Promise<Branch | null> {
-  await delay(40);
+  await sync(['branches'], 40);
   const found = db.branches.find((b) => b.id === branchId);
   return found ? { ...found } : null;
 }
 
 /** Returns the centralized branch assigned to a doctor (always reflects Admin's latest coordinates). */
 export async function getBranchForDoctor(userId: string): Promise<Branch | null> {
-  await delay(40);
+  await sync(['branches', 'doctors'], 40);
   const doc = db.doctors.find((d) => d.profile_id === userId || d.id === userId);
   if (!doc?.branch_id) return null;
   const found = db.branches.find((b) => b.id === doc.branch_id);
@@ -187,7 +190,7 @@ export async function getBranchForDoctor(userId: string): Promise<Branch | null>
 
 /** Returns the centralized branch linked to a specific appointment. */
 export async function getBranchForAppointment(appointmentId: string): Promise<Branch | null> {
-  await delay(40);
+  await sync(['branches', 'doctors', 'appointments'], 40);
   const appt = db.appointments.find((a) => a.id === appointmentId);
   if (!appt) return null;
   const doc = db.doctors.find((d) => d.id === appt.doctor_id);
@@ -207,6 +210,10 @@ export async function getBranchForAppointment(appointmentId: string): Promise<Br
  * - Persists and broadcasts realtime update to all connected views/tabs.
  */
 export async function adminSaveBranch(adminId: string, input: BranchSaveInput): Promise<Branch> {
+  if (isRemote()) {
+    const { reason: changeReason, ...branch } = input;
+    return rpcWrite<Branch>('app_admin_save_branch', { p_branch: branch, p_reason: changeReason ?? '' });
+  }
   await delay(120);
   const adminProfile = requireAdmin(adminId);
   const name = input.name.trim();
@@ -354,7 +361,7 @@ export async function adminListBranchLocationHistory(
   adminId: string,
   branchId?: string,
 ): Promise<BranchLocationHistory[]> {
-  await delay(60);
+  await sync(['profiles', 'branchHistory'], 60);
   requireAdmin(adminId);
   return db.branchLocationHistory
     .filter((h) => (branchId ? h.branch_id === branchId : true))
@@ -583,6 +590,7 @@ export async function scheduleTravelReminder(
   etaMinutes: number,
   now: Date = new Date(),
 ): Promise<AppNotification | null> {
+  if (isRemote()) await sync(['appointments']);
   const appt = db.appointments.find((a) => a.id === appointmentId && a.patient_id === userId);
   if (!appt) throw new AppError('NOT_FOUND');
   const slot = db.slots.find((s) => s.id === appt.slot_id);
@@ -590,6 +598,13 @@ export async function scheduleTravelReminder(
 
   const plan = buildTravelReminderPlan(appt, slot, etaMinutes, now);
   if (!plan) return null;
+
+  if (isRemote()) {
+    await rpc('app_create_travel_reminder', { p_appointment_id: Number(appointmentId), p_eta_minutes: Math.round(etaMinutes) });
+    await sync(['notifications']);
+    const saved = db.notifications.find((n) => n.category === 'travel_reminder' && n.dedupe_key.startsWith(`travel-${appointmentId}-`));
+    return saved ? { ...saved } : null;
+  }
 
   const notification = enqueueNotification({
     userId,

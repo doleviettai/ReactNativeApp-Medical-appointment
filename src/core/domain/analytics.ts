@@ -1,9 +1,10 @@
 /**
- * Report/KPI helpers (web: lib/analytics.ts). Work on joined `AppointmentView`s so revenue can use
- * each doctor's fee. "Doanh thu ước tính" = consultation fee × completed visits.
+ * Report/KPI helpers (web: lib/analytics.ts). Work on joined `AppointmentView`s. Revenue is money actually
+ * received for the appointments (fee and services) minus refunds, not fee × visits.
  */
 import { addDays } from '../utils/format';
-import type { AppointmentStatus, AppointmentView, TimeSlot } from './types';
+import { netAmount } from './payment-rules';
+import type { AppointmentStatus, AppointmentView, Payment, TimeSlot } from './types';
 
 export const STATUSES: readonly AppointmentStatus[] = ['pending', 'confirmed', 'completed', 'cancelled', 'no_show'];
 
@@ -24,8 +25,15 @@ export function pctChange(current: number, previous: number): number {
   return ((current - previous) / previous) * 100;
 }
 
-export const revenue = (views: readonly AppointmentView[]) =>
-  views.reduce((sum, v) => sum + (v.appointment.status === 'completed' ? v.doctor.doctor.consultation_fee : 0), 0);
+/** Net money received per appointment id. */
+export function receivedByAppointment(payments: readonly Payment[]): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const p of payments) map.set(p.appointment_id, (map.get(p.appointment_id) ?? 0) + netAmount(p));
+  return map;
+}
+
+export const revenue = (views: readonly AppointmentView[], received: ReadonlyMap<string, number>) =>
+  views.reduce((sum, v) => sum + (received.get(v.appointment.id) ?? 0), 0);
 
 /** Slot date within [from, to] (inclusive, `YYYY-MM-DD`). Empty bounds are open. */
 export const inRange = (v: AppointmentView, from: string, to: string) =>
@@ -70,7 +78,8 @@ export function fillRate(slots: readonly TimeSlot[], from: string, to: string) {
 export function averageDuration(views: readonly AppointmentView[]) {
   const minutes = views
     .map((v) => v.appointment)
-    .filter((a) => a.status === 'completed' && a.started_at && a.completed_at)
+    // A paused examination (waiting for results) has no single duration.
+    .filter((a) => a.status === 'completed' && a.started_at && a.completed_at && !a.awaiting_results_at)
     .map((a) => (Date.parse(a.completed_at!) - Date.parse(a.started_at!)) / 60_000)
     .filter((m) => Number.isFinite(m) && m >= 0);
   return { average: minutes.length ? minutes.reduce((s, m) => s + m, 0) / minutes.length : null, samples: minutes.length };

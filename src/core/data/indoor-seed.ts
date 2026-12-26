@@ -26,6 +26,17 @@ export interface IndoorDbSlice {
   changeHistory: IndoorMapChangeHistory[];
 }
 
+export const createEmptyIndoorDb = (): IndoorDbSlice => ({
+  buildings: [],
+  floors: [],
+  mapVersions: [],
+  objects: [],
+  nodes: [],
+  edges: [],
+  qrLocations: [],
+  changeHistory: [],
+});
+
 function dist(ax: number, ay: number, bx: number, by: number): number {
   return Math.round(Math.hypot(bx - ax, by - ay) * 10) / 10;
 }

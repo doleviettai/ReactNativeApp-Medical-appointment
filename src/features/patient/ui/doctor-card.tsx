@@ -34,7 +34,7 @@ function AvailabilityPill({ availability }: { availability?: DoctorAvailability 
   );
 }
 
-/** Compact, scannable doctor card in "Danh sách bác sĩ": specialty, fee, and live availability at a glance. */
+/** Compact, scannable doctor card in "Đội ngũ bác sĩ": specialty, fee, and live availability at a glance. */
 export function DoctorListCard({
   card,
   availability,

@@ -1,7 +1,7 @@
 /** Pure selectors for the patient portal (ported from client/doctors, client/appointments, client/page). */
 import { isActive, isSlotBookable, slotInstant } from '@/core/domain/appointment-rules';
 import type { AppointmentStatus, AppointmentView, DoctorCard, TimeSlot } from '@/core/domain/types';
-import { searchText } from '@/core/utils/format';
+import { clinicDate, searchText } from '@/core/utils/format';
 
 /** FR-05: filter doctors by specialty id ('all' = no filter) and accent-insensitive name/specialty query. */
 export function filterDoctors(cards: readonly DoctorCard[], specialtyId: string, query: string): DoctorCard[] {
@@ -29,21 +29,32 @@ export function filterByTab(items: readonly AppointmentView[], tab: PatientTab):
   return tab === 'all' ? [...items] : items.filter((v) => v.appointment.status === tab);
 }
 
-/** Soonest active (pending/confirmed) appointment that has not ended yet. */
+/** Active and not over: the slot has not ended, or the patient is at the clinic waiting past it. */
+const isOpen = (v: AppointmentView, now: Date) =>
+  isActive(v.appointment.status) &&
+  (slotInstant(v.slot, true) > now.getTime() || (!!v.appointment.checked_in_at && v.slot.slot_date === clinicDate(now)));
+
+/** Doctors a patient may switch to when their own is absent: same specialty, their own doctor first. */
+export const reschedulableDoctors = (cards: readonly DoctorCard[], current: DoctorCard): DoctorCard[] => [
+  current,
+  ...cards.filter((c) => c.doctor.id !== current.doctor.id && c.doctor.specialty_id === current.doctor.specialty_id),
+];
+
+/** Soonest active (pending/confirmed) appointment that is not over. */
 export function nextAppointment(items: readonly AppointmentView[], now: Date = new Date()): AppointmentView | null {
   return (
     items
-      .filter((v) => isActive(v.appointment.status) && slotInstant(v.slot, true) > now.getTime())
+      .filter((v) => isOpen(v, now))
       .sort((a, b) => slotInstant(a.slot) - slotInstant(b.slot))[0] ?? null
   );
 }
 
-/** "Sắp tới" = active and not ended yet (soonest first); "Đã qua" = everything else (latest first). */
+/** "Sắp tới" = active and not over (soonest first); "Đã qua" = everything else (latest first). */
 export function splitAppointments(items: readonly AppointmentView[], now: Date = new Date()) {
   const upcoming: AppointmentView[] = [];
   const past: AppointmentView[] = [];
   for (const v of items) {
-    (isActive(v.appointment.status) && slotInstant(v.slot, true) > now.getTime() ? upcoming : past).push(v);
+    (isOpen(v, now) ? upcoming : past).push(v);
   }
   upcoming.sort((a, b) => slotInstant(a.slot) - slotInstant(b.slot));
   past.sort((a, b) => slotInstant(b.slot) - slotInstant(a.slot));

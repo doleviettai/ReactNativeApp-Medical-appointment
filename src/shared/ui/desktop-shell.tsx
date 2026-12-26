@@ -6,7 +6,7 @@ import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
 import { useSession } from '@/shared/session/session';
 import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
-import { Avatar } from '@/shared/ui/avatar';
+import { OwnAvatar } from '@/shared/ui/own-avatar';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { Icon, type IconName } from '@/shared/ui/icon';
 import { ThemedText } from '@/shared/ui/themed-text';
@@ -105,7 +105,7 @@ export function DesktopShell({ portalLabel, items, children }: DesktopShellProps
         {user ? (
           <View style={[styles.footer, { borderTopColor: theme.borderSubtle }]}>
             <View style={styles.userRow}>
-              <Avatar name={user.full_name} size={36} />
+              <OwnAvatar user={user} size={36} />
               <View style={styles.flex}>
                 <ThemedText type="smallBold" numberOfLines={1}>
                   {user.full_name}

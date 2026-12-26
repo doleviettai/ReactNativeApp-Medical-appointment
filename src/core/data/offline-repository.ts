@@ -15,12 +15,14 @@ import type {
 } from '../domain/types';
 import { AppError } from '../errors';
 import { clinicDate } from '../utils/format';
-import { bookAppointment, cancelByPatient } from './clinic-repository';
-import { appointmentView, db, delay, emitChange, nowIso, requireProfile, views } from './store';
+import { bookAppointment, cancelByPatient, type BookingOptions } from './clinic-repository';
+import { book } from './remote-actions';
+import { isRemote, rpcWrite, sync } from './remote';
+import { appointmentView, db, emitChange, nowIso, requireProfile, views } from './store';
 
 /** Fetches the minimal, essential offline bundle for a patient. */
 export async function fetchPatientOfflineBundle(userId: string): Promise<OfflinePatientBundle> {
-  await delay(120);
+  await sync(['profiles', 'specialties', 'doctors', 'appointments', 'branches', 'prescriptions', 'reminders', 'followUps'], 120);
   requireProfile(userId);
 
   const upcomingAppointments = views(
@@ -66,7 +68,7 @@ export async function fetchPatientOfflineBundle(userId: string): Promise<Offline
  * Intentionally excludes full historical medical records of unrelated patients.
  */
 export async function fetchDoctorOfflineBundle(userId: string, now: Date = new Date()): Promise<OfflineDoctorBundle> {
-  await delay(120);
+  await sync(['profiles', 'specialties', 'doctors', 'appointments', 'slots', 'branches'], 120);
   const doctor = db.doctors.find((d) => d.profile_id === userId);
   if (!doctor) throw new AppError('FORBIDDEN');
   const today = clinicDate(now);
@@ -103,8 +105,9 @@ export async function bookAppointmentIdempotent(
   slotId: string,
   reason: string,
   idempotencyKey: string,
-  options: { depositPaid?: boolean; followUpOfId?: string | null } = {},
+  options: BookingOptions = {},
 ): Promise<AppointmentView> {
+  if (isRemote()) return book(slotId, reason, { idempotencyKey, followUpId: await pendingFollowUpId(options.followUpOfId), pay: options.pay });
   const existing = db.idempotencyKeys[idempotencyKey];
   if (existing && existing.userId === userId && existing.operation === 'book_appointment') {
     const appt = db.appointments.find((a) => a.id === existing.resourceId);
@@ -130,9 +133,42 @@ export function assertOnlineForCheckIn(isOnline: boolean): void {
   }
 }
 
+async function pendingFollowUpId(appointmentId?: string | null): Promise<string | null> {
+  if (!appointmentId) return null;
+  await sync(['followUps']);
+  return db.followUps.find((f) => f.appointment_id === appointmentId && f.status === 'pending')?.id ?? null;
+}
+
+/** Same rules as below, checked by the server. Repeating an item that already went through is a no-op. */
+async function syncItemWithServer(item: SyncQueueItem): Promise<void> {
+  if (item.type === 'cancel_appointment') {
+    const id = String(item.payload.appointmentId ?? '');
+    await sync(['appointments']);
+    if (db.appointments.find((a) => a.id === id)?.status === 'cancelled') return;
+    return cancelByPatient(item.user_id, id, String(item.payload.reason ?? 'Bệnh nhân yêu cầu hủy lịch'));
+  }
+  const id = String(item.payload.reminderId ?? '');
+  await sync(['reminders']);
+  if (item.type === 'medication_mark_missed' && db.medicationReminders.find((r) => r.id === id)?.status === 'taken') {
+    throw new AppError('STATE_CHANGED');
+  }
+  try {
+    await rpcWrite('app_update_reminder', {
+      p_reminder_id: Number(id),
+      p_status: item.type === 'medication_mark_taken' ? 'taken' : item.type === 'medication_mark_missed' ? 'missed' : 'paused',
+      p_taken_at: item.payload.takenAt ?? null,
+      p_expected_updated_at: item.payload.expectedUpdatedAt ?? null,
+    });
+  } catch (err) {
+    throw err instanceof AppError && err.code === 'CONFLICT' ? new AppError('STATE_CHANGED') : err;
+  }
+}
+
 /** Executes a single queued offline mutation against the server repository. */
 export async function executeSyncQueueItem(item: SyncQueueItem, isOnline: boolean): Promise<void> {
   if (!isOnline) throw new AppError('NETWORK_ERROR');
+
+  if (isRemote() && item.type !== 'book_appointment') return syncItemWithServer(item);
 
   switch (item.type) {
     case 'book_appointment': {

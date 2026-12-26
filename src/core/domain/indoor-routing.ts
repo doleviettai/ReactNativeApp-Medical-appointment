@@ -20,6 +20,7 @@ import type {
   IndoorRouteResult,
   IndoorRouteStep,
   IndoorStepAction,
+  ResolvedIndoorPosition,
 } from './indoor-types';
 
 const WALK_SPEED_M_PER_SEC = 1.1; // Calm hospital walking speed (~4 km/h)
@@ -653,6 +654,21 @@ export function checkActiveRouteValidity(
     }
   }
   return { valid: true, reason: 'ok' };
+}
+
+/**
+ * Finds where the user stands on the latest map. A new version gives its nodes new ids, so an unchanged
+ * place is recognised by its QR code, or by its name on the same floor. Null when the place is gone.
+ */
+export function relocateIndoorPosition(position: ResolvedIndoorPosition, bundle: IndoorMapBundle): ResolvedIndoorPosition | null {
+  if (position.mapVersionId === bundle.version.id) return position;
+  if (position.branchId !== bundle.branchId) return null;
+  const qr = position.qrId ? bundle.qrLocations.find((q) => q.id === position.qrId && q.is_active) : undefined;
+  const node = bundle.nodes.find((n) =>
+    n.is_active && (qr ? n.id === qr.node_id : !position.qrId && n.floor_id === position.floorId && n.label === position.label),
+  );
+  if (!node) return null;
+  return { ...position, buildingId: node.building_id, floorId: node.floor_id, nodeId: node.id, mapVersionId: bundle.version.id };
 }
 
 /**

@@ -1,10 +1,12 @@
 /** Pure selectors for the doctor portal (ported from modules/doctor/views TodayView + AppointmentsView). */
-import { doctorStage, isActive, slotInstant, sortQueue } from '@/core/domain/appointment-rules';
+import { doctorStage, isActive, slotInstant } from '@/core/domain/appointment-rules';
+import { needsConfirmation } from '@/core/domain/payment-rules';
+import { awaitingResults, isWaiting, sortQueue } from '@/core/domain/queue-rules';
 import type { AppointmentView } from '@/core/domain/types';
 import { clinicDate, searchText } from '@/core/utils/format';
 
-export type DoctorTab = 'all' | 'pending' | 'upcoming' | 'queue' | 'ongoing' | 'completed' | 'cancelled' | 'no_show';
-export const DOCTOR_TABS: DoctorTab[] = ['all', 'pending', 'upcoming', 'queue', 'ongoing', 'completed', 'cancelled', 'no_show'];
+export type DoctorTab = 'all' | 'pending' | 'upcoming' | 'queue' | 'ongoing' | 'awaiting_results' | 'completed' | 'cancelled' | 'no_show';
+export const DOCTOR_TABS: DoctorTab[] = ['all', 'pending', 'upcoming', 'queue', 'ongoing', 'awaiting_results', 'completed', 'cancelled', 'no_show'];
 
 const bySlotTime = (a: AppointmentView, b: AppointmentView) => slotInstant(a.slot) - slotInstant(b.slot);
 
@@ -17,12 +19,15 @@ export function matchesTab(v: AppointmentView, tab: DoctorTab, queue: Set<string
   switch (tab) {
     case 'all':
       return true;
+    case 'pending':
+      return needsConfirmation(v);
     case 'upcoming':
       return a.status === 'confirmed' && !a.checked_in_at;
     case 'queue':
       return queue.has(a.id);
     case 'ongoing':
-      return doctorStage(a) === 'ongoing';
+    case 'awaiting_results':
+      return doctorStage(a) === tab;
     default:
       return a.status === tab;
   }
@@ -60,7 +65,7 @@ export function doctorDashboard(views: readonly AppointmentView[], now: Date = n
   const todayList = views.filter((v) => v.slot.slot_date === today).sort(bySlotTime);
   const queue = sortQueue([...views], now);
   const current = views.find((v) => v.appointment.status === 'confirmed' && !!v.appointment.started_at) ?? null;
-  const pending = views.filter((v) => v.appointment.status === 'pending').sort(bySlotTime);
+  const pending = views.filter(needsConfirmation).sort(bySlotTime);
   const upcoming = views
     .filter((v) => isActive(v.appointment.status) && !v.appointment.checked_in_at && slotInstant(v.slot) > now.getTime())
     .sort(bySlotTime)
@@ -68,6 +73,7 @@ export function doctorDashboard(views: readonly AppointmentView[], now: Date = n
   return {
     today: todayList,
     queue,
+    awaiting: awaitingResults(views, now),
     current,
     pending,
     upcoming,
@@ -75,7 +81,7 @@ export function doctorDashboard(views: readonly AppointmentView[], now: Date = n
       today: todayList.length,
       pending: pending.length,
       checkedIn: todayList.filter((v) => v.appointment.checked_in_at).length,
-      waiting: queue.filter((v) => !v.appointment.started_at).length,
+      waiting: queue.filter((v) => isWaiting(v.appointment)).length,
       completed: todayList.filter((v) => v.appointment.status === 'completed').length,
       cancelledOrNoShow: todayList.filter((v) => ['cancelled', 'no_show'].includes(v.appointment.status)).length,
     },

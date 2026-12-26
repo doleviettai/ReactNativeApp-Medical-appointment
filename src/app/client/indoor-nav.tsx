@@ -1,9 +1,9 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, type ScrollViewInstance, StyleSheet, View, type ViewInstance } from 'react-native';
 
 import { INDOOR_HARDWARE_ADAPTERS } from '@/core/data/indoor-repository';
-import { checkActiveRouteValidity } from '@/core/domain/indoor-routing';
+import { checkActiveRouteValidity, relocateIndoorPosition } from '@/core/domain/indoor-routing';
 import type {
   IndoorMapObject,
   IndoorObjectType,
@@ -11,7 +11,7 @@ import type {
   IndoorRouteCriteria,
   ResolvedIndoorPosition,
 } from '@/core/domain/indoor-types';
-import { fmtDate, timeLabel } from '@/core/utils/format';
+import { fmtDate, fmtDateTime, timeLabel } from '@/core/utils/format';
 import { useBranches } from '@/features/branches/hooks/use-branches';
 import {
   useAppointmentIndoorTarget,
@@ -36,6 +36,7 @@ import { INDOOR_GPS_DISCLAIMER } from '@/shared/i18n/location-vi';
 import { useOffline } from '@/shared/offline/offline-context';
 import { getIndoorOfflineSyncedAt } from '@/shared/platform/indoor-sync';
 import {
+  hasVietnameseVoice,
   isVoiceGuidanceSupported,
   speakVietnamese,
   stopVoiceGuidance,
@@ -46,9 +47,10 @@ import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
-import { EmptyState, Notice } from '@/shared/ui/feedback';
+import { EmptyState, ErrorState, Notice } from '@/shared/ui/feedback';
 import { Icon } from '@/shared/ui/icon';
 import { PageHeader } from '@/shared/ui/page-header';
+import { QrScanner } from '@/shared/ui/qr-scanner';
 import { Screen } from '@/shared/ui/screen';
 import { Segmented } from '@/shared/ui/segmented';
 import { TextField } from '@/shared/ui/text-field';
@@ -65,7 +67,7 @@ export default function PatientIndoorNavScreen() {
   const { isOnline, patientBundle } = useOffline();
   const { scale, setScale } = useTextScale();
 
-  const { data: liveBranches } = useBranches();
+  const { data: liveBranches, loading: branchesLoading } = useBranches();
   const { data: liveAppointments } = usePatientAppointments(user?.id);
 
   const branches = useMemo(
@@ -93,9 +95,11 @@ export default function PatientIndoorNavScreen() {
     apptTarget?.branchId ||
     linkedAppointment?.appointment.branch_id ||
     linkedAppointment?.doctor.doctor.branch_id ||
-    'b1';
+    branches[0]?.id ||
+    '';
 
-  const { data: bundle, loading: mapLoading } = usePublishedIndoorMap(selectedBranchId);
+  const { data: bundle, loading, error: mapError, reload: reloadMap } = usePublishedIndoorMap(selectedBranchId);
+  const mapLoading = loading || (!selectedBranchId && branchesLoading);
 
   // Search & Amenity filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -106,7 +110,11 @@ export default function PatientIndoorNavScreen() {
   });
 
   // Positioning state (QR verified or manual landmark — never guessed!)
-  const [position, setPosition] = useState<ResolvedIndoorPosition | null>(null);
+  const [pickedPosition, setPosition] = useState<ResolvedIndoorPosition | null>(null);
+  const position = useMemo(
+    () => (pickedPosition && bundle ? relocateIndoorPosition(pickedPosition, bundle) : null),
+    [pickedPosition, bundle],
+  );
   const [qrInput, setQrInput] = useState('');
   const [qrError, setQrError] = useState<string | null>(null);
   const [showQrPanel, setShowQrPanel] = useState(false);
@@ -188,6 +196,19 @@ export default function PatientIndoorNavScreen() {
     [publicStartNodes, effectiveManualBuildingId, effectiveManualFloorId],
   );
 
+  // The page is long: bring the part that needs attention into view instead of leaving it off screen.
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const topRef = useRef<ViewInstance>(null);
+  const startRef = useRef<ViewInstance>(null);
+  const routeRef = useRef<ViewInstance>(null);
+  // Measured at the moment of scrolling: on web `onLayout` does not report a section that only moved.
+  const showSection = (section: 'start' | 'route') =>
+    topRef.current?.measureInWindow((_x, top) =>
+      (section === 'start' ? startRef : routeRef).current?.measureInWindow((_sx, y) =>
+        scrollRef.current?.scrollTo({ y: y - top, animated: true }),
+      ),
+    );
+
   const computeAndApplyRoute = useCallback(
     async (startNodeId: string, destRoom: IndoorMapObject, nextCriteria: IndoorRouteCriteria) => {
       setRouteError(null);
@@ -238,9 +259,8 @@ export default function PatientIndoorNavScreen() {
 
     const timer = setTimeout(() => {
       if (cancelled) return;
-      setRouteAlert(msg);
-
       if (check.reason === 'room_inactive') {
+        setRouteAlert(msg);
         setRoute(null);
         return;
       }
@@ -248,17 +268,25 @@ export default function PatientIndoorNavScreen() {
       const refreshedRoom =
         bundle.objects.find((o) => o.id === selectedDestRoom.id && o.is_active) ??
         bundle.objects.find((o) => o.code === selectedDestRoom.code && o.is_active);
-      const startNodeId = position?.nodeId ?? publicStartNodes[0]?.id;
-      if (refreshedRoom && startNodeId) {
+      if (refreshedRoom && position) {
         setSelectedDestRoom(refreshedRoom);
-        void computeAndApplyRoute(startNodeId, refreshedRoom, criteria);
+        // Computing clears the alert first, so it is shown afterwards.
+        void computeAndApplyRoute(position.nodeId, refreshedRoom, criteria).then(() => setRouteAlert(msg));
+      } else {
+        // Never keep guiding along a map that no longer exists.
+        setRoute(null);
+        setRouteAlert(
+          refreshedRoom
+            ? 'Sơ đồ vừa thay đổi và không còn vị trí xuất phát của bạn. Hãy quét mã QR gần nhất hoặc chọn lại vị trí đang đứng.'
+            : 'Phòng bạn đang tìm không còn trên sơ đồ mới. Hãy tìm lại hoặc hỏi quầy tiếp nhận.',
+        );
       }
     }, 0);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [bundle, route, selectedDestRoom, position, publicStartNodes, criteria, computeAndApplyRoute]);
+  }, [bundle, route, selectedDestRoom, position, criteria, computeAndApplyRoute]);
 
   const handleSelectManualStart = (nodeId: string) => {
     if (!bundle) return;
@@ -279,7 +307,7 @@ export default function PatientIndoorNavScreen() {
     setViewingFloorId(node.floor_id);
     setQrError(null);
     if (selectedDestRoom) {
-      void computeAndApplyRoute(node.id, selectedDestRoom, criteria);
+      void computeAndApplyRoute(node.id, selectedDestRoom, criteria).then(() => showSection('route'));
     }
   };
 
@@ -317,7 +345,7 @@ export default function PatientIndoorNavScreen() {
     setQrInput(raw);
     toast({ tone: 'success', title: 'Đã xác định vị trí từ QR', description: pos.label });
     if (selectedDestRoom) {
-      void computeAndApplyRoute(pos.nodeId, selectedDestRoom, criteria);
+      void computeAndApplyRoute(pos.nodeId, selectedDestRoom, criteria).then(() => showSection('route'));
     }
   };
 
@@ -326,6 +354,7 @@ export default function PatientIndoorNavScreen() {
     setInspectedRoom(room);
     if (!position) {
       setShowQrPanel(true);
+      showSection('start');
       toast({
         tone: 'info',
         title: 'Chọn vị trí xuất phát của bạn',
@@ -334,6 +363,7 @@ export default function PatientIndoorNavScreen() {
       return;
     }
     await computeAndApplyRoute(position.nodeId, room, criteria);
+    showSection('route');
   };
 
   const handleStepChange = (nextIdx: number) => {
@@ -362,8 +392,19 @@ export default function PatientIndoorNavScreen() {
     setVoiceEnabled(next);
     if (!next) {
       stopVoiceGuidance();
-    } else if (route?.steps[activeStepIdx]) {
-      speakVietnamese(route.steps[activeStepIdx].voiceTextVi);
+    } else {
+      const step = route?.steps[activeStepIdx];
+      if (step) speakVietnamese(step.voiceTextVi);
+      void hasVietnameseVoice().then((ready) => {
+        if (ready) return;
+        setVoiceEnabled(false);
+        toast({
+          tone: 'info',
+          title: 'Máy chưa có giọng đọc tiếng Việt',
+          description:
+            'Vào Cài đặt điện thoại, tìm "Chuyển văn bản thành giọng nói" và tải giọng tiếng Việt. Hướng dẫn bằng chữ vẫn hiển thị đầy đủ.',
+        });
+      });
     }
   };
 
@@ -391,38 +432,40 @@ export default function PatientIndoorNavScreen() {
     [bundle, selectedDestRoom],
   );
 
-  const syncedAt = getIndoorOfflineSyncedAt();
+  const syncedAt = getIndoorOfflineSyncedAt(selectedBranchId);
 
   return (
-    <Screen scroll>
-      <PageHeader
-        title="Tìm phòng & Chỉ đường nội viện"
-        subtitle="Bản đồ 2D/3D, định vị QR và hướng dẫn từng bước dễ hiểu cho mọi lứa tuổi"
-        action={
-          <View style={styles.chipRow}>
-            <Button
-              title={scale >= 1.3 ? 'Chữ: Rất lớn' : scale >= 1.15 ? 'Chữ: Lớn' : 'Chữ: Chuẩn'}
-              icon="text-outline"
-              size="sm"
-              variant="secondary"
-              onPress={cycleTextScale}
-            />
-            <Button
-              title={voiceEnabled ? 'Tắt giọng nói' : 'Đọc chỉ dẫn'}
-              icon={voiceEnabled ? 'volume-high' : 'volume-mute-outline'}
-              size="sm"
-              variant={voiceEnabled ? 'primary' : 'secondary'}
-              onPress={toggleVoice}
-            />
-          </View>
-        }
-      />
+    <Screen scroll scrollRef={scrollRef}>
+      <View ref={topRef} collapsable={false}>
+        <PageHeader
+          title="Tìm phòng & Chỉ đường nội viện"
+          subtitle="Bản đồ 2D/3D, định vị QR và hướng dẫn từng bước dễ hiểu cho mọi lứa tuổi"
+          action={
+            <View style={styles.chipRow}>
+              <Button
+                title={scale >= 1.3 ? 'Chữ: Rất lớn' : scale >= 1.15 ? 'Chữ: Lớn' : 'Chữ: Chuẩn'}
+                icon="text-outline"
+                size="sm"
+                variant="secondary"
+                onPress={cycleTextScale}
+              />
+              <Button
+                title={voiceEnabled ? 'Tắt giọng nói' : 'Đọc chỉ dẫn'}
+                icon={voiceEnabled ? 'volume-high' : 'volume-mute-outline'}
+                size="sm"
+                variant={voiceEnabled ? 'primary' : 'secondary'}
+                onPress={toggleVoice}
+              />
+            </View>
+          }
+        />
+      </View>
 
       {/* Offline Mode Warning */}
       {!isOnline ? (
         <Notice tone="warning">
           Đang ở chế độ ngoại tuyến. Bạn đang xem sơ đồ nội viện đã lưu trên thiết bị
-          {syncedAt ? ` (đồng bộ lúc ${syncedAt.slice(11, 16)})` : ''} — dữ liệu có thể đã cũ nếu bệnh viện vừa cập nhật sơ đồ.
+          {syncedAt ? ` (lưu lúc ${fmtDateTime(syncedAt)})` : ''} — dữ liệu có thể đã cũ nếu bệnh viện vừa cập nhật sơ đồ.
         </Notice>
       ) : null}
 
@@ -500,6 +543,8 @@ export default function PatientIndoorNavScreen() {
             Đang tải sơ đồ bệnh viện…
           </ThemedText>
         </Card>
+      ) : mapError ? (
+        <ErrorState onRetry={reloadMap} description="Chưa tải được sơ đồ bệnh viện. Kiểm tra kết nối mạng rồi thử lại." />
       ) : !bundle ? (
         <EmptyState
           icon="map-outline"
@@ -512,190 +557,198 @@ export default function PatientIndoorNavScreen() {
           {/* ================================================================= */}
           {/* POSITIONING PANEL (QR VERIFIED OR MANUAL START — NEVER GUESSED)   */}
           {/* ================================================================= */}
-          <Card style={styles.card}>
-            <View style={styles.rowBetween}>
-              <View style={styles.flex}>
-                <ThemedText type="heading">1. Vị trí hiện tại của bạn</ThemedText>
-                {position ? (
-                  <View style={styles.posRow}>
-                    <Icon name="location" size={18} color="primary" />
-                    <ThemedText type="smallBold" themeColor="primary" style={styles.flex}>
-                      {position.label}
+          <View ref={startRef} collapsable={false}>
+            <Card style={styles.card}>
+              <View style={styles.rowBetween}>
+                <View style={styles.flex}>
+                  <ThemedText type="heading">1. Vị trí hiện tại của bạn</ThemedText>
+                  {position ? (
+                    <View style={styles.posRow}>
+                      <Icon name="location" size={18} color="primary" />
+                      <ThemedText type="smallBold" themeColor="primary" style={styles.flex}>
+                        {position.label}
+                      </ThemedText>
+                    </View>
+                  ) : (
+                    <ThemedText type="small" themeColor="textSecondary">
+                      Chưa xác định vị trí. Hãy quét mã QR tại sảnh/hành lang hoặc chọn vị trí bạn đang đứng bên dưới (không dùng GPS ngoài trời để đoán tầng).
                     </ThemedText>
-                  </View>
-                ) : (
-                  <ThemedText type="small" themeColor="textSecondary">
-                    Chưa xác định vị trí. Hãy quét mã QR tại sảnh/hành lang hoặc chọn vị trí bạn đang đứng bên dưới (không dùng GPS ngoài trời để đoán tầng).
+                  )}
+                </View>
+                <Button
+                  title={showQrPanel ? 'Ẩn quét QR' : 'Quét mã QR'}
+                  icon="qr-code-outline"
+                  size="sm"
+                  variant={position?.source === 'qr_verified' ? 'secondary' : 'primary'}
+                  onPress={() => setShowQrPanel((v) => !v)}
+                />
+              </View>
+
+              {position ? (
+                <View
+                  style={[
+                    styles.sourcePill,
+                    {
+                      backgroundColor:
+                        POSITION_SOURCE_META[position.source].tone === 'success' ? theme.successSoft : theme.primarySoft,
+                    },
+                  ]}>
+                  <ThemedText
+                    type="caption"
+                    style={{
+                      fontWeight: '700',
+                      color: POSITION_SOURCE_META[position.source].tone === 'success' ? theme.success : theme.primary,
+                    }}>
+                    {POSITION_SOURCE_META[position.source].label}
                   </ThemedText>
-                )}
-              </View>
-              <Button
-                title={showQrPanel ? 'Ẩn quét QR' : 'Quét mã QR'}
-                icon="qr-code-outline"
-                size="sm"
-                variant={position?.source === 'qr_verified' ? 'secondary' : 'primary'}
-                onPress={() => setShowQrPanel((v) => !v)}
-              />
-            </View>
+                </View>
+              ) : null}
 
-            {position ? (
-              <View
-                style={[
-                  styles.sourcePill,
-                  {
-                    backgroundColor:
-                      POSITION_SOURCE_META[position.source].tone === 'success' ? theme.successSoft : theme.primarySoft,
-                  },
-                ]}>
-                <ThemedText
-                  type="caption"
-                  style={{
-                    fontWeight: '700',
-                    color: POSITION_SOURCE_META[position.source].tone === 'success' ? theme.success : theme.primary,
-                  }}>
-                  {POSITION_SOURCE_META[position.source].label}
-                </ThemedText>
-              </View>
-            ) : null}
-
-            {/* QR Verification Panel */}
-            {showQrPanel ? (
-              <View style={[styles.subPanel, { backgroundColor: theme.surfaceSubtle, borderColor: theme.borderSubtle }]}>
-                <ThemedText type="smallBold">Quét hoặc nhập mã QR dán tại bệnh viện</ThemedText>
-                <View style={styles.qrInputRow}>
-                  <View style={styles.flex}>
-                    <TextField
-                      label="Mã QR định vị"
-                      value={qrInput}
-                      onChangeText={setQrInput}
-                      placeholder="VD: CC-INDOOR:b1:qr-b1-lobby:XXXX"
-                      onSubmitEditing={() => void handleVerifyQr()}
+              {/* QR Verification Panel */}
+              {showQrPanel ? (
+                <View style={[styles.subPanel, { backgroundColor: theme.surfaceSubtle, borderColor: theme.borderSubtle }]}>
+                  <ThemedText type="smallBold">Quét hoặc nhập mã QR dán tại bệnh viện</ThemedText>
+                  <QrScanner
+                    paused={resolveQrMut.busy}
+                    onCode={(code) => void handleVerifyQr(code)}
+                    purpose="quét mã QR dán trên tường"
+                    otherWay="nhập mã in dưới hình QR, hoặc chọn vị trí đang đứng ở bên dưới"
+                  />
+                  <View style={styles.qrInputRow}>
+                    <View style={styles.flex}>
+                      <TextField
+                        label="Mã QR định vị"
+                        value={qrInput}
+                        onChangeText={setQrInput}
+                        placeholder="VD: CC-INDOOR:b1:qr-b1-lobby:XXXX"
+                        onSubmitEditing={() => void handleVerifyQr()}
+                      />
+                    </View>
+                    <Button
+                      title="Xác thực"
+                      size="sm"
+                      loading={resolveQrMut.busy}
+                      onPress={() => void handleVerifyQr()}
                     />
                   </View>
-                  <Button
-                    title="Xác thực"
-                    size="sm"
-                    loading={resolveQrMut.busy}
-                    onPress={() => void handleVerifyQr()}
-                  />
-                </View>
-                {qrError ? <Notice tone="danger">{qrError}</Notice> : null}
+                  {qrError ? <Notice tone="danger">{qrError}</Notice> : null}
 
-                {bundle.qrLocations.length > 0 ? (
-                  <View style={styles.sectionSm}>
-                    <ThemedText type="caption" themeColor="textSecondary">
-                      Điểm QR hiện có tại chi nhánh (chạm để chọn nhanh hoặc tìm bảng QR gần nhất):
-                    </ThemedText>
-                    <View style={styles.chipRow}>
-                      {bundle.qrLocations.map((qr) => (
+                  {bundle.qrLocations.length > 0 ? (
+                    <View style={styles.sectionSm}>
+                      <ThemedText type="caption" themeColor="textSecondary">
+                        Điểm QR hiện có tại chi nhánh (chạm để chọn nhanh hoặc tìm bảng QR gần nhất):
+                      </ThemedText>
+                      <View style={styles.chipRow}>
+                        {bundle.qrLocations.map((qr) => (
+                          <Pressable
+                            key={qr.id}
+                            accessibilityRole="button"
+                            onPress={() => void handleVerifyQr(qr.qr_code)}
+                            style={[styles.chip, { backgroundColor: theme.surface, borderColor: theme.primary }]}>
+                            <ThemedText type="caption" themeColor="primary" style={styles.bold}>
+                              QR: {qr.label}
+                            </ThemedText>
+                          </Pressable>
+                        ))}
+                      </View>
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+
+              {/* Patient-friendly indoor GPS disclaimer (Section VIII) */}
+              <Notice tone="info">{INDOOR_GPS_DISCLAIMER}</Notice>
+
+              {/* Manual Start Point Selector: Building -> Floor -> Public Landmarks (Section 5.1 Method 2) */}
+              <View style={styles.sectionSm}>
+                <ThemedText type="caption" themeColor="textSecondary">
+                  Hoặc chọn vị trí xuất phát thủ công (Tòa nhà → Tầng → Điểm công cộng):
+                </ThemedText>
+                {bundle.buildings.length > 1 ? (
+                  <View style={styles.chipRow}>
+                    {bundle.buildings.map((bld) => {
+                      const active = bld.id === effectiveManualBuildingId;
+                      return (
                         <Pressable
-                          key={qr.id}
+                          key={bld.id}
                           accessibilityRole="button"
-                          onPress={() => void handleVerifyQr(qr.qr_code)}
-                          style={[styles.chip, { backgroundColor: theme.surface, borderColor: theme.primary }]}>
-                          <ThemedText type="caption" themeColor="primary" style={styles.bold}>
-                            QR: {qr.label}
+                          onPress={() => {
+                            setManualStartBuildingId(bld.id);
+                            setManualStartFloorId('');
+                          }}
+                          style={[
+                            styles.chip,
+                            {
+                              backgroundColor: active ? theme.primarySoft : theme.backgroundElement,
+                              borderColor: active ? theme.primary : theme.border,
+                            },
+                          ]}>
+                          <ThemedText type="caption" style={{ color: active ? theme.primary : theme.text, fontWeight: '700' }}>
+                            {bld.name}
                           </ThemedText>
                         </Pressable>
-                      ))}
-                    </View>
+                      );
+                    })}
                   </View>
                 ) : null}
+                {manualBuildingFloors.length > 1 ? (
+                  <View style={styles.chipRow}>
+                    {manualBuildingFloors.map((fl) => {
+                      const active = fl.id === effectiveManualFloorId;
+                      return (
+                        <Pressable
+                          key={fl.id}
+                          accessibilityRole="button"
+                          onPress={() => setManualStartFloorId(fl.id)}
+                          style={[
+                            styles.chip,
+                            {
+                              backgroundColor: active ? theme.primarySoft : theme.backgroundElement,
+                              borderColor: active ? theme.primary : theme.border,
+                            },
+                          ]}>
+                          <ThemedText type="caption" style={{ color: active ? theme.primary : theme.text, fontWeight: '700' }}>
+                            {fl.name}
+                          </ThemedText>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
+                <View style={styles.chipRow}>
+                  {(filteredManualStartNodes.length > 0 ? filteredManualStartNodes : publicStartNodes).map((n) => {
+                    const selected = position?.nodeId === n.id;
+                    const fl = bundle.floors.find((f) => f.id === n.floor_id);
+                    return (
+                      <Pressable
+                        key={n.id}
+                        accessibilityRole="button"
+                        onPress={() => handleSelectManualStart(n.id)}
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: selected ? theme.primary : theme.backgroundElement,
+                            borderColor: selected ? theme.primary : theme.border,
+                          },
+                        ]}>
+                        <ThemedText type="caption" style={{ color: selected ? '#FFFFFF' : theme.text, fontWeight: '600' }}>
+                          {n.label} ({fl?.name})
+                        </ThemedText>
+                      </Pressable>
+                    );
+                  })}
+                </View>
               </View>
-            ) : null}
 
-            {/* Patient-friendly indoor GPS disclaimer (Section VIII) */}
-            <Notice tone="info">{INDOOR_GPS_DISCLAIMER}</Notice>
-
-            {/* Manual Start Point Selector: Building -> Floor -> Public Landmarks (Section 5.1 Method 2) */}
-            <View style={styles.sectionSm}>
-              <ThemedText type="caption" themeColor="textSecondary">
-                Hoặc chọn vị trí xuất phát thủ công (Tòa nhà → Tầng → Điểm công cộng):
+              {/* Honest Hardware Positioning Capability Status (Section 5.1 Method 3 — never faked) */}
+              <ThemedText type="caption" themeColor="textTertiary">
+                Định vị tự động trong nhà ({INDOOR_HARDWARE_ADAPTERS.map((a) => a.displayName).join(', ')}):{' '}
+                {INDOOR_HARDWARE_ADAPTERS.some((a) => a.isInfrastructureAvailable())
+                  ? 'Sẵn sàng'
+                  : 'Chưa lắp đặt hạ tầng cảm biến tại chi nhánh này — vui lòng dùng QR hoặc chọn thủ công.'}
               </ThemedText>
-              {bundle.buildings.length > 1 ? (
-                <View style={styles.chipRow}>
-                  {bundle.buildings.map((bld) => {
-                    const active = bld.id === effectiveManualBuildingId;
-                    return (
-                      <Pressable
-                        key={bld.id}
-                        accessibilityRole="button"
-                        onPress={() => {
-                          setManualStartBuildingId(bld.id);
-                          setManualStartFloorId('');
-                        }}
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? theme.primarySoft : theme.backgroundElement,
-                            borderColor: active ? theme.primary : theme.border,
-                          },
-                        ]}>
-                        <ThemedText type="caption" style={{ color: active ? theme.primary : theme.text, fontWeight: '700' }}>
-                          {bld.name}
-                        </ThemedText>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              ) : null}
-              {manualBuildingFloors.length > 1 ? (
-                <View style={styles.chipRow}>
-                  {manualBuildingFloors.map((fl) => {
-                    const active = fl.id === effectiveManualFloorId;
-                    return (
-                      <Pressable
-                        key={fl.id}
-                        accessibilityRole="button"
-                        onPress={() => setManualStartFloorId(fl.id)}
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? theme.primarySoft : theme.backgroundElement,
-                            borderColor: active ? theme.primary : theme.border,
-                          },
-                        ]}>
-                        <ThemedText type="caption" style={{ color: active ? theme.primary : theme.text, fontWeight: '700' }}>
-                          {fl.name}
-                        </ThemedText>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              ) : null}
-              <View style={styles.chipRow}>
-                {(filteredManualStartNodes.length > 0 ? filteredManualStartNodes : publicStartNodes).map((n) => {
-                  const selected = position?.nodeId === n.id;
-                  const fl = bundle.floors.find((f) => f.id === n.floor_id);
-                  return (
-                    <Pressable
-                      key={n.id}
-                      accessibilityRole="button"
-                      onPress={() => handleSelectManualStart(n.id)}
-                      style={[
-                        styles.chip,
-                        {
-                          backgroundColor: selected ? theme.primary : theme.backgroundElement,
-                          borderColor: selected ? theme.primary : theme.border,
-                        },
-                      ]}>
-                      <ThemedText type="caption" style={{ color: selected ? '#FFFFFF' : theme.text, fontWeight: '600' }}>
-                        {n.label} ({fl?.name})
-                      </ThemedText>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-
-            {/* Honest Hardware Positioning Capability Status (Section 5.1 Method 3 — never faked) */}
-            <ThemedText type="caption" themeColor="textTertiary">
-              Định vị tự động trong nhà ({INDOOR_HARDWARE_ADAPTERS.map((a) => a.displayName).join(', ')}):{' '}
-              {INDOOR_HARDWARE_ADAPTERS.some((a) => a.isInfrastructureAvailable())
-                ? 'Sẵn sàng'
-                : 'Chưa lắp đặt hạ tầng cảm biến tại chi nhánh này — vui lòng dùng QR hoặc chọn thủ công.'}
-            </ThemedText>
-          </Card>
+            </Card>
+          </View>
 
           {/* ================================================================= */}
           {/* ROOM & AMENITY SEARCH + ROUTING CRITERIA                          */}
@@ -834,86 +887,91 @@ export default function PatientIndoorNavScreen() {
             </View>
           </Card>
 
-          {/* Route Alerts / Errors */}
-          {routeAlert ? <Notice tone="warning">{routeAlert}</Notice> : null}
-          {routeError ? <Notice tone="danger">{routeError}</Notice> : null}
+          <View ref={routeRef} collapsable={false} style={styles.routeSection}>
+            {/* Route Alerts / Errors */}
+            {routeAlert ? <Notice tone="warning">{routeAlert}</Notice> : null}
+            {routeError ? <Notice tone="danger">{routeError}</Notice> : null}
 
-          {/* ================================================================= */}
-          {/* ACTIVE TURN-BY-TURN GUIDANCE BANNER                               */}
-          {/* ================================================================= */}
-          {route && activeStep ? (
-            <Card accent={theme.primary} style={styles.card}>
-              <View style={styles.rowBetween}>
-                <View style={styles.flex}>
-                  <ThemedText type="caption" themeColor="primary" style={styles.bold}>
-                    ĐANG CHỈ ĐƯỜNG TỚI {route.destinationLabel.toUpperCase()}
-                  </ThemedText>
-                  <ThemedText type="small" themeColor="textSecondary">
-                    {destBuilding?.name} · {destFloor?.name} · Tổng {route.totalDistanceMeters} m (~
-                    {Math.max(1, Math.ceil(route.estimatedWalkSeconds / 60))} phút)
-                    {route.floorChanges > 0 ? ` · Đổi ${route.floorChanges} tầng` : ' · Cùng tầng'}
-                  </ThemedText>
-                </View>
-                <Button
-                  title="Kết thúc"
-                  size="sm"
-                  variant="danger"
-                  onPress={() => {
-                    stopVoiceGuidance();
-                    setRoute(null);
-                    setSelectedDestRoom(null);
-                  }}
-                />
-              </View>
-
-              {/* Big High-Contrast Current Step Card */}
-              <View style={[styles.activeStepBox, { backgroundColor: theme.primarySoft, borderColor: theme.primary }]}>
-                <View style={[styles.stepIconBig, { backgroundColor: theme.primary }]}>
-                  <Icon name={INDOOR_STEP_ICON[activeStep.action]} size={26} rawColor="#FFFFFF" />
-                </View>
-                <View style={styles.flex}>
-                  <ThemedText type="caption" themeColor="primary" style={styles.bold}>
-                    Bước {activeStep.index + 1} / {route.steps.length} · {activeStep.floorName} · {activeStep.buildingName}
-                  </ThemedText>
-                  <ThemedText type="heading">{activeStep.instructionVi}</ThemedText>
-                  {activeStep.distanceMeters > 0 ? (
-                    <ThemedText type="small" themeColor="textSecondary">
-                      Khoảng cách đoạn này: ~{activeStep.distanceMeters} m
+            {/* ================================================================= */}
+            {/* ACTIVE TURN-BY-TURN GUIDANCE BANNER                               */}
+            {/* ================================================================= */}
+            {route && activeStep ? (
+              <Card accent={theme.primary} style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <View style={styles.flex}>
+                    <ThemedText type="caption" themeColor="primary" style={styles.bold}>
+                      ĐANG CHỈ ĐƯỜNG TỚI {route.destinationLabel.toUpperCase()}
                     </ThemedText>
-                  ) : null}
+                    <ThemedText type="small" themeColor="textSecondary">
+                      {destBuilding?.name} · {destFloor?.name} · Tổng {route.totalDistanceMeters} m (~
+                      {Math.max(1, Math.ceil(route.estimatedWalkSeconds / 60))} phút)
+                      {route.floorChanges > 0 ? ` · Đổi ${route.floorChanges} tầng` : ' · Cùng tầng'}
+                    </ThemedText>
+                  </View>
+                  <Button
+                    title="Kết thúc"
+                    size="sm"
+                    variant="danger"
+                    onPress={() => {
+                      stopVoiceGuidance();
+                      setRoute(null);
+                      setSelectedDestRoom(null);
+                    }}
+                  />
                 </View>
-              </View>
 
-              {/* Large Elderly-Friendly Step Controls */}
-              <View style={styles.stepControls}>
-                <Button
-                  title="Bước trước"
-                  icon="chevron-back"
-                  variant="secondary"
-                  disabled={activeStepIdx === 0}
-                  onPress={() => handleStepChange(activeStepIdx - 1)}
-                />
-                <Button
-                  title={activeStepIdx < route.steps.length - 1 ? 'Bước tiếp theo' : 'Đã đến nơi'}
-                  icon="chevron-forward"
-                  disabled={activeStepIdx >= route.steps.length - 1}
-                  onPress={() => handleStepChange(activeStepIdx + 1)}
-                />
-                <Button
-                  title="Đi nhầm đường?"
-                  icon="qr-code-outline"
-                  variant="secondary"
-                  onPress={() => setShowQrPanel(true)}
-                />
-              </View>
-            </Card>
-          ) : null}
+                {/* Big High-Contrast Current Step Card */}
+                <View style={[styles.activeStepBox, { backgroundColor: theme.primarySoft, borderColor: theme.primary }]}>
+                  <View style={[styles.stepIconBig, { backgroundColor: theme.primary }]}>
+                    <Icon name={INDOOR_STEP_ICON[activeStep.action]} size={26} rawColor="#FFFFFF" />
+                  </View>
+                  <View style={styles.flex}>
+                    <ThemedText type="caption" themeColor="primary" style={styles.bold}>
+                      Bước {activeStep.index + 1} / {route.steps.length} · {activeStep.floorName} · {activeStep.buildingName}
+                    </ThemedText>
+                    <ThemedText type="heading">{activeStep.instructionVi}</ThemedText>
+                    {activeStep.distanceMeters > 0 ? (
+                      <ThemedText type="small" themeColor="textSecondary">
+                        Khoảng cách đoạn này: ~{activeStep.distanceMeters} m
+                      </ThemedText>
+                    ) : null}
+                  </View>
+                </View>
+
+                {/* Large Elderly-Friendly Step Controls */}
+                <View style={styles.stepControls}>
+                  <Button
+                    title="Bước trước"
+                    icon="chevron-back"
+                    variant="secondary"
+                    disabled={activeStepIdx === 0}
+                    onPress={() => handleStepChange(activeStepIdx - 1)}
+                  />
+                  <Button
+                    title={activeStepIdx < route.steps.length - 1 ? 'Bước tiếp theo' : 'Đã đến nơi'}
+                    icon="chevron-forward"
+                    disabled={activeStepIdx >= route.steps.length - 1}
+                    onPress={() => handleStepChange(activeStepIdx + 1)}
+                  />
+                  <Button
+                    title="Đi nhầm đường?"
+                    icon="qr-code-outline"
+                    variant="secondary"
+                    onPress={() => {
+                      setShowQrPanel(true);
+                      showSection('start');
+                    }}
+                  />
+                </View>
+              </Card>
+            ) : null}
+          </View>
 
           {/* ================================================================= */}
           {/* 2D / 3D / TEXT-ONLY VIEW SWITCHER & INTERACTIVE MAP               */}
           {/* ================================================================= */}
           <Card style={styles.card}>
-            <View style={styles.rowBetween}>
+            <View style={styles.sectionSm}>
               <ThemedText type="heading">3. Sơ đồ & Hướng dẫn chi tiết</ThemedText>
               <Segmented
                 value={displayMode}
@@ -1109,6 +1167,7 @@ export default function PatientIndoorNavScreen() {
 }
 
 const styles = StyleSheet.create({
+  routeSection: { gap: Spacing.lg },
   card: { gap: Spacing.md },
   sectionSm: { gap: Spacing.xs + 2 },
   centerBox: { alignItems: 'center', justifyContent: 'center', paddingVertical: Spacing.xl, gap: Spacing.sm },

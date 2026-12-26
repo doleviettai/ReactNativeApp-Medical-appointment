@@ -21,6 +21,7 @@ import {
   type MapStyleMode,
 } from '@/core/domain/navigation-rules';
 import type { Branch } from '@/core/domain/types';
+import { mapTileSource } from '@/shared/platform/map-client';
 import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Icon } from '@/shared/ui/icon';
@@ -355,7 +356,7 @@ export function InAppRouteMap({
       {tiles.map((t) => (
         <Image
           key={`${t.key}-${tileRetryNonce}`}
-          source={{ uri: t.url }}
+          source={mapTileSource(t.url)}
           style={[styles.tile, { left: t.left, top: t.top }]}
           contentFit="cover"
           cachePolicy="memory-disk"

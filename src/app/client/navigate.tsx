@@ -33,6 +33,7 @@ import {
   watchLocation,
 } from '@/shared/platform/location';
 import {
+  hasVietnameseVoice,
   isVoiceGuidanceSupported,
   speakVietnamese,
   stopVoiceGuidance,
@@ -179,6 +180,8 @@ export default function InAppNavigationScreen() {
   const lastSpokenStepRef = useRef<number>(-1);
   const reroutingRef = useRef(false);
   const stopWatchRef = useRef<(() => void) | null>(null);
+  /** Changes when the user stops, leaves or picks another origin, so a slow GPS start cannot resume. */
+  const gpsSessionRef = useRef(0);
   const isNavigatingRef = useRef(isNavigating);
 
   useEffect(() => {
@@ -287,6 +290,7 @@ export default function InAppNavigationScreen() {
 
   // Clean up GPS watcher, routing AbortController, and speech synthesis on unmount
   const stopNavigation = useCallback(() => {
+    gpsSessionRef.current += 1;
     stopWatchRef.current?.();
     stopWatchRef.current = null;
     routeAbortRef.current?.abort();
@@ -298,6 +302,7 @@ export default function InAppNavigationScreen() {
 
   useEffect(() => {
     return () => {
+      gpsSessionRef.current += 1;
       stopWatchRef.current?.();
       stopWatchRef.current = null;
       routeAbortRef.current?.abort();
@@ -446,8 +451,10 @@ export default function InAppNavigationScreen() {
     setShowPrePrompt(false);
     setPickOriginMode(false);
     setLocationState('locating');
+    const session = ++gpsSessionRef.current;
 
     const res = await requestCurrentLocation();
+    if (session !== gpsSessionRef.current) return;
     if (res.status === 'granted') {
       setOriginMode('gps');
       setLastFix(res.fix);
@@ -466,6 +473,7 @@ export default function InAppNavigationScreen() {
       }
 
       await requestRoute(res.coords, false);
+      if (session !== gpsSessionRef.current) return;
 
       // Start live GPS watch (stopped immediately when user exits navigation or revokes permission)
       stopWatchRef.current?.();
@@ -523,6 +531,7 @@ export default function InAppNavigationScreen() {
   };
 
   const handleSelectManualOrigin = async (coords: Coordinates) => {
+    gpsSessionRef.current += 1;
     stopWatchRef.current?.();
     stopWatchRef.current = null;
     setOriginMode('manual');
@@ -566,6 +575,16 @@ export default function InAppNavigationScreen() {
     } else {
       const step = progress?.activeStep ?? route?.steps[0];
       if (step) speakVietnamese(step.instruction);
+      void hasVietnameseVoice().then((ready) => {
+        if (ready) return;
+        setVoiceEnabled(false);
+        toast({
+          tone: 'info',
+          title: 'Máy chưa có giọng đọc tiếng Việt',
+          description:
+            'Vào Cài đặt điện thoại, tìm "Chuyển văn bản thành giọng nói" và tải giọng tiếng Việt. Hướng dẫn bằng chữ vẫn hiển thị đầy đủ.',
+        });
+      });
     }
   };
 

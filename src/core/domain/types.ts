@@ -57,6 +57,10 @@ export interface TimeSlot {
   absence_id?: string | null;
 }
 
+/** Waiting-room priority. `emergency` goes first, then the groups given priority by law. */
+export type PriorityLevel = 'normal' | 'priority' | 'emergency';
+export type PriorityReason = 'child' | 'elderly' | 'pregnant' | 'disability' | 'merit';
+
 export type AppointmentPaymentStatus = 'unpaid' | 'deposit_paid' | 'paid' | 'refunded';
 
 export interface Appointment {
@@ -78,6 +82,21 @@ export interface Appointment {
   needs_manual_reschedule?: boolean;
   patient_reselect_required?: boolean;
   follow_up_of_id?: string | null;
+  priority?: PriorityLevel;
+  priority_reason?: PriorityReason | '';
+  /** The patient's turn, fixed at check-in (see queue-rules). */
+  queue_at?: string | null;
+  /** Set when the doctor paused the examination to wait for results; kept after it resumes. */
+  awaiting_results_at?: string | null;
+  awaiting_results_note?: string;
+  /** Times the patient moved this appointment less than 24 h before it. */
+  late_reschedule_count?: number;
+  /** Consultation fee locked when the appointment was booked. */
+  fee_vnd?: number | null;
+  /** When the fee (or deposit) money was sent; decides the 15-minute grace of prepaid patients. */
+  fee_paid_at?: string | null;
+  /** Prepaid booking still waiting for money: the slot is held until this time. */
+  hold_expires_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -108,10 +127,10 @@ export interface SessionUser {
   role: Role;
 }
 
-export type DoctorAction = 'confirm' | 'check_in' | 'start' | 'complete' | 'cancel' | 'no_show' | 'save_note';
+export type DoctorAction = 'confirm' | 'check_in' | 'start' | 'await_results' | 'complete' | 'cancel' | 'no_show' | 'save_note';
 
 /** Audit trail entry (web: appointment_events table, written by triggers/RPCs). */
-export type EventAction = 'created' | DoctorAction | 'reschedule';
+export type EventAction = 'created' | DoctorAction | 'reschedule' | 'resume' | 'priority';
 
 export interface AppointmentEvent {
   id: string;
@@ -342,8 +361,13 @@ export interface FollowUp {
 // ---------- Feature 5: Payments & No-Show Risk Management ----------
 
 export type PaymentStatus = 'pending' | 'paid' | 'failed' | 'refunded';
-export type PaymentType = 'deposit' | 'consultation';
+export type PaymentType = 'deposit' | 'consultation' | 'service';
+export type PaymentMethod = 'card' | 'bank_transfer' | 'cash' | 'ewallet';
+export type RefundReason = 'patient_cancelled' | 'clinic_cancelled' | 'late_payment' | 'service_not_done' | 'overpaid' | 'other';
+/** How the patient wants to pay when booking. `deposit` only when the no-show policy requires it. */
+export type PayChoice = 'later' | 'full' | 'deposit';
 
+/** One amount to collect. `pending` + `reported_at` = the patient says the transfer was made, staff must check. */
 export interface Payment {
   id: string;
   appointment_id: string;
@@ -352,11 +376,55 @@ export interface Payment {
   refunded_amount: number;
   payment_type: PaymentType;
   status: PaymentStatus;
-  method: 'card' | 'bank_transfer' | 'cash' | 'ewallet';
+  method: PaymentMethod;
   idempotency_key: string;
   paid_at: string | null;
   refunded_at: string | null;
+  reported_at?: string | null;
+  /** Money the clinic still has to give back. */
+  refund_due?: number;
+  refund_reason?: RefundReason | '';
+  /** Bank account typed by the patient for the refund. */
+  refund_account?: string;
   created_at: string;
+}
+
+/** Price list entry (ultrasound, blood test, …). */
+export interface MedicalService {
+  id: string;
+  name: string;
+  description: string;
+  price: number;
+  is_active: boolean;
+}
+
+export type ServiceOrderStatus = 'proposed' | 'accepted' | 'declined' | 'done' | 'cancelled';
+
+/** A service the doctor ordered during the visit; name and price are fixed at that moment. */
+export interface ServiceOrder {
+  id: string;
+  appointment_id: string;
+  patient_id: string;
+  doctor_id: string;
+  service_id: string;
+  name: string;
+  price: number;
+  status: ServiceOrderStatus;
+  payment_id: string | null;
+  paid_at: string | null;
+  /** Who answered for the patient (staff may do it for people without a phone). */
+  decided_by: string | null;
+  decided_at: string | null;
+  done_at: string | null;
+  created_at: string;
+}
+
+/** Bank account that receives transfers. An empty account number switches online payment off. */
+export interface PaymentSettings {
+  bank_bin: string;
+  bank_name: string;
+  account_number: string;
+  account_name: string;
 }
 
 export interface NoShowPolicy {
@@ -396,6 +464,10 @@ export type NotificationChannel = 'in_app' | 'push' | 'local' | 'sync';
 
 export type NotificationCategory =
   | 'doctor_absence'
+  | 'appointment_booked'
+  | 'appointment_cancelled'
+  | 'prescription'
+  | 'emergency_arrival'
   | 'appointment_rescheduled'
   | 'reselect_required'
   | 'appointment_confirmed'
@@ -403,6 +475,8 @@ export type NotificationCategory =
   | 'medication_reminder'
   | 'follow_up_reminder'
   | 'no_show_policy'
+  | 'payment'
+  | 'service_order'
   | 'sync_status';
 
 export interface AppNotification {
@@ -435,6 +509,11 @@ export type AuditAction =
   | 'update_no_show_policy'
   | 'create_follow_up'
   | 'update_branch'
+  | 'receive_payment'
+  | 'reject_transfer'
+  | 'refund_payment'
+  | 'save_service'
+  | 'update_payment_settings'
   | 'publish_indoor_map'
   | 'rollback_indoor_map'
   | 'update_indoor_edge_status';

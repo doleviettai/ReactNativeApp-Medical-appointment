@@ -26,6 +26,7 @@ export default function DoctorScheduleScreen() {
   return (
     <Screen scroll>
       <PageHeader
+        titleInBar
         title="Lịch làm việc"
         subtitle="Chạm vào khung giờ trống để xóa, chạm vào khung đã đặt để xem lịch hẹn."
         action={<Button title="Tạo khung giờ" icon="add" onPress={() => router.push('/doctor/slot-generator')} />}

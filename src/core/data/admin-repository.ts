@@ -2,9 +2,7 @@
  * Admin data access (web: modules/admin/store/store.tsx + the admin_* Supabase RPCs).
  * Every function takes the acting admin's id and checks the role, like the RLS policies do.
  *
- * TODO(supabase): map each function to its RPC (admin_create_appointment, admin_create_patient,
- * admin_save_doctor, admin_set_doctor_active, admin_delete_doctor, admin_save_specialty,
- * admin_set_user_role) and the time_slots / appointments table writes.
+ * With Supabase, RLS and the admin_* functions check the role again on the server.
  */
 import { isSlotCoveredByAbsence } from '../domain/absence-rules';
 import { isActive, isSlotPast, slotInstant } from '../domain/appointment-rules';
@@ -17,13 +15,18 @@ import type {
   DoctorCard,
   DoctorInput,
   PatientRecordInput,
+  Payment,
   Profile,
   Role,
+  ServiceOrder,
   SlotDraft,
   Specialty,
   TimeSlot,
 } from '../domain/types';
 import { AppError } from '../errors';
+import { closeMoney, requireServicesClosed } from './payment-store';
+import * as actions from './remote-actions';
+import { isRemote, rpcWrite, sync } from './remote';
 import {
   db,
   delay,
@@ -50,11 +53,13 @@ export interface AdminSnapshot {
   slots: TimeSlot[];
   appointments: AppointmentView[];
   events: AppointmentEvent[];
+  payments: Payment[];
+  orders: ServiceOrder[];
 }
 
 /** Whole-clinic snapshot the admin screens derive everything from (web: StoreProvider readAll). */
 export async function getAdminSnapshot(adminId: string): Promise<AdminSnapshot> {
-  await delay(300);
+  await sync(['profiles', 'specialties', 'doctors', 'appointments', 'slots', 'events', 'payments', 'serviceOrders'], 300);
   requireAdmin(adminId);
   return {
     profiles: db.profiles.map((p) => ({ ...p })),
@@ -63,6 +68,8 @@ export async function getAdminSnapshot(adminId: string): Promise<AdminSnapshot> 
     slots: db.slots.map((s) => ({ ...s })),
     appointments: views(db.appointments),
     events: db.events.map((e) => ({ ...e })),
+    payments: db.payments.map((p) => ({ ...p })),
+    orders: db.serviceOrders.map((o) => ({ ...o })),
   };
 }
 
@@ -76,6 +83,7 @@ const requireAppointment = (id: string) => {
 
 /** Confirms every pending appointment in `ids`; returns how many changed. */
 export async function adminConfirm(adminId: string, ids: readonly string[]): Promise<number> {
+  if (isRemote()) return actions.confirmAppointments(ids);
   await delay(300);
   requireAdmin(adminId);
   let changed = 0;
@@ -83,6 +91,7 @@ export async function adminConfirm(adminId: string, ids: readonly string[]): Pro
     const a = db.appointments.find((x) => x.id === id);
     if (!a || a.status !== 'pending') continue;
     a.status = 'confirmed';
+    a.hold_expires_at = null;
     a.updated_at = nowIso();
     logEvent(a, 'confirm', 'admin');
     changed++;
@@ -93,34 +102,44 @@ export async function adminConfirm(adminId: string, ids: readonly string[]): Pro
 }
 
 export async function adminCancel(adminId: string, id: string, reason: string): Promise<void> {
+  if (isRemote()) {
+    if (!reason.trim()) throw new AppError('REASON_REQUIRED');
+    await actions.cancelAppointment(id, reason);
+    return;
+  }
   await delay(300);
   requireAdmin(adminId);
   const a = requireAppointment(id);
-  if (!isActive(a.status) || a.started_at) throw new AppError('ACTION_NOT_ALLOWED');
+  if (!isActive(a.status) || a.started_at || a.awaiting_results_at) throw new AppError('ACTION_NOT_ALLOWED');
   if (!reason.trim()) throw new AppError('REASON_REQUIRED');
   a.status = 'cancelled';
   a.cancel_reason = reason.trim();
   a.updated_at = nowIso();
   releaseSlot(a);
   logEvent(a, 'cancel', 'admin', { reason: a.cancel_reason });
+  closeMoney(a, 'admin');
   emitChange();
 }
 
 export async function adminComplete(adminId: string, id: string, note = ''): Promise<void> {
+  if (isRemote()) return void (await actions.completeAppointment(id, note));
   await delay(300);
   requireAdmin(adminId);
   const a = requireAppointment(id);
   if (a.status !== 'confirmed') throw new AppError('ACTION_NOT_ALLOWED');
+  requireServicesClosed(a);
   const ts = nowIso();
   a.status = 'completed';
   if (note.trim()) a.doctor_note = note.trim();
   a.completed_at = ts;
   a.updated_at = ts;
   logEvent(a, 'complete', 'admin');
+  closeMoney(a, 'admin');
   emitChange();
 }
 
 export async function adminNoShow(adminId: string, id: string): Promise<void> {
+  if (isRemote()) return actions.markNoShow(id);
   await delay(300);
   requireAdmin(adminId);
   const a = requireAppointment(id);
@@ -137,10 +156,12 @@ export async function adminNoShow(adminId: string, id: string): Promise<void> {
   a.status = 'no_show';
   a.updated_at = nowIso();
   logEvent(a, 'no_show', 'admin');
+  closeMoney(a, 'admin');
   emitChange();
 }
 
 export async function adminReschedule(adminId: string, id: string, slotId: string): Promise<void> {
+  if (isRemote()) return void (await actions.rescheduleAppointment(id, slotId));
   await delay(300);
   requireAdmin(adminId);
   moveAppointment(requireAppointment(id), slotId, 'admin');
@@ -152,6 +173,7 @@ export async function adminCreateAppointment(
   adminId: string,
   input: { patientId: string; slotId: string; reason: string; status: Extract<AppointmentStatus, 'pending' | 'confirmed'> },
 ): Promise<string> {
+  if (isRemote()) return actions.createAppointment(input);
   await delay(400);
   requireAdmin(adminId);
   const patient = db.profiles.find((p) => p.id === input.patientId && p.role === 'patient');
@@ -184,6 +206,7 @@ export async function adminCreateAppointment(
     checkin_qr_token: `QR-CC-${id}-${slot.slot_date.replace(/-/g, '')}`,
     checkin_qr_expires_at: qrExpires,
     payment_status: 'unpaid',
+    fee_vnd: doctor.consultation_fee,
     needs_manual_reschedule: false,
     patient_reselect_required: false,
     follow_up_of_id: null,
@@ -205,6 +228,7 @@ const emailOwner = (email: string, exceptId?: string) =>
 
 /** Web: RPC admin_create_patient — walk-in record, no login (email optional). */
 export async function adminCreatePatient(adminId: string, input: PatientRecordInput): Promise<Profile> {
+  if (isRemote()) return actions.createPatient(input);
   await delay(400);
   requireAdmin(adminId);
   if (emailOwner(input.email)) throw new AppError('EMAIL_TAKEN');
@@ -229,6 +253,7 @@ export async function adminCreatePatient(adminId: string, input: PatientRecordIn
 
 /** Email is the login identity and stays read-only once set. */
 export async function adminUpdatePatient(adminId: string, patientId: string, input: PatientRecordInput): Promise<void> {
+  if (isRemote()) return actions.updatePatient(patientId, input);
   await delay(400);
   requireAdmin(adminId);
   const p = db.profiles.find((x) => x.id === patientId && x.role === 'patient');
@@ -255,6 +280,7 @@ export async function adminUpdatePatient(adminId: string, patientId: string, inp
  * the account is promoted from patient to doctor. Returns the doctor id.
  */
 export async function adminSaveDoctor(adminId: string, input: DoctorInput, doctorId?: string): Promise<string> {
+  if (isRemote()) return actions.saveDoctor(input, doctorId);
   await delay(400);
   requireAdmin(adminId);
   if (!db.specialties.some((s) => s.id === input.specialty_id)) throw new AppError('VALIDATION');
@@ -297,6 +323,7 @@ export async function adminSaveDoctor(adminId: string, input: DoctorInput, docto
 
 /** Inactive doctors disappear from patient booking; existing appointments are kept. */
 export async function adminSetDoctorActive(adminId: string, doctorId: string, active: boolean): Promise<void> {
+  if (isRemote()) return rpcWrite('admin_set_doctor_active', { p_doctor_id: doctorId, p_is_active: active });
   await delay(300);
   requireAdmin(adminId);
   const doctor = db.doctors.find((d) => d.id === doctorId);
@@ -307,6 +334,7 @@ export async function adminSetDoctorActive(adminId: string, doctorId: string, ac
 
 /** Only doctors without any appointment can be deleted; the account goes back to "patient". */
 export async function adminDeleteDoctor(adminId: string, doctorId: string): Promise<void> {
+  if (isRemote()) return rpcWrite('admin_delete_doctor', { p_doctor_id: doctorId });
   await delay(400);
   requireAdmin(adminId);
   removeDoctor(doctorId);
@@ -326,6 +354,7 @@ function removeDoctor(doctorId: string) {
 // ---------- slots ----------
 
 export async function adminAddSlots(adminId: string, doctorId: string, drafts: readonly SlotDraft[]) {
+  if (isRemote()) return actions.addSlots(doctorId, drafts);
   await delay(400);
   requireAdmin(adminId);
   if (!db.doctors.some((d) => d.id === doctorId)) throw new AppError('NOT_FOUND');
@@ -336,6 +365,7 @@ export async function adminAddSlots(adminId: string, doctorId: string, drafts: r
 
 /** Deletes free slots; booked or history-referenced ones are kept and counted as skipped. */
 export async function adminDeleteSlots(adminId: string, ids: readonly string[]) {
+  if (isRemote()) return actions.deleteSlots(ids);
   await delay(300);
   requireAdmin(adminId);
   const removable = new Set(
@@ -353,6 +383,13 @@ export async function adminDeleteSlots(adminId: string, ids: readonly string[]) 
 // ---------- specialties ----------
 
 export async function adminSaveSpecialty(adminId: string, input: { id?: string; name: string; description: string }): Promise<void> {
+  if (isRemote()) {
+    return rpcWrite('admin_save_specialty', {
+      p_specialty_id: input.id ? Number(input.id) : null,
+      p_name: input.name.trim(),
+      p_description: input.description.trim(),
+    });
+  }
   await delay(300);
   requireAdmin(adminId);
   const name = input.name.trim();
@@ -372,6 +409,7 @@ export async function adminSaveSpecialty(adminId: string, input: { id?: string; 
 }
 
 export async function adminDeleteSpecialty(adminId: string, id: string): Promise<void> {
+  if (isRemote()) return actions.deleteSpecialty(id);
   await delay(300);
   requireAdmin(adminId);
   if (db.doctors.some((d) => d.specialty_id === id)) throw new AppError('IN_USE');
@@ -391,6 +429,16 @@ export async function adminSetUserRole(
   role: Role,
   doctorInfo?: { specialty_id: string; room: string; consultation_fee: number },
 ): Promise<void> {
+  if (isRemote()) {
+    if (profileId === adminId) throw new AppError('SELF_ROLE');
+    return rpcWrite('admin_set_user_role', {
+      p_profile_id: profileId,
+      p_role: role,
+      p_specialty_id: doctorInfo ? Number(doctorInfo.specialty_id) : null,
+      p_room: doctorInfo?.room.trim() ?? null,
+      p_consultation_fee: doctorInfo?.consultation_fee ?? null,
+    });
+  }
   await delay(400);
   requireAdmin(adminId);
   if (profileId === adminId) throw new AppError('SELF_ROLE');

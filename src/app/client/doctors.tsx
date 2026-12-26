@@ -41,6 +41,7 @@ export default function DoctorsScreen() {
   const header = (
     <View style={styles.header}>
       <PageHeader
+        titleInBar
         title="Đội ngũ bác sĩ"
         subtitle="Tìm kiếm theo tên hoặc chuyên khoa để đặt lịch nhanh"
         action={

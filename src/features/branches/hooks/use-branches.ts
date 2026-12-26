@@ -13,6 +13,17 @@ import {
 } from '@/core/data/branch-repository';
 import { useMutation } from '@/shared/hooks/use-mutation';
 import { useQuery } from '@/shared/hooks/use-query';
+import { mapFetch } from '@/shared/platform/map-client';
+
+// Map services only answer apps that say who they are, so every call goes through `mapFetch`.
+const findAddresses: typeof searchAddresses = (query, options) =>
+  searchAddresses(query, { ...options, fetchImpl: mapFetch });
+const findAddressAt: typeof reverseGeocode = (coords, options) =>
+  reverseGeocode(coords, { ...options, fetchImpl: mapFetch });
+const estimateRoute: typeof fetchRouteEstimate = (from, to, options) =>
+  fetchRouteEstimate(from, to, { ...options, fetchImpl: mapFetch });
+const findRoute: typeof fetchNavigationRoute = (from, to, options) =>
+  fetchNavigationRoute(from, to, { ...options, fetchImpl: mapFetch });
 
 export function useBranches(filter: BranchFilter = {}) {
   const key = [
@@ -45,8 +56,8 @@ export function useBranchLocationHistory(adminId?: string | null, branchId?: str
 }
 
 export const useSaveBranch = () => useMutation(adminSaveBranch);
-export const useAddressSearch = () => useMutation(searchAddresses);
-export const useReverseGeocode = () => useMutation(reverseGeocode);
-export const useRouteEstimate = () => useMutation(fetchRouteEstimate);
-export const useNavigationRoute = () => useMutation(fetchNavigationRoute);
+export const useAddressSearch = () => useMutation(findAddresses);
+export const useReverseGeocode = () => useMutation(findAddressAt);
+export const useRouteEstimate = () => useMutation(estimateRoute);
+export const useNavigationRoute = () => useMutation(findRoute);
 export const useScheduleTravelReminder = () => useMutation(scheduleTravelReminder);

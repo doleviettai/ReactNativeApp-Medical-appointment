@@ -49,6 +49,7 @@ export default function AdminPatientsScreen() {
   const header = (
     <View style={styles.header}>
       <PageHeader
+        titleInBar
         title="Quản lý bệnh nhân"
         subtitle={`${total} hồ sơ bệnh nhân trong hệ thống`}
         action={<Button title="Thêm bệnh nhân" icon="person-add-outline" onPress={() => router.push('/admin/patient-form')} />}

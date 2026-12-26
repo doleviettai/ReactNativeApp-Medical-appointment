@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { Linking, Pressable, StyleSheet, View } from 'react-native';
 
-import { validateProfile } from '@/core/domain/profile-rules';
-import type { Gender, PersonalInput, Profile } from '@/core/domain/types';
+import { normalizePhone, validateProfile } from '@/core/domain/profile-rules';
+import type { Gender, PersonalInput, Profile, Role } from '@/core/domain/types';
 import { errorCode } from '@/core/errors';
 import { fmtDate, fmtDateTime, parseVNDate } from '@/core/utils/format';
 import { ERROR_MESSAGE, GENDER_LABEL, PROFILE_FIELD_ERROR } from '@/shared/i18n/vi';
@@ -21,6 +21,8 @@ import { ThemedText } from '@/shared/ui/themed-text';
 import { useToast } from '@/shared/ui/toast';
 
 import { updateProfile, useProfile } from '../hooks/use-profile';
+import { ChangePasswordCard } from './change-password-card';
+import { PhotoActions } from './photo-actions';
 
 export interface ProfileStatistic {
   label: string;
@@ -38,9 +40,15 @@ const toDraft = (p: Profile): Draft => ({
   address: p.address,
 });
 
+const ROLE_TEXT: Record<Role, { name: string; title: string }> = {
+  patient: { name: 'Bệnh nhân', title: 'Hồ sơ bệnh nhân' },
+  doctor: { name: 'Bác sĩ', title: 'Thông tin cá nhân bác sĩ' },
+  admin: { name: 'Quản trị viên', title: 'Thông tin cá nhân quản trị viên' },
+};
+
 /**
- * "Hồ sơ của tôi" — view + edit personal info, account info, statistics and sign-out.
- * TODO: avatar upload (needs expo-image-picker) and "Mật khẩu & bảo mật" (MFA) from the web app.
+ * "Hồ sơ của tôi" — photo, personal info, password, account info, statistics and sign-out.
+ * TODO: two-step verification (MFA) from the web app.
  */
 export function ProfilePanel({
   userId,
@@ -65,7 +73,7 @@ export function ProfilePanel({
   if (loading && !profile) return <SkeletonList count={3} height={140} />;
   if (error || !profile) return <ErrorState onRetry={reload} />;
 
-  const role = profile.role === 'doctor' ? 'Bác sĩ' : 'Bệnh nhân';
+  const role = ROLE_TEXT[profile.role].name;
   const editing = draft !== null;
 
   async function save() {
@@ -118,7 +126,7 @@ export function ProfilePanel({
           HỒ SƠ CỦA TÔI
         </ThemedText>
         <ThemedText type="subtitle" themeColor="onPrimary">
-          {profile.role === 'doctor' ? 'Thông tin cá nhân bác sĩ' : 'Hồ sơ bệnh nhân'}
+          {ROLE_TEXT[profile.role].title}
         </ThemedText>
         <ThemedText type="small" themeColor="onPrimary" style={styles.bannerText}>
           Cập nhật thông tin để phòng khám liên hệ và hỗ trợ bạn chính xác hơn.
@@ -138,6 +146,7 @@ export function ProfilePanel({
               {role}
             </ThemedText>
           </View>
+          <PhotoActions profile={profile} />
         </View>
       </Card>
 
@@ -227,7 +236,7 @@ export function ProfilePanel({
             <TextField
               label="Số điện thoại"
               value={draft.phone}
-              onChangeText={(v) => setDraft({ ...draft, phone: v.replace(/\D/g, '').slice(0, 10) })}
+              onChangeText={(v) => setDraft({ ...draft, phone: normalizePhone(v) })}
               keyboardType="phone-pad"
               autoComplete="tel"
               hint="10 chữ số, bắt đầu bằng 0. Có thể để trống."
@@ -272,6 +281,8 @@ export function ProfilePanel({
           Thông tin định danh, email và vai trò được bảo vệ. Chỉ người được cấp quyền mới truy cập được hồ sơ của bạn.
         </Notice>
       </Card>
+
+      <ChangePasswordCard />
 
       <Card style={styles.gap}>
         <ThemedText type="heading">Thông tin tài khoản</ThemedText>
@@ -321,7 +332,7 @@ const styles = StyleSheet.create({
   eyebrow: { opacity: 0.8 },
   bannerText: { opacity: 0.9 },
   identity: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
-  rolePill: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', borderRadius: Radius.full, paddingHorizontal: Spacing.two + 2, paddingVertical: 2, marginTop: 4 },
+  rolePill: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', borderRadius: Radius.full, paddingHorizontal: Spacing.two + 2, paddingVertical: 2, marginVertical: 4 },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
   stats: { flexDirection: 'row', gap: Spacing.two, flexWrap: 'wrap' },
   stat: { flex: 1, minWidth: 140, borderRadius: Radius.md, padding: Spacing.three - 4, gap: 4 },

@@ -29,6 +29,7 @@ import { FilterChip } from '@/shared/ui/chip';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { EmptyState, Notice } from '@/shared/ui/feedback';
 import { Divider } from '@/shared/ui/misc';
+import { ResponsiveGrid } from '@/shared/ui/responsive-grid';
 import { Screen, ScreenFallback } from '@/shared/ui/screen';
 import { SelectField } from '@/shared/ui/select-field';
 import { StatCard } from '@/shared/ui/stat-card';
@@ -222,12 +223,12 @@ export default function AdminNoShowAnalyticsScreen() {
         />
       </Card>
 
-      <View style={styles.grid}>
+      <ResponsiveGrid mobileColumns={2} tabletColumns={2} desktopColumns={4} gap={Spacing.md}>
         <StatCard label="Tổng lịch" value={a.totalAppointments} icon="calendar-outline" hint={`${a.eligibleAppointments} đủ ĐK`} />
         <StatCard label="Tỷ lệ đến khám" value={fmtPct(a.attendanceRate)} icon="checkmark-circle-outline" tone="success" hint={`${a.completedCount} hoàn thành`} />
         <StatCard label="Tỷ lệ No-show" value={fmtPct(a.noShowRate)} icon="alert-circle-outline" tone="danger" hint={`${a.noShowCount} vắng mặt`} />
         <StatCard label="Tỷ lệ hủy lịch" value={fmtPct(a.cancelledRate)} icon="close-circle-outline" tone="warning" hint={`${a.cancelledCount} đã hủy`} />
-      </View>
+      </ResponsiveGrid>
 
       <Card style={styles.gap}>
         <ThemedText type="heading">Phân tích doanh thu (Kế toán chính xác)</ThemedText>
@@ -235,12 +236,12 @@ export default function AdminNoShowAnalyticsScreen() {
           Chỉ tính giao dịch đã thanh toán thành công (loại trừ {a.revenue.pendingPaymentCount} giao dịch chờ xử lý và{' '}
           {a.revenue.failedPaymentCount} giao dịch thất bại).
         </ThemedText>
-        <View style={styles.grid}>
+        <ResponsiveGrid mobileColumns={2} tabletColumns={2} desktopColumns={4} gap={Spacing.md}>
           <StatCard label="Doanh thu dự kiến" value={fmtCompactVND(a.revenue.expectedRevenue)} icon="cash-outline" />
           <StatCard label="Thực thu" value={fmtCompactVND(a.revenue.actualRevenue)} icon="wallet-outline" tone="success" />
           <StatCard label="Hoàn tiền" value={fmtCompactVND(a.revenue.refundedAmount)} icon="return-down-back-outline" tone="warning" />
           <StatCard label="Doanh thu thuần" value={fmtCompactVND(a.revenue.netRevenue)} icon="trending-up-outline" tone="primary" />
-        </View>
+        </ResponsiveGrid>
         <BarList
           data={[
             { key: 'exp', label: 'Doanh thu dự kiến', value: a.revenue.expectedRevenue, display: fmtVND(a.revenue.expectedRevenue), color: theme.primary },
@@ -460,7 +461,6 @@ const styles = StyleSheet.create({
   gap: { gap: Spacing.three },
   gapSm: { gap: Spacing.two },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two + 2 },
   rowTwo: { flexDirection: 'row', gap: Spacing.two },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
   flex: { flex: 1 },

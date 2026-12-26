@@ -56,6 +56,7 @@ export default function AdminAccountsScreen() {
   const header = (
     <View style={styles.header}>
       <PageHeader
+        titleInBar
         title="Tài khoản & Vai trò"
         subtitle="Quản lý quyền truy cập hệ thống ClinicCare."
       />

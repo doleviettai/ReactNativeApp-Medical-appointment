@@ -1,10 +1,14 @@
-import { router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState, type ReactNode } from 'react';
+import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { FlatList, ScrollView, StyleSheet, View } from 'react-native';
 
-import { getPatientDepositRequirement } from '@/core/data/clinic-repository';
 import { isSlotBookable } from '@/core/domain/appointment-rules';
+import { onlinePaymentOn, prepayAmount } from '@/core/domain/payment-rules';
+import type { PayChoice } from '@/core/domain/types';
 import { addDays, clinicDate, fmtDate, fmtVND, timeLabel, weekdayOf } from '@/core/utils/format';
+import { useBillingAction, useDepositRequirement, usePaymentSettings } from '@/features/billing/hooks/use-billing';
+import { payChoices } from '@/features/billing/model/billing';
+import { PayChoiceCard } from '@/features/billing/ui/pay-choice-card';
 import {
   useBookAppointment,
   useDoctors,
@@ -26,7 +30,6 @@ import { Avatar } from '@/shared/ui/avatar';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
 import { FilterChip } from '@/shared/ui/chip';
-import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { EmptyState, ErrorState, Notice, Skeleton, SkeletonList } from '@/shared/ui/feedback';
 import { Icon } from '@/shared/ui/icon';
 import { Divider } from '@/shared/ui/misc';
@@ -60,23 +63,27 @@ export default function BookingScreen() {
   const { width, isDesktop } = useResponsiveLayout();
   const desktopSummaryWidth = width >= 1200 ? 360 : 316;
   const contentStyle = useListContentStyle();
+  const navigation = useNavigation<{ setParams: (params: { doctorId?: string }) => void }>();
   const { user } = useSession();
   const { isOnline, enqueueMutation } = useOffline();
   const { data: profile } = useProfile(user?.id ?? '');
   const doctors = useDoctors();
   const specialties = useSpecialties();
   const booking = useBookAppointment();
+  const payFee = useBillingAction('payFee');
+  const paymentSettings = usePaymentSettings();
+  const deposit = useDepositRequirement(user?.id);
 
   const [step, setStep] = useState<Step>(params.doctorId ? 2 : 1);
   const [specialtyId, setSpecialtyId] = useState('all');
   const [doctorId, setDoctorId] = useState(params.doctorId ?? '');
-  const [date, setDate] = useState(() => clinicDate());
+  const [pickedDate, setPickedDate] = useState<string | null>(null);
   const [slotId, setSlotId] = useState('');
   const [reason, setReason] = useState('');
   const [booked, setBooked] = useState<Booked | null>(null);
-  const [depositPrompt, setDepositPrompt] = useState<{ amountVnd: number; reason: string } | null>(null);
+  const [pickedPay, setPickedPay] = useState<PayChoice | null>(null);
 
-  // Pre-select a doctor passed from "Danh sách bác sĩ" (adjust state during render instead of an effect).
+  // Pre-select a doctor passed from "Đội ngũ bác sĩ" (adjust state during render instead of an effect).
   const [lastParam, setLastParam] = useState(params.doctorId);
   if (params.doctorId !== lastParam) {
     setLastParam(params.doctorId);
@@ -90,21 +97,47 @@ export default function BookingScreen() {
 
   const doctorIds = useMemo(() => (doctors.data ?? []).map((c) => c.doctor.id), [doctors.data]);
   const availability = useDoctorsAvailability(doctorIds);
+  // Until a day is picked: today, or tomorrow when this doctor has nothing left today.
+  const date = pickedDate ?? addDays(clinicDate(), availability.data?.[doctorId]?.status === 'tomorrow' ? 1 : 0);
   const slots = useSlots(doctorId || undefined, date);
   const selectedDoctor = doctors.data?.find((d) => d.doctor.id === doctorId) ?? null;
   const selectedSlot = slots.data?.find((s) => s.id === slotId && isSlotBookable(s)) ?? null;
   const effectiveStep: Step = !selectedDoctor ? 1 : step === 3 && !selectedSlot ? 2 : step;
 
-  function reset() {
+  const fee = selectedDoctor?.doctor.consultation_fee ?? 0;
+  const depositRequired = deposit.data?.required ?? false;
+  const depositAmount = prepayAmount('deposit', fee, deposit.data?.depositAmountVnd ?? 0);
+  const choices = payChoices({
+    fee,
+    online: isOnline && !!paymentSettings.data && onlinePaymentOn(paymentSettings.data),
+    depositRequired,
+    depositAmount,
+  });
+  const pay = pickedPay && choices.includes(pickedPay) ? pickedPay : choices[0];
+  const prepay = pay === 'full' || pay === 'deposit' ? prepayAmount(pay, fee, depositAmount) : 0;
+  const busy = booking.busy || payFee.busy;
+
+  const reset = useCallback(() => {
     setStep(1);
     setSpecialtyId('all');
     setDoctorId('');
     setSlotId('');
     setReason('');
-    setDate(clinicDate());
+    setPickedDate(null);
     setBooked(null);
-    router.setParams({ doctorId: undefined });
-  }
+    setPickedPay(null);
+    navigation.setParams({ doctorId: undefined });
+  }, [navigation]);
+
+  // The tab stays mounted: leaving after a booking clears the success screen, so "Đặt lịch" starts a new one.
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        if (booked) reset();
+      },
+      [booked, reset],
+    ),
+  );
 
   function chooseSpecialty(id: string) {
     setSpecialtyId(id);
@@ -114,28 +147,35 @@ export default function BookingScreen() {
     }
   }
 
-  async function confirm(depositPaid = false) {
-    if (!user || !selectedSlot || !selectedDoctor) return;
+  async function confirm() {
+    if (!user || !selectedSlot || !selectedDoctor || !pay) return;
     const finalReason = reason.trim() || 'Khám bệnh';
     if (!isOnline) {
       await enqueueMutation({
         idempotencyKey: `book-${user.id}-${selectedSlot.id}`,
         type: 'book_appointment',
-        payload: { slotId: selectedSlot.id, reason: finalReason, depositPaid },
+        payload: { slotId: selectedSlot.id, reason: finalReason },
       });
       toast({
         tone: 'info',
         title: 'Đã lưu yêu cầu đặt lịch vào hàng đợi đồng bộ',
         description: 'Hệ thống sẽ tự gửi đặt lịch lên máy chủ ngay khi có Internet.',
       });
-      setDepositPrompt(null);
       reset();
       router.navigate('/client/appointments');
       return;
     }
-    const result = await booking.run(user.id, selectedSlot.id, finalReason, { depositPaid });
+    const result = await booking.run(user.id, selectedSlot.id, finalReason, { pay });
+    if (result.ok && result.value.appointment.hold_expires_at) {
+      // The slot is held; the payment screen shows how long.
+      const charge = await payFee.run(result.value.appointment.id);
+      reset();
+      router.navigate('/client/appointments');
+      if (charge.ok) router.push({ pathname: '/client/payment', params: { id: charge.value } });
+      else toast({ tone: 'error', ...ERROR_MESSAGE[charge.code] });
+      return;
+    }
     if (result.ok) {
-      setDepositPrompt(null);
       setBooked({
         doctor: selectedDoctor.profile.full_name,
         specialty: selectedDoctor.specialty?.name ?? '',
@@ -146,22 +186,28 @@ export default function BookingScreen() {
       });
       return;
     }
-    if (result.code === 'DEPOSIT_REQUIRED') {
-      const req = await getPatientDepositRequirement(user.id).catch(() => ({
-        required: true,
-        depositAmountVnd: 100_000,
-        reason: '',
-      }));
-      setDepositPrompt({ amountVnd: req.depositAmountVnd, reason: req.reason });
-      return;
-    }
     toast({ tone: 'error', ...ERROR_MESSAGE[result.code] });
     if (['SLOT_TAKEN', 'SLOT_PAST', 'SELF_OVERLAP', 'SLOT_LOCKED', 'DOCTOR_ABSENT'].includes(result.code)) {
       setSlotId('');
       setStep(2);
       slots.reload();
     }
+    if (result.code === 'DEPOSIT_REQUIRED') deposit.reload();
+    if (result.code === 'ONLINE_PAYMENT_OFF') paymentSettings.reload();
   }
+
+  const confirmTitle = prepay > 0 ? `Đặt lịch và trả ${fmtVND(prepay)}` : 'Xác nhận đặt lịch';
+  const payCard =
+    fee > 0 || depositRequired ? (
+      <PayChoiceCard
+        choices={choices}
+        value={pay}
+        onChange={setPickedPay}
+        fee={fee}
+        depositAmount={depositAmount}
+        depositReason={depositRequired ? (deposit.data?.reason ?? '') : undefined}
+      />
+    ) : null;
 
   // ---------- Success ----------
   if (booked) {
@@ -186,7 +232,7 @@ export default function BookingScreen() {
           <SummaryRow label="Ngày khám" value={booked.date} />
           <SummaryRow label="Giờ khám" value={booked.time} big />
           {booked.room ? <SummaryRow label="Phòng khám" value={booked.room} /> : null}
-          <SummaryRow label="Giá khám" value={fmtVND(booked.fee)} />
+          <SummaryRow label="Giá khám" value={booked.fee > 0 ? `${fmtVND(booked.fee)} · trả khi đến khám` : 'Miễn phí'} />
         </Card>
 
         <Notice tone="info" icon="information-circle-outline">
@@ -284,19 +330,20 @@ export default function BookingScreen() {
           ) : (
             <>
               <Button
-                title="Xác nhận đặt lịch"
+                title={confirmTitle}
                 variant="primary"
                 size="lg"
                 icon="checkmark-circle-outline"
-                loading={booking.busy}
-                onPress={() => void confirm(false)}
+                loading={busy}
+                disabled={!pay}
+                onPress={() => void confirm()}
                 fullWidth
               />
               <Button
                 title="Quay lại chọn giờ"
                 variant="secondary"
                 icon="arrow-back"
-                disabled={booking.busy}
+                disabled={busy}
                 onPress={() => setStep(2)}
                 fullWidth
               />
@@ -412,7 +459,7 @@ export default function BookingScreen() {
           <DateStrip
             value={date}
             onChange={(d) => {
-              setDate(d);
+              setPickedDate(d);
               setSlotId('');
             }}
           />
@@ -436,7 +483,7 @@ export default function BookingScreen() {
                     iconRight="arrow-forward"
                     variant="secondary"
                     onPress={() => {
-                      setDate(addDays(date, 1));
+                      setPickedDate(addDays(date, 1));
                       setSlotId('');
                     }}
                   />
@@ -444,7 +491,14 @@ export default function BookingScreen() {
               }
             />
           ) : (
-            <SlotGrid slots={slots.data ?? []} selectedId={slotId} onSelect={setSlotId} />
+            <SlotGrid
+              slots={slots.data ?? []}
+              selectedId={slotId}
+              onSelect={(id) => {
+                setSlotId(id);
+                setPickedDate(date);
+              }}
+            />
           )}
         </View>
       </View>
@@ -477,7 +531,7 @@ export default function BookingScreen() {
             </ThemedText>
           ) : null}
           <View style={styles.nav}>
-            <Button title="Quay lại" variant="secondary" size="lg" icon="arrow-back" onPress={() => setStep(1)} style={styles.back} />
+            <Button title="Quay lại" variant="secondary" size="lg" onPress={() => setStep(1)} style={styles.back} />
             <Button
               title={selectedSlot ? 'Tiếp tục' : 'Chọn giờ khám'}
               size="lg"
@@ -494,25 +548,6 @@ export default function BookingScreen() {
 
   // ---------- Step 3: review + send ----------
   const slot = selectedSlot!;
-  const depositDialog = (
-    <ConfirmDialog
-      open={!!depositPrompt}
-      tone="primary"
-      title="Yêu cầu đặt cọc giữ lịch"
-      message={
-        depositPrompt
-          ? `Chính sách phòng khám yêu cầu đặt cọc ${fmtVND(depositPrompt.amountVnd)} trước khi xác nhận lịch hẹn${
-              depositPrompt.reason ? ` (${depositPrompt.reason})` : ''
-            }. Xác nhận thanh toán đặt cọc ngay?`
-          : undefined
-      }
-      confirmLabel="Xác nhận đặt cọc & Đặt lịch"
-      loading={booking.busy}
-      onClose={() => setDepositPrompt(null)}
-      onConfirm={() => void confirm(true)}
-    />
-  );
-
   if (isDesktop) {
     return (
       <Screen scroll>
@@ -532,13 +567,13 @@ export default function BookingScreen() {
                 maxLength={1000}
               />
             </Card>
+            {payCard}
             <Notice tone="info" icon="information-circle-outline">
               Phòng khám sẽ gọi điện xác nhận qua số điện thoại trong hồ sơ của bạn.
             </Notice>
           </View>
           {renderDesktopSummary()}
         </View>
-        {depositDialog}
       </Screen>
     );
   }
@@ -563,6 +598,7 @@ export default function BookingScreen() {
           {doctor.doctor.room ? <SummaryRow label="Phòng khám" value={doctor.doctor.room} /> : null}
           <SummaryRow label="Giá khám" value={fmtVND(doctor.doctor.consultation_fee)} />
         </Card>
+        {payCard}
 
         <Card style={styles.summary}>
           <SummaryRow label="Người khám" value={profile?.full_name || user?.full_name || '—'} />
@@ -593,23 +629,22 @@ export default function BookingScreen() {
             title="Quay lại"
             variant="secondary"
             size="lg"
-            icon="arrow-back"
-            disabled={booking.busy}
+            disabled={busy}
             onPress={() => setStep(2)}
             style={styles.back}
           />
           <Button
-            title="Xác nhận đặt lịch"
+            title={confirmTitle}
             variant="primary"
             size="lg"
             icon="checkmark-circle-outline"
-            loading={booking.busy}
-            onPress={() => void confirm(false)}
+            loading={busy}
+            disabled={!pay}
+            onPress={() => void confirm()}
             style={styles.flex}
           />
         </View>
       </BottomBar>
-      {depositDialog}
     </Screen>
   );
 }

@@ -135,7 +135,7 @@ Migration PostgreSQL / Supabase an toàn, idempotent tại [20261226_003_indoor_
 ## 12. Các giới hạn còn tồn tại
 
 - Quét QR bằng camera trực tiếp cần tích hợp `expo-camera` (chưa cài thêm native package theo quy tắc R10); hiện người dùng có thể nhập mã QR hoặc chọn điểm QR xác thực trực tiếp để kiểm thử đầy đủ luồng xác thực.
-- Giọng nói tiếng Việt hoạt động trực tiếp trên Web qua Web Speech API (`vi-VN`); trên Native iOS/Android cần cài `expo-speech` trong development build để kích hoạt TTS native.
+- Giọng nói tiếng Việt chạy trên Web qua Web Speech API và trên iOS/Android qua `expo-speech`. Máy chưa có giọng tiếng Việt thì app báo cách tải; iPhone để chế độ im lặng thì không phát tiếng.
 - Định vị tự động bằng Bluetooth Beacon / Wi-Fi RTT / UWB chỉ mới sẵn sàng ở mức kiến trúc adapter, chưa có thiết bị phần cứng để kiểm chứng thực địa.
 
 ---
@@ -144,7 +144,7 @@ Migration PostgreSQL / Supabase an toàn, idempotent tại [20261226_003_indoor_
 
 - Chạy migration `supabase/migrations/20261226_003_indoor_navigation.sql` trên dự án Supabase production.
 - In và dán bảng mã QR vật lý (`CC-INDOOR:...`) xuất từ màn hình Admin tại các sảnh, hành lang và trước cửa thang máy của từng chi nhánh.
-- (Tùy chọn) Cài đặt `npx @expo/agent-cli install expo-camera expo-speech` nếu muốn quét QR qua camera native và đọc giọng nói trên iOS/Android.
+- `expo-camera` và `expo-speech` đã được cài, không cần cài thêm để quét QR và đọc giọng nói trên iOS/Android.
 
 ---
 

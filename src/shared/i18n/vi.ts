@@ -3,9 +3,20 @@
  * Core/model layers return codes; only UI layers import this file.
  */
 import type { DoctorStage } from '@/core/domain/appointment-rules';
-import type { ProfileFieldError, RegisterFieldError } from '@/core/domain/profile-rules';
+import type { NewPasswordFieldError, ProfileFieldError, RegisterFieldError } from '@/core/domain/profile-rules';
+import type { OrderStage } from '@/core/domain/payment-rules';
 import type { SlotLock, SlotPlanError } from '@/core/domain/slot-rules';
-import type { AppointmentStatus, EventAction, Gender, Role } from '@/core/domain/types';
+import type {
+  AppointmentStatus,
+  EventAction,
+  Gender,
+  PaymentMethod,
+  PaymentType,
+  PriorityLevel,
+  PriorityReason,
+  RefundReason,
+  Role,
+} from '@/core/domain/types';
 import type { AppErrorCode } from '@/core/errors';
 
 import type { StatusTone } from '@/shared/theme/theme';
@@ -29,10 +40,23 @@ export const DOCTOR_STAGE_META: Record<
   confirmed: STATUS_META.confirmed,
   waiting: { label: 'Đã đến · Chờ khám', tone: 'info', color: '#0284C7', bg: '#E6F4FE', text: '#0369A1' },
   ongoing: { label: 'Đang khám', tone: 'info', color: '#0B7A75', bg: '#E6F4F3', text: '#075955' },
+  awaiting_results: { label: 'Chờ kết quả', tone: 'purple', color: '#6D4AC4', bg: '#F1ECFC', text: '#5333A3' },
   completed: STATUS_META.completed,
   cancelled: STATUS_META.cancelled,
   no_show: STATUS_META.no_show,
 };
+
+/** Groups given priority by the Law on Medical Examination and Treatment 2023, article 3. */
+export const PRIORITY_REASON_LABEL: Record<PriorityReason, string> = {
+  child: 'Trẻ dưới 6 tuổi',
+  elderly: 'Từ 75 tuổi',
+  pregnant: 'Phụ nữ có thai',
+  disability: 'Khuyết tật nặng',
+  merit: 'Người có công',
+};
+
+export const priorityLabel = (level: PriorityLevel, reason: PriorityReason | '') =>
+  level === 'emergency' ? 'Cấp cứu' : level === 'normal' ? 'Không ưu tiên' : `Ưu tiên${reason ? ` · ${PRIORITY_REASON_LABEL[reason]}` : ''}`;
 
 export const GENDER_LABEL: Record<Gender | '', string> = { male: 'Nam', female: 'Nữ', other: 'Khác', '': 'Chưa cập nhật' };
 
@@ -48,6 +72,9 @@ export const PATIENT_STATUS_HELP: Record<AppointmentStatus, string> = {
   no_show: 'Bạn đã không đến khám theo lịch này.',
 };
 
+/** Booked with "pay now"; replaces the "pending" sentence. */
+export const PATIENT_HELD_HELP = 'Lịch được xác nhận khi phòng khám nhận được tiền.';
+
 export const ROLE_LABEL: Record<Role, string> = { admin: 'Quản trị viên', doctor: 'Bác sĩ', patient: 'Bệnh nhân' };
 
 /** Web: modules/doctor/data.ts actionLabel. */
@@ -56,11 +83,47 @@ export const EVENT_LABEL: Record<EventAction, string> = {
   confirm: 'Xác nhận lịch',
   check_in: 'Tiếp nhận bệnh nhân',
   start: 'Bắt đầu khám',
+  await_results: 'Chờ kết quả',
+  resume: 'Khám tiếp',
+  priority: 'Đổi mức ưu tiên',
   complete: 'Hoàn thành khám',
   cancel: 'Hủy lịch',
   no_show: 'Đánh dấu vắng',
   reschedule: 'Đổi lịch',
   save_note: 'Lưu ghi chú',
+};
+
+// ---------- payments ----------
+
+export const PAYMENT_TYPE_LABEL: Record<PaymentType, string> = {
+  consultation: 'Phí khám',
+  deposit: 'Tiền đặt cọc',
+  service: 'Dịch vụ kỹ thuật',
+};
+
+export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
+  cash: 'Tiền mặt',
+  bank_transfer: 'Chuyển khoản',
+  card: 'Thẻ',
+  ewallet: 'Ví điện tử',
+};
+
+export const REFUND_REASON_LABEL: Record<RefundReason, string> = {
+  patient_cancelled: 'Hủy lịch trước 24 giờ',
+  clinic_cancelled: 'Phòng khám hủy lịch',
+  late_payment: 'Tiền đến sau khi lịch đã đóng',
+  service_not_done: 'Dịch vụ không thực hiện',
+  overpaid: 'Trả thừa',
+  other: 'Lý do khác',
+};
+
+export const ORDER_STAGE_META: Record<OrderStage, { label: string; tone: StatusTone }> = {
+  waiting_answer: { label: 'Chờ bệnh nhân trả lời', tone: 'warning' },
+  waiting_payment: { label: 'Đồng ý · Chưa trả tiền', tone: 'warning' },
+  ready: { label: 'Đã trả tiền · Chờ làm', tone: 'info' },
+  done: { label: 'Đã làm', tone: 'success' },
+  declined: { label: 'Không làm', tone: 'neutral' },
+  cancelled: { label: 'Không thực hiện được', tone: 'neutral' },
 };
 
 /** Preset reasons in the admin cancel dialog (web: admin/store/constants.ts). */
@@ -95,19 +158,28 @@ export const WEEKDAY_LONG = ['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư
 export const ERROR_MESSAGE: Record<AppErrorCode, { title: string; description: string }> = {
   INVALID_CREDENTIALS: { title: 'Đăng nhập không thành công', description: 'Email hoặc mật khẩu chưa đúng.' },
   EMAIL_TAKEN: { title: 'Email đã được sử dụng', description: 'Vui lòng đăng nhập hoặc dùng email khác.' },
+  EMAIL_NOT_CONFIRMED: { title: 'Email chưa được xác nhận', description: 'Mở email và bấm vào liên kết xác nhận, sau đó đăng nhập lại.' },
+  EMAIL_CONFIRMATION_SENT: { title: 'Kiểm tra email của bạn', description: 'Đã tạo tài khoản. Mở email và bấm vào liên kết xác nhận, sau đó đăng nhập.' },
+  WEAK_PASSWORD: { title: 'Mật khẩu chưa đủ mạnh', description: 'Dùng mật khẩu dài hơn, gồm cả chữ và số.' },
+  SAME_PASSWORD: { title: 'Trùng mật khẩu cũ', description: 'Mật khẩu mới phải khác mật khẩu đang dùng.' },
+  RESET_EXPIRED: { title: 'Mã hoặc liên kết không dùng được', description: 'Mã hoặc liên kết không đúng, đã dùng rồi hoặc đã hết hạn. Hãy gửi lại email.' },
+  EMAIL_NOT_SENT: { title: 'Chưa gửi được email', description: 'Hệ thống chưa gửi được email đến địa chỉ này. Vui lòng gọi phòng khám để được hỗ trợ.' },
+  PHOTO_FAILED: { title: 'Chưa lưu được ảnh', description: 'Vui lòng thử lại sau hoặc chọn ảnh khác.' },
+  TOO_MANY_REQUESTS: { title: 'Thao tác quá nhanh', description: 'Vui lòng chờ vài phút rồi thử lại.' },
+  MFA_REQUIRED: { title: 'Tài khoản bật xác thực 2 bước', description: 'Ứng dụng này chưa hỗ trợ xác thực 2 bước. Vui lòng đăng nhập trên trang web.' },
   NOT_FOUND: { title: 'Không tìm thấy dữ liệu', description: 'Dữ liệu có thể đã bị thay đổi. Vui lòng tải lại.' },
   FORBIDDEN: { title: 'Không có quyền truy cập', description: 'Tài khoản của bạn không được phép thực hiện thao tác này.' },
   SLOT_TAKEN: { title: 'Khung giờ đã có người đặt', description: 'Khung giờ đã được đặt bởi người khác, vui lòng chọn khung giờ khác.' },
   SLOT_PAST: { title: 'Khung giờ đã qua', description: 'Vui lòng chọn một khung giờ khác trong tương lai.' },
   SELF_OVERLAP: { title: 'Trùng lịch hẹn của bạn', description: 'Bạn đã có một lịch hẹn khác trùng với khung giờ này. Vui lòng chọn giờ khác.' },
-  STATE_CHANGED: { title: 'Không thể hủy lịch hẹn', description: 'Không thể hủy lịch hẹn này (trạng thái đã thay đổi).' },
+  STATE_CHANGED: { title: 'Thông tin vừa thay đổi', description: 'Dữ liệu đã được cập nhật ở nơi khác. Vui lòng xem lại rồi thử lại.' },
   CONFLICT: { title: 'Hồ sơ vừa được cập nhật ở phiên khác', description: 'Tải lại hồ sơ để kiểm tra trước khi lưu.' },
   ACTION_NOT_ALLOWED: { title: 'Thao tác không hợp lệ', description: 'Trạng thái lịch hẹn đã thay đổi. Vui lòng tải lại.' },
   ANOTHER_ONGOING: { title: 'Đang có ca khám khác', description: 'Hoàn thành ca đang khám trước khi bắt đầu ca mới.' },
   NOTE_REQUIRED: { title: 'Thiếu kết luận khám', description: 'Cần nhập ghi chú/kết luận trước khi hoàn thành.' },
   REASON_REQUIRED: { title: 'Thiếu lý do', description: 'Vui lòng nhập lý do.' },
   VALIDATION: { title: 'Thông tin chưa hợp lệ', description: 'Kiểm tra thông tin được đánh dấu trong biểu mẫu.' },
-  NAME_TAKEN: { title: 'Tên đã tồn tại', description: 'Tên chuyên khoa đã tồn tại.' },
+  NAME_TAKEN: { title: 'Tên đã tồn tại', description: 'Tên này đã được sử dụng.' },
   IN_USE: { title: 'Không thể xóa', description: 'Dữ liệu vẫn đang được sử dụng. Hãy ngừng hoạt động để giữ lịch sử.' },
   NO_ACCOUNT: { title: 'Email chưa có tài khoản', description: 'Bác sĩ cần đăng ký tài khoản trước khi được thêm hồ sơ.' },
   ALREADY_DOCTOR: { title: 'Đã có hồ sơ bác sĩ', description: 'Tài khoản này đã có hồ sơ bác sĩ.' },
@@ -115,6 +187,12 @@ export const ERROR_MESSAGE: Record<AppErrorCode, { title: string; description: s
   ROLE_BLOCKED: {
     title: 'Không thể hạ vai trò',
     description: 'Bác sĩ đã có lịch hẹn. Hãy dùng “Ngừng hoạt động” để giữ lịch sử.',
+  },
+  ALREADY_CHECKED_IN: { title: 'Đã tiếp nhận trước đó', description: 'Bệnh nhân này đã có trong hàng chờ.' },
+  WRONG_DAY: { title: 'Không phải lịch hôm nay', description: 'Chỉ tiếp nhận được lịch hẹn của hôm nay.' },
+  RESCHEDULE_LIMIT: {
+    title: 'Đã hết lượt đổi lịch',
+    description: 'Trong 24 giờ trước giờ khám chỉ được đổi 1 lần. Vui lòng gọi phòng khám để được hỗ trợ.',
   },
   SLOT_LOCKED: {
     title: 'Khung giờ đã bị khóa',
@@ -127,6 +205,22 @@ export const ERROR_MESSAGE: Record<AppErrorCode, { title: string; description: s
   DEPOSIT_REQUIRED: {
     title: 'Yêu cầu đặt cọc trước khi đặt lịch',
     description: 'Tài khoản thuộc diện yêu cầu đặt cọc theo chính sách chống vắng mặt của phòng khám.',
+  },
+  ONLINE_PAYMENT_OFF: {
+    title: 'Chưa nhận thanh toán trên ứng dụng',
+    description: 'Phòng khám chưa mở thanh toán trực tuyến. Vui lòng trả tại quầy.',
+  },
+  PAYMENT_REQUIRED: {
+    title: 'Dịch vụ chưa được thanh toán',
+    description: 'Bệnh nhân cần trả tiền trước khi làm dịch vụ. Trường hợp cấp cứu, hãy đổi mức ưu tiên thành “Cấp cứu”.',
+  },
+  SERVICES_OPEN: {
+    title: 'Còn dịch vụ chưa xong',
+    description: 'Đánh dấu “Đã làm” hoặc “Không thực hiện” cho các dịch vụ còn lại trước khi hoàn thành ca khám.',
+  },
+  TRANSFER_PENDING: {
+    title: 'Có chuyển khoản đang chờ kiểm tra',
+    description: 'Bệnh nhân đã báo chuyển khoản. Hãy kiểm tra ở mục Thu ngân trước khi thu tiền.',
   },
   OFFLINE_NOT_ALLOWED: {
     title: 'Cần kết nối Internet',
@@ -167,11 +261,18 @@ export const PROFILE_FIELD_ERROR: Record<ProfileFieldError, string> = {
   ADDRESS_LENGTH: 'Địa chỉ tối đa 500 ký tự.',
 };
 
+export const NEW_PASSWORD_ERROR: Record<NewPasswordFieldError, string> = {
+  CURRENT_REQUIRED: 'Nhập mật khẩu hiện tại.',
+  PASSWORD_LENGTH: 'Mật khẩu cần từ 12 đến 128 ký tự.',
+  PASSWORD_SAME: 'Mật khẩu mới phải khác mật khẩu hiện tại.',
+  PASSWORD_MISMATCH: 'Mật khẩu nhập lại chưa khớp.',
+};
+
 export const REGISTER_FIELD_ERROR: Record<RegisterFieldError, string> = {
   NAME_LENGTH: 'Nhập họ tên từ 2 đến 100 ký tự.',
   PHONE_REQUIRED_FORMAT: 'Số điện thoại gồm 10 chữ số, bắt đầu bằng 0.',
   EMAIL_FORMAT: 'Nhập địa chỉ email hợp lệ.',
   PASSWORD_LENGTH: 'Mật khẩu cần từ 12 đến 128 ký tự.',
-  PASSWORD_MISMATCH: 'Mật khẩu xác nhận chưa khớp.',
+  PASSWORD_MISMATCH: 'Mật khẩu nhập lại chưa khớp.',
   AGREE_REQUIRED: 'Bạn cần đồng ý để tiếp tục.',
 };

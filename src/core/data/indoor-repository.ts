@@ -4,6 +4,9 @@
  * Enforces strict RBAC (`requireAdmin` on all mutations), branch isolation,
  * Draft/Published/Archived map versioning, pre-publish validation, QR verification,
  * real-time sync persistence hook, and patient/doctor read APIs.
+ *
+ * With Supabase, RLS decides what each account can read and the `app_admin_*_indoor_*` functions
+ * (supabase/setup/02_app_features.sql §8f) check permissions and do the writing.
  */
 import {
   buildIndoorQrCode,
@@ -32,7 +35,9 @@ import {
 } from '../domain/indoor-types';
 import { validateIndoorMapBundle } from '../domain/indoor-validation';
 import { AppError } from '../errors';
+import { searchText } from '../utils/format';
 import type { IndoorDbSlice } from './indoor-seed';
+import { isRemote, rpc, rpcWrite, sync } from './remote';
 import { db, delay, emitChange, nowIso, requireAdmin, uid, writeAuditLog } from './store';
 
 export interface IndoorSyncSnapshot {
@@ -64,6 +69,8 @@ export function getIndoorSyncSnapshot(): IndoorSyncSnapshot {
 }
 
 export function applySyncedIndoorSnapshot(snapshot: Partial<IndoorSyncSnapshot>): boolean {
+  // The server is the only source of maps; these snapshots exist for the demo data.
+  if (isRemote()) return false;
   if (!snapshot.indoor || !Array.isArray(snapshot.indoor.mapVersions)) return false;
   // Only apply if incoming snapshot has at least as many or newer updates
   const currentMax = db.indoor.mapVersions.reduce((acc, v) => (v.updated_at > acc ? v.updated_at : acc), '');
@@ -145,11 +152,98 @@ function assembleBundle(branchId: string, version: IndoorMapVersion): IndoorMapB
 }
 
 // ============================================================================
+// SUPABASE LOADING & OFFLINE COPY
+// ============================================================================
+
+/** Published map of one branch kept on the device: hospitals often have no signal inside. */
+export interface SavedIndoorMap {
+  bundle: IndoorMapBundle;
+  savedAt: string;
+}
+export type SavedIndoorMaps = Record<string, SavedIndoorMap>;
+
+let savedMaps: SavedIndoorMaps = {};
+let writeSavedMaps: ((maps: SavedIndoorMaps) => void) | null = null;
+
+/** Connects device storage. `stored` never replaces a map already downloaded in this session. */
+export function connectSavedIndoorMaps(stored: SavedIndoorMaps, write: (maps: SavedIndoorMaps) => void) {
+  savedMaps = { ...stored, ...savedMaps };
+  writeSavedMaps = write;
+  emitChange();
+}
+
+export const indoorMapSavedAt = (branchId: string): string | null => savedMaps[branchId]?.savedAt ?? null;
+
+function rememberMap(branchId: string, bundle: IndoorMapBundle | null) {
+  const next = { ...savedMaps };
+  if (bundle) next[branchId] = { bundle, savedAt: nowIso() };
+  else if (next[branchId]) delete next[branchId];
+  else return;
+  savedMaps = next;
+  writeSavedMaps?.(next);
+}
+
+/** Maps change rarely and every change arrives by realtime, so typing in the search box must not download them again. */
+const MAP_MAX_AGE_MS = 5 * 60_000;
+
+const isOfflineError = (error: unknown) => error instanceof AppError && error.code === 'NETWORK_ERROR';
+
+/** Names of doctors, specialties and appointments are extra: without a connection the map still works. */
+async function syncPeople(withAppointments = false) {
+  if (!isRemote()) return delay(40);
+  try {
+    await sync(['profiles', 'specialties', 'doctors', ...(withAppointments ? (['appointments'] as const) : [])], 0, MAP_MAX_AGE_MS);
+  } catch (error) {
+    if (!isOfflineError(error)) throw error;
+  }
+}
+
+/** Any version the signed-in account may read (drafts and archived versions: admin only). */
+async function loadVersionBundle(versionId: string): Promise<IndoorMapBundle | null> {
+  await sync([`indoorVersion:${versionId}`]);
+  const branchId = db.indoor.mapVersions.find((v) => v.id === versionId)?.branch_id;
+  if (!branchId) return null;
+  await sync([`indoor:${branchId}`]);
+  const version = db.indoor.mapVersions.find((v) => v.id === versionId);
+  return version ? assembleBundle(branchId, version) : null;
+}
+
+async function requireVersionBundle(versionId: string): Promise<IndoorMapBundle> {
+  const bundle = await loadVersionBundle(versionId);
+  if (!bundle) throw new AppError('NOT_FOUND');
+  return bundle;
+}
+
+/** Stamp of the last downloaded copy, so an unchanged map is not written to storage again. */
+const rememberedStamps = new Map<string, string>();
+
+async function loadPublishedBundle(branchId: string): Promise<IndoorMapBundle | null> {
+  try {
+    await sync([`indoor:${branchId}`], 0, MAP_MAX_AGE_MS);
+    const version = db.indoor.mapVersions.find((v) => v.branch_id === branchId && v.status === 'published');
+    if (version) await sync([`indoorVersion:${version.id}`], 0, MAP_MAX_AGE_MS);
+    const latest = version && db.indoor.mapVersions.find((v) => v.id === version.id && v.status === 'published');
+    const bundle = latest ? assembleBundle(branchId, latest) : null;
+    const stamp = JSON.stringify(bundle);
+    if (rememberedStamps.get(branchId) !== stamp) {
+      rememberedStamps.set(branchId, stamp);
+      rememberMap(branchId, bundle);
+    }
+    return bundle;
+  } catch (error) {
+    const saved = isOfflineError(error) ? savedMaps[branchId] : undefined;
+    if (saved) return saved.bundle;
+    throw error;
+  }
+}
+
+// ============================================================================
 // PUBLIC / PATIENT / DOCTOR READ APIS (strictly published versions only!)
 // ============================================================================
 
 /** Returns the currently published indoor map bundle for a branch (never exposes drafts). */
 export async function getPublishedIndoorMap(branchId: string): Promise<IndoorMapBundle | null> {
+  if (isRemote()) return loadPublishedBundle(branchId);
   await delay(40);
   const published = db.indoor.mapVersions
     .filter((v) => v.branch_id === branchId && v.status === 'published')
@@ -169,16 +263,25 @@ export async function searchIndoorRooms(
     amenitiesOnly?: boolean;
   } = {},
 ): Promise<IndoorRoomSearchResult[]> {
-  await delay(40);
+  await syncPeople();
   const bundle = await getPublishedIndoorMap(branchId);
   if (!bundle) return [];
 
-  const q = (options.query ?? '').trim().toLowerCase();
+  const q = searchText(options.query ?? '');
   const buildingById = new Map(bundle.buildings.map((b) => [b.id, b]));
   const floorById = new Map(bundle.floors.map((f) => [f.id, f]));
   const doctorById = new Map(db.doctors.map((d) => [d.id, d]));
   const profileById = new Map(db.profiles.map((p) => [p.id, p]));
   const specialtyById = new Map(db.specialties.map((s) => [s.id, s]));
+
+  // Rooms drawn in the editor carry no doctor list; those doctors are found by the room code in their profile.
+  const assigned = new Set(bundle.objects.filter((o) => o.is_active).flatMap((o) => o.doctor_ids));
+  const doctorIdsOf = (room: IndoorMapObject) => {
+    const code = room.object_type === 'room' ? searchText(room.code) : '';
+    if (!code) return room.doctor_ids;
+    const byCode = db.doctors.filter((d) => !assigned.has(d.id) && (d.branch_id ?? branchId) === branchId && searchText(d.room) === code);
+    return [...room.doctor_ids, ...byCode.map((d) => d.id)];
+  };
 
   const results: IndoorRoomSearchResult[] = [];
 
@@ -195,7 +298,7 @@ export async function searchIndoorRooms(
     const floor = floorById.get(obj.floor_id);
     if (!building || !floor) continue;
 
-    const matchedDoctors = obj.doctor_ids
+    const matchedDoctors = doctorIdsOf(obj)
       .map((docId) => {
         const doc = doctorById.get(docId);
         if (!doc) return null;
@@ -211,13 +314,13 @@ export async function searchIndoorRooms(
 
     let score = 1;
     if (q) {
-      const codeLower = obj.code.toLowerCase();
-      const nameLower = obj.name.toLowerCase();
-      const deptLower = obj.department.toLowerCase();
-      const descLower = obj.description.toLowerCase();
-      const tagsLower = obj.service_tags.join(' ').toLowerCase();
-      const docText = matchedDoctors.map((d) => `${d.name} ${d.specialtyName}`).join(' ').toLowerCase();
-      const locText = `${building.name} ${floor.name}`.toLowerCase();
+      const codeLower = searchText(obj.code);
+      const nameLower = searchText(obj.name);
+      const deptLower = searchText(obj.department);
+      const descLower = searchText(obj.description);
+      const tagsLower = searchText(obj.service_tags.join(' '));
+      const docText = searchText(matchedDoctors.map((d) => `${d.name} ${d.specialtyName}`).join(' '));
+      const locText = searchText(`${building.name} ${floor.name}`);
 
       if (codeLower === q) score = 100;
       else if (codeLower.includes(q)) score = 80;
@@ -262,7 +365,7 @@ export interface AppointmentIndoorTarget {
  * Detects if the room moved to a different code/floor than the doctor's legacy text field.
  */
 export async function getAppointmentIndoorTarget(appointmentId: string): Promise<AppointmentIndoorTarget | null> {
-  await delay(40);
+  await syncPeople(true);
   const appt = db.appointments.find((a) => a.id === appointmentId);
   if (!appt) return null;
   const doc = db.doctors.find((d) => d.id === appt.doctor_id);
@@ -334,7 +437,7 @@ export async function getDoctorIndoorWorkspace(userId: string): Promise<{
   floor: IndoorFloor | null;
   roomChangedNotice: string | null;
 } | null> {
-  await delay(40);
+  await syncPeople();
   const doc = db.doctors.find((d) => d.profile_id === userId || d.id === userId);
   if (!doc) return null;
   const branchId = doc.branch_id ?? 'b1';
@@ -423,7 +526,9 @@ export async function resolveIndoorQrCode(
         q.qr_code === trimmed &&
         q.map_version_id !== bundle.version.id,
     );
-    if (archivedMatch) {
+    // Patients cannot read archived versions on the server, so it answers this one question for them.
+    const outdated = archivedMatch || (isRemote() && (await rpc<boolean>('app_indoor_qr_is_old', { p_code: trimmed }).catch(() => false)));
+    if (outdated) {
       return { ok: false, errorCode: 'QR_OUTDATED_VERSION', qrBranchId: parsed.branchId };
     }
     return { ok: false, errorCode: 'QR_NOT_FOUND' };
@@ -517,8 +622,8 @@ export async function adminListIndoorVersions(
   floors: IndoorFloor[];
   history: IndoorMapChangeHistory[];
 }> {
-  await delay(40);
-  requireAdmin(adminId);
+  await sync([`indoor:${branchId}`], 40);
+  if (!isRemote()) requireAdmin(adminId);
   return {
     versions: db.indoor.mapVersions
       .filter((v) => v.branch_id === branchId)
@@ -542,6 +647,7 @@ export async function adminGetMapVersionBundle(
   adminId: string,
   versionId: string,
 ): Promise<IndoorMapBundle | null> {
+  if (isRemote()) return loadVersionBundle(versionId);
   await delay(40);
   requireAdmin(adminId);
   const ver = db.indoor.mapVersions.find((v) => v.id === versionId);
@@ -562,6 +668,7 @@ export async function adminSaveBuilding(
     is_active?: boolean;
   },
 ): Promise<IndoorBuilding> {
+  if (isRemote()) return rpcWrite<IndoorBuilding>('app_admin_save_indoor_building', { p_building: input });
   await delay(60);
   const admin = requireAdmin(adminId);
   const branch = db.branches.find((b) => b.id === input.branch_id);
@@ -622,6 +729,7 @@ export async function adminSaveFloor(
     is_active?: boolean;
   },
 ): Promise<IndoorFloor> {
+  if (isRemote()) return rpcWrite<IndoorFloor>('app_admin_save_indoor_floor', { p_floor: input });
   await delay(60);
   const admin = requireAdmin(adminId);
   const building = db.indoor.buildings.find((b) => b.id === input.building_id && b.branch_id === input.branch_id);
@@ -683,6 +791,16 @@ export async function adminCreateDraftMap(
   branchId: string,
   options: { title?: string; notes?: string; cloneFromVersionId?: string | null; empty?: boolean } = {},
 ): Promise<IndoorMapBundle> {
+  if (isRemote()) {
+    const id = await rpcWrite<string>('app_admin_create_indoor_draft', {
+      p_branch_id: branchId,
+      p_title: options.title ?? '',
+      p_notes: options.notes ?? '',
+      p_source_id: options.cloneFromVersionId ?? null,
+      p_empty: options.empty ?? false,
+    });
+    return requireVersionBundle(id);
+  }
   await delay(60);
   const admin = requireAdmin(adminId);
   if (!db.branches.some((b) => b.id === branchId)) throw new AppError('NOT_FOUND');
@@ -788,14 +906,30 @@ export async function adminSaveDraftContents(
     objects: IndoorMapObject[];
     nodes: IndoorNavNode[];
     edges: IndoorNavEdge[];
+    /** Demo data only. On the server QR codes are created one by one and kept as long as their node exists. */
     qrLocations?: IndoorQrLocation[];
+    /** `updated_at` of the version this drawing started from: a save made elsewhere since then is not overwritten. */
+    expectedUpdatedAt?: string;
   },
 ): Promise<IndoorMapBundle> {
+  if (isRemote()) {
+    await rpcWrite('app_admin_save_indoor_draft', {
+      p_version_id: versionId,
+      p_expected_updated_at: payload.expectedUpdatedAt ?? null,
+      p_objects: payload.objects,
+      p_nodes: payload.nodes,
+      p_edges: payload.edges,
+      p_title: payload.title ?? null,
+      p_notes: payload.notes ?? null,
+    });
+    return requireVersionBundle(versionId);
+  }
   await delay(60);
   const admin = requireAdmin(adminId);
   const ver = db.indoor.mapVersions.find((v) => v.id === versionId);
   if (!ver) throw new AppError('NOT_FOUND');
   if (ver.status !== 'draft') throw new AppError('INDOOR_VERSION_LOCKED');
+  if (payload.expectedUpdatedAt && payload.expectedUpdatedAt !== ver.updated_at) throw new AppError('CONFLICT');
 
   if (payload.title !== undefined) ver.title = payload.title.trim() || ver.title;
   if (payload.notes !== undefined) ver.notes = payload.notes.trim();
@@ -837,6 +971,7 @@ export async function adminValidateMapVersion(
   adminId: string,
   versionId: string,
 ): Promise<IndoorValidationReport> {
+  if (isRemote()) return validateIndoorMapBundle(await requireVersionBundle(versionId));
   await delay(30);
   requireAdmin(adminId);
   const ver = db.indoor.mapVersions.find((v) => v.id === versionId);
@@ -855,6 +990,7 @@ export async function adminPublishMapVersion(
   adminId: string,
   versionId: string,
 ): Promise<{ published: boolean; report: IndoorValidationReport; version: IndoorMapVersion }> {
+  if (isRemote()) return publishOnServer(versionId, 'draft');
   await delay(60);
   const admin = requireAdmin(adminId);
   const ver = db.indoor.mapVersions.find((v) => v.id === versionId);
@@ -897,11 +1033,26 @@ export async function adminPublishMapVersion(
   return { published: true, report, version: { ...ver } };
 }
 
+/** Checks the version as it is on the server now, then publishes exactly that content (CONFLICT if it changed in between). */
+async function publishOnServer(versionId: string, expected: 'draft' | 'archived') {
+  const bundle = await requireVersionBundle(versionId);
+  if (bundle.version.status !== expected) throw new AppError(expected === 'draft' ? 'INDOOR_VERSION_LOCKED' : 'ACTION_NOT_ALLOWED');
+  const report = validateIndoorMapBundle(bundle);
+  if (!report.isValid) return { published: false, report, version: bundle.version };
+  await rpcWrite('app_admin_publish_indoor_map', { p_version_id: versionId, p_expected_updated_at: bundle.version.updated_at });
+  return { published: true, report, version: (await requireVersionBundle(versionId)).version };
+}
+
 /** Rolls back to an archived map version by re-publishing it after validation. */
 export async function adminRollbackMapVersion(
   adminId: string,
   targetVersionId: string,
 ): Promise<IndoorMapVersion> {
+  if (isRemote()) {
+    const result = await publishOnServer(targetVersionId, 'archived');
+    if (!result.published) throw new AppError('INDOOR_MAP_INVALID');
+    return result.version;
+  }
   await delay(60);
   const admin = requireAdmin(adminId);
   const target = db.indoor.mapVersions.find((v) => v.id === targetVersionId);
@@ -958,6 +1109,9 @@ export async function adminToggleEdgeOpenStatus(
   isOpen: boolean,
   closedReason = '',
 ): Promise<IndoorNavEdge> {
+  if (isRemote()) {
+    return rpcWrite<IndoorNavEdge>('app_admin_set_indoor_edge', { p_edge_id: edgeId, p_open: isOpen, p_reason: closedReason });
+  }
   await delay(50);
   const admin = requireAdmin(adminId);
   const edge = db.indoor.edges.find((e) => e.id === edgeId);
@@ -1001,6 +1155,18 @@ export async function adminCreateQrLocation(
     location_hint?: string;
   },
 ): Promise<IndoorQrLocation> {
+  if (isRemote()) {
+    const branchId = (await requireVersionBundle(input.map_version_id)).branchId;
+    const id = `qr-${uid()}`;
+    return rpcWrite<IndoorQrLocation>('app_admin_create_indoor_qr', {
+      p_version_id: input.map_version_id,
+      p_node_id: input.node_id,
+      p_qr_id: id,
+      p_code: buildIndoorQrCode(branchId, id),
+      p_label: input.label,
+      p_hint: input.location_hint ?? '',
+    });
+  }
   await delay(50);
   const admin = requireAdmin(adminId);
   const ver = db.indoor.mapVersions.find((v) => v.id === input.map_version_id);

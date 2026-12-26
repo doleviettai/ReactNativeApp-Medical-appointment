@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import type {
@@ -10,6 +10,9 @@ import type {
   IndoorValidationReport,
 } from '@/core/domain/indoor-types';
 import { validateIndoorMapBundle } from '@/core/domain/indoor-validation';
+import { fmtDateTime, searchText } from '@/core/utils/format';
+import { qrToPng } from '@/core/utils/png';
+import { encodeQr } from '@/core/utils/qr';
 import { useBranches } from '@/features/branches/hooks/use-branches';
 import {
   useAdminCreateDraftMap,
@@ -32,12 +35,13 @@ import {
   INDOOR_STATUS_LABEL,
 } from '@/features/indoor/ui/indoor-labels';
 import { ERROR_MESSAGE } from '@/shared/i18n/vi';
+import { savePng } from '@/shared/platform/save-image';
 import { useSession } from '@/shared/session/session';
 import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
-import { EmptyState, Notice } from '@/shared/ui/feedback';
+import { EmptyState, ErrorState, Notice, SkeletonList } from '@/shared/ui/feedback';
 import { Icon } from '@/shared/ui/icon';
 import { PageHeader } from '@/shared/ui/page-header';
 import { Screen } from '@/shared/ui/screen';
@@ -50,6 +54,11 @@ type AdminTab = 'editor' | 'structure' | 'edges_qr' | 'versions';
 type EditorTool =
   | 'select'
   | 'add_room'
+  | 'add_entrance'
+  | 'add_reception'
+  | 'add_pharmacy'
+  | 'add_lab'
+  | 'add_waiting'
   | 'add_wall'
   | 'add_corridor'
   | 'add_elevator'
@@ -69,17 +78,20 @@ function makeTempId(prefix: string) {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+const doorLabel = (o: Pick<IndoorMapObject, 'object_type' | 'code' | 'name'>) => (o.object_type === 'room' ? `Cửa ${o.code}` : o.name);
+
 export default function AdminIndoorMapsScreen() {
   const theme = useTheme();
   const toast = useToast();
   const { user } = useSession();
 
   const { data: branches } = useBranches({ includeInactive: true });
-  const [selectedBranchId, setSelectedBranchId] = useState<string>('b1');
+  const [pickedBranchId, setSelectedBranchId] = useState<string>('');
+  const selectedBranchId = pickedBranchId || (branches?.[0]?.id ?? '');
   const [tab, setTab] = useState<AdminTab>('editor');
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
 
-  const { data: overview, reload: reloadOverview } = useAdminIndoorOverview(user?.id, selectedBranchId);
+  const { data: overview, error: overviewError, reload: reloadOverview } = useAdminIndoorOverview(user?.id, selectedBranchId);
   const [selectedVersionId, setSelectedVersionId] = useState<string | undefined>(undefined);
 
   const effectiveVersionId = useMemo(() => {
@@ -92,7 +104,7 @@ export default function AdminIndoorMapsScreen() {
     return (draft ?? published ?? overview.versions[0]).id;
   }, [overview, selectedVersionId]);
 
-  const { data: loadedBundle, reload: reloadBundle } = useAdminIndoorBundle(user?.id, effectiveVersionId);
+  const { data: loadedBundle, loading: bundleLoading, error: bundleError, reload: reloadBundle } = useAdminIndoorBundle(user?.id, effectiveVersionId);
 
   // Mutations
   const saveBuildingMut = useAdminSaveBuilding();
@@ -109,14 +121,21 @@ export default function AdminIndoorMapsScreen() {
   const [draftNodes, setDraftNodes] = useState<IndoorNavNode[]>([]);
   const [draftEdges, setDraftEdges] = useState<IndoorNavEdge[]>([]);
   const [dirty, setDirty] = useState(false);
+  /** Which saved content the drawing on screen started from. */
+  const [base, setBase] = useState<{ id: string; updatedAt: string } | null>(null);
   const [undoStack, setUndoStack] = useState<DraftSnapshot[]>([]);
   const [redoStack, setRedoStack] = useState<DraftSnapshot[]>([]);
 
+  // Every change in the clinic (a new booking, for example) reloads the open screens. The drawing is replaced only
+  // by another version, or by newer content when nothing here is unsaved.
   useEffect(() => {
     if (!loadedBundle) return;
+    const { id, updated_at: updatedAt } = loadedBundle.version;
+    if (base?.id === id && (dirty || base.updatedAt === updatedAt)) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       if (cancelled) return;
+      setBase({ id, updatedAt });
       setDraftObjects(loadedBundle.objects);
       setDraftNodes(loadedBundle.nodes);
       setDraftEdges(loadedBundle.edges);
@@ -128,7 +147,7 @@ export default function AdminIndoorMapsScreen() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [loadedBundle]);
+  }, [loadedBundle, base, dirty]);
 
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>('');
   const [selectedFloorId, setSelectedFloorId] = useState<string>('');
@@ -179,6 +198,8 @@ export default function AdminIndoorMapsScreen() {
   const [qrHint, setQrHint] = useState('');
   const [edgeCloseReason, setEdgeCloseReason] = useState('Bảo trì / sửa chữa hành lang');
 
+  const [placeQuery, setPlaceQuery] = useState('');
+
   // Vertical link helper
   const [verticalTargetNodeId, setVerticalTargetNodeId] = useState('');
 
@@ -208,7 +229,11 @@ export default function AdminIndoorMapsScreen() {
     };
   }, [loadedBundle, draftObjects, draftNodes, draftEdges]);
 
+  /** Counts drawing changes, so a change made while a save is running is still marked as unsaved. */
+  const edits = useRef(0);
+
   const pushUndo = useCallback(() => {
+    edits.current += 1;
     setUndoStack((prev) => [
       ...prev.slice(-24),
       { objects: draftObjects, nodes: draftNodes, edges: draftEdges },
@@ -219,6 +244,7 @@ export default function AdminIndoorMapsScreen() {
 
   const handleUndo = () => {
     if (undoStack.length === 0) return;
+    edits.current += 1;
     const prev = undoStack[undoStack.length - 1];
     setRedoStack((r) => [...r, { objects: draftObjects, nodes: draftNodes, edges: draftEdges }]);
     setUndoStack((u) => u.slice(0, -1));
@@ -230,6 +256,7 @@ export default function AdminIndoorMapsScreen() {
 
   const handleRedo = () => {
     if (redoStack.length === 0) return;
+    edits.current += 1;
     const next = redoStack[redoStack.length - 1];
     setUndoStack((u) => [...u, { objects: draftObjects, nodes: draftNodes, edges: draftEdges }]);
     setRedoStack((r) => r.slice(0, -1));
@@ -252,20 +279,26 @@ export default function AdminIndoorMapsScreen() {
     }
   };
 
-  const handleSaveDraft = async () => {
-    if (!user || !loadedBundle || !isDraft) return;
+  const handleSaveDraft = async (): Promise<boolean> => {
+    if (!user || !loadedBundle || !isDraft) return false;
+    const editsAtSave = edits.current;
     const res = await saveDraftMut.run(user.id, loadedBundle.version.id, {
       objects: draftObjects,
       nodes: draftNodes,
       edges: draftEdges,
+      expectedUpdatedAt: base?.updatedAt,
     });
     if (res.ok) {
-      setDirty(false);
+      setBase({ id: res.value.version.id, updatedAt: res.value.version.updated_at });
+      if (edits.current === editsAtSave) setDirty(false);
       reloadBundle();
       toast({ tone: 'success', title: 'Đã lưu bản nháp sơ đồ' });
+    } else if (res.code === 'CONFLICT') {
+      toast({ tone: 'error', title: 'Bản nháp vừa được lưu ở nơi khác', description: 'Rời màn hình này rồi mở lại để lấy bản mới nhất. Phần chưa lưu ở đây sẽ mất.' });
     } else {
       toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
     }
+    return res.ok;
   };
 
   const handleValidate = () => {
@@ -283,9 +316,8 @@ export default function AdminIndoorMapsScreen() {
 
   const handlePublish = async () => {
     if (!user || !loadedBundle || !isDraft) return;
-    if (dirty) {
-      await handleSaveDraft();
-    }
+    // Publishing after a failed save would send out the older drawing.
+    if (dirty && !(await handleSaveDraft())) return;
     const res = await publishMut.run(user.id, loadedBundle.version.id);
     if (!res.ok) {
       toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
@@ -352,6 +384,12 @@ export default function AdminIndoorMapsScreen() {
 
     const typeMap: Record<string, { type: IndoorObjectType; w: number; h: number; code: string; name: string; walkable: boolean; restricted: boolean }> = {
       add_room: { type: 'room', w: 6, h: 5, code: `P.${currentFloor.floor_number}0${draftObjects.length % 9 + 1}`, name: 'Phòng khám mới', walkable: false, restricted: false },
+      // Publishing requires an entrance: every route is checked from there.
+      add_entrance: { type: 'entrance', w: 5, h: 3, code: 'CONG', name: 'Cổng chính', walkable: true, restricted: false },
+      add_reception: { type: 'reception', w: 6, h: 4, code: 'TN', name: 'Quầy tiếp nhận', walkable: false, restricted: false },
+      add_pharmacy: { type: 'pharmacy', w: 6, h: 5, code: 'NT', name: 'Nhà thuốc', walkable: false, restricted: false },
+      add_lab: { type: 'lab', w: 7, h: 5, code: 'XN', name: 'Khu xét nghiệm', walkable: false, restricted: false },
+      add_waiting: { type: 'waiting_area', w: 7, h: 4, code: 'KC', name: 'Khu chờ', walkable: true, restricted: false },
       add_wall: { type: 'wall', w: 8, h: 0.6, code: '', name: 'Tường ngăn', walkable: false, restricted: false },
       add_corridor: { type: 'corridor', w: 10, h: 3.5, code: '', name: 'Hành lang', walkable: true, restricted: false },
       add_elevator: { type: 'elevator', w: 3.5, h: 3.5, code: 'TM-NEW', name: 'Thang máy mới', walkable: true, restricted: false },
@@ -367,7 +405,7 @@ export default function AdminIndoorMapsScreen() {
     const objId = makeTempId('obj');
     let entryNodeId: string | null = null;
 
-    if (cfg.type === 'room' || cfg.type === 'elevator' || cfg.type === 'stairs' || cfg.type === 'restroom') {
+    if (cfg.type !== 'wall' && cfg.type !== 'corridor' && cfg.type !== 'restricted_area') {
       entryNodeId = makeTempId('n');
       const nodeY = Math.min(currentFloor.height_meters - 0.5, clampedY + cfg.h + 1);
       const autoNode: IndoorNavNode = {
@@ -378,11 +416,11 @@ export default function AdminIndoorMapsScreen() {
         floor_id: currentFloor.id,
         x: Math.round((clampedX + cfg.w / 2) * 2) / 2,
         y: Math.round(nodeY * 2) / 2,
-        node_type: cfg.type === 'elevator' ? 'elevator' : cfg.type === 'stairs' ? 'stairs' : 'room_door',
-        label: cfg.type === 'room' ? `Cửa ${cfg.code}` : cfg.name,
+        node_type: cfg.type === 'elevator' || cfg.type === 'stairs' || cfg.type === 'entrance' ? cfg.type : 'room_door',
+        label: doorLabel({ object_type: cfg.type, code: cfg.code, name: cfg.name }),
         room_id: objId,
         connector_group_id: null,
-        is_public_start: cfg.type === 'elevator',
+        is_public_start: cfg.type === 'elevator' || cfg.type === 'entrance' || cfg.type === 'reception',
         is_active: true,
       };
       setDraftNodes((prev) => [...prev, autoNode]);
@@ -401,7 +439,7 @@ export default function AdminIndoorMapsScreen() {
       height: cfg.h,
       code: cfg.code,
       name: cfg.name,
-      department: cfg.type === 'room' ? 'Nội tổng quát' : '',
+      department: '',
       specialty_id: null,
       doctor_ids: [],
       service_tags: [],
@@ -433,15 +471,16 @@ export default function AdminIndoorMapsScreen() {
       const fromNode = draftNodes.find((n) => n.id === connectFromNodeId);
       if (fromNode) {
         pushUndo();
-        const isVertical = fromNode.floor_id !== node.floor_id;
-        const edgeType: IndoorNavEdge['edge_type'] = isVertical
-          ? fromNode.node_type === 'elevator' || node.node_type === 'elevator'
-            ? 'elevator'
-            : 'stairs'
-          : 'corridor';
-        const distMeters = isVertical
-          ? 6
-          : Math.max(0.5, Math.round(Math.hypot(node.x - fromNode.x, node.y - fromNode.y) * 10) / 10);
+        // Buildings and floors have separate coordinates, so these lengths are typical values, not measured ones.
+        let edgeType: IndoorNavEdge['edge_type'] = 'corridor';
+        let distMeters = Math.max(0.5, Math.round(Math.hypot(node.x - fromNode.x, node.y - fromNode.y) * 10) / 10);
+        if (fromNode.building_id !== node.building_id) {
+          edgeType = 'bridge';
+          distMeters = 12;
+        } else if (fromNode.floor_id !== node.floor_id) {
+          edgeType = fromNode.node_type === 'elevator' || node.node_type === 'elevator' ? 'elevator' : 'stairs';
+          distMeters = 6;
+        }
         const newEdge: IndoorNavEdge = {
           id: makeTempId('e'),
           map_version_id: loadedBundle.version.id,
@@ -486,12 +525,19 @@ export default function AdminIndoorMapsScreen() {
     if (!selectedObjectId || !isDraft) return;
     pushUndo();
     setDraftObjects((prev) => prev.map((o) => (o.id === selectedObjectId ? { ...o, ...patch } : o)));
+    // The door keeps its automatic name in step with the room; a name typed by hand is left alone.
+    if (selectedObject && (patch.code !== undefined || patch.name !== undefined)) {
+      const before = doorLabel(selectedObject);
+      const after = doorLabel({ ...selectedObject, ...patch });
+      setDraftNodes((prev) => prev.map((n) => (n.room_id === selectedObjectId && n.label === before ? { ...n, label: after } : n)));
+    }
   };
 
   const deleteSelectedObject = () => {
     if (!selectedObjectId || !isDraft) return;
     pushUndo();
     setDraftObjects((prev) => prev.filter((o) => o.id !== selectedObjectId));
+    setDraftNodes((prev) => prev.map((n) => (n.room_id === selectedObjectId ? { ...n, room_id: null } : n)));
     setSelectedObjectId(null);
   };
 
@@ -505,6 +551,7 @@ export default function AdminIndoorMapsScreen() {
     if (!selectedNodeId || !isDraft) return;
     pushUndo();
     setDraftNodes((prev) => prev.filter((n) => n.id !== selectedNodeId));
+    setDraftObjects((prev) => prev.map((o) => (o.entry_node_id === selectedNodeId ? { ...o, entry_node_id: null } : o)));
     setDraftEdges((prev) => prev.filter((e) => e.from_node_id !== selectedNodeId && e.to_node_id !== selectedNodeId));
     setSelectedNodeId(null);
   };
@@ -603,6 +650,15 @@ export default function AdminIndoorMapsScreen() {
 
   const handleToggleEdgeLive = async (edge: IndoorNavEdge) => {
     if (!user) return;
+    if (isDraft) {
+      pushUndo();
+      const reason = edgeCloseReason.trim() || 'Đang sửa chữa / tạm đóng';
+      setDraftEdges((prev) =>
+        prev.map((e) => (e.id === edge.id ? { ...e, is_open: !e.is_open, closed_reason: e.is_open ? reason : '' } : e)),
+      );
+      toast({ tone: 'info', title: edge.is_open ? 'Đã đóng lối đi trong bản nháp' : 'Đã mở lối đi trong bản nháp', description: 'Lưu và xuất bản để bệnh nhân thấy thay đổi.' });
+      return;
+    }
     const res = await toggleEdgeMut.run(user.id, edge.id, !edge.is_open, edgeCloseReason);
     if (res.ok) {
       reloadBundle();
@@ -618,6 +674,8 @@ export default function AdminIndoorMapsScreen() {
 
   const handleCreateQr = async () => {
     if (!user || !loadedBundle || !qrNodeId) return;
+    // The chosen point may exist only in the unsaved drawing.
+    if (dirty && !(await handleSaveDraft())) return;
     const res = await createQrMut.run(user.id, {
       map_version_id: loadedBundle.version.id,
       node_id: qrNodeId,
@@ -633,6 +691,21 @@ export default function AdminIndoorMapsScreen() {
       toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
     }
   };
+
+  const handleSaveQrImage = async (label: string, code: string) => {
+    const cells = encodeQr(code);
+    const result = cells ? await savePng(`qr-${searchText(label).replace(/[^a-z0-9]+/g, '-')}.png`, qrToPng(cells)) : 'failed';
+    if (result === 'saved' || result === 'downloaded') {
+      toast({ tone: 'success', title: 'Đã lưu ảnh mã QR', description: 'In ảnh này và dán đúng vị trí đã đặt tên.' });
+    } else {
+      toast({ tone: 'error', title: result === 'denied' ? 'Chưa có quyền lưu ảnh' : 'Không lưu được ảnh' });
+    }
+  };
+
+  const nodeLabel = (id: string) => draftNodes.find((n) => n.id === id)?.label || id;
+  const wanted = searchText(placeQuery);
+  const matchingEdges = draftEdges.filter((e) => searchText(`${nodeLabel(e.from_node_id)} ${nodeLabel(e.to_node_id)} ${INDOOR_EDGE_LABEL[e.edge_type]}`).includes(wanted));
+  const matchingNodes = draftNodes.filter((n) => searchText(n.label || n.id).includes(wanted));
 
   if (!user || user.role !== 'admin') {
     return (
@@ -882,6 +955,11 @@ export default function AdminIndoorMapsScreen() {
                         [
                           ['select', 'Chọn / Sửa'],
                           ['add_room', '+ Phòng khám'],
+                          ['add_entrance', '+ Lối vào chính'],
+                          ['add_reception', '+ Quầy tiếp nhận'],
+                          ['add_pharmacy', '+ Nhà thuốc'],
+                          ['add_lab', '+ Xét nghiệm'],
+                          ['add_waiting', '+ Khu chờ'],
                           ['add_wall', '+ Tường'],
                           ['add_corridor', '+ Hành lang'],
                           ['add_elevator', '+ Thang máy'],
@@ -1002,6 +1080,11 @@ export default function AdminIndoorMapsScreen() {
                       />
                     </View>
                   </View>
+                  {selectedObject.object_type === 'room' ? (
+                    <ThemedText type="caption" themeColor="textSecondary">
+                      Đặt mã phòng trùng với số phòng trong hồ sơ bác sĩ để lịch hẹn của bác sĩ đó dẫn tới đúng phòng này.
+                    </ThemedText>
+                  ) : null}
                   {isDraft ? (
                     <View style={styles.chipRow}>
                       <Button title="← X-1m" size="sm" variant="secondary" onPress={() => updateSelectedObject({ x: Math.max(0, selectedObject.x - 1) })} />
@@ -1126,6 +1209,15 @@ export default function AdminIndoorMapsScreen() {
                 </Card>
               ) : null}
             </>
+          ) : overviewError || bundleError ? (
+            <ErrorState
+              onRetry={() => {
+                reloadOverview();
+                reloadBundle();
+              }}
+            />
+          ) : !overview || bundleLoading ? (
+            <SkeletonList count={2} height={160} />
           ) : (
             <EmptyState
               icon="map-outline"
@@ -1206,6 +1298,14 @@ export default function AdminIndoorMapsScreen() {
       {/* ================================================================= */}
       {tab === 'edges_qr' && loadedBundle ? (
         <View style={styles.section}>
+          <TextField
+            icon="search-outline"
+            label="Tìm lối đi hoặc điểm trên sơ đồ"
+            value={placeQuery}
+            onChangeText={setPlaceQuery}
+            placeholder="VD: thang máy, P.201, sảnh"
+            autoCorrect={false}
+          />
           <Card style={styles.card}>
             <ThemedText type="heading">Đóng / Mở lối đi & Thang máy (cập nhật định tuyến ngay)</ThemedText>
             <TextField
@@ -1213,14 +1313,12 @@ export default function AdminIndoorMapsScreen() {
               value={edgeCloseReason}
               onChangeText={setEdgeCloseReason}
             />
-            {loadedBundle.edges.slice(0, 14).map((edge) => {
-              const a = loadedBundle.nodes.find((n) => n.id === edge.from_node_id);
-              const b = loadedBundle.nodes.find((n) => n.id === edge.to_node_id);
+            {matchingEdges.slice(0, 14).map((edge) => {
               return (
                 <View key={edge.id} style={[styles.listRow, { borderColor: theme.borderSubtle }]}>
                   <View style={styles.flex}>
                     <ThemedText type="smallBold">
-                      {a?.label || edge.from_node_id} ↔ {b?.label || edge.to_node_id}
+                      {nodeLabel(edge.from_node_id)} ↔ {nodeLabel(edge.to_node_id)}
                     </ThemedText>
                     <ThemedText type="caption" themeColor={edge.is_open ? 'success' : 'danger'}>
                       {INDOOR_EDGE_LABEL[edge.edge_type]} · {edge.distance_meters}m ·{' '}
@@ -1236,6 +1334,11 @@ export default function AdminIndoorMapsScreen() {
                 </View>
               );
             })}
+            {matchingEdges.length > 14 ? (
+              <ThemedText type="caption" themeColor="textSecondary">
+                Còn {matchingEdges.length - 14} lối đi khác. Nhập tên điểm ở ô tìm kiếm để thu gọn danh sách.
+              </ThemedText>
+            ) : null}
           </Card>
 
           <Card style={styles.card}>
@@ -1253,6 +1356,13 @@ export default function AdminIndoorMapsScreen() {
                     </ThemedText>
                   ) : null}
                 </View>
+                <Button
+                  title="Lưu ảnh QR"
+                  icon="download-outline"
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => void handleSaveQrImage(qr.label, qr.qr_code)}
+                />
               </View>
             ))}
 
@@ -1260,7 +1370,7 @@ export default function AdminIndoorMapsScreen() {
               Tạo mã QR mới cho điểm định vị
             </ThemedText>
             <View style={styles.chipRow}>
-              {loadedBundle.nodes.slice(0, 10).map((n) => (
+              {matchingNodes.slice(0, 10).map((n) => (
                 <Pressable
                   key={n.id}
                   accessibilityRole="button"
@@ -1278,6 +1388,11 @@ export default function AdminIndoorMapsScreen() {
                 </Pressable>
               ))}
             </View>
+            {matchingNodes.length > 10 ? (
+              <ThemedText type="caption" themeColor="textSecondary">
+                Còn {matchingNodes.length - 10} điểm khác. Nhập tên ở ô tìm kiếm phía trên.
+              </ThemedText>
+            ) : null}
             <TextField label="Tên vị trí QR" value={qrLabel} onChangeText={setQrLabel} placeholder="VD: Sảnh trước Thang máy B" />
             <TextField label="Gợi ý vị trí dán mã" value={qrHint} onChangeText={setQrHint} placeholder="VD: Cột số 2 đối diện quầy thuốc" />
             <Button title="Tạo mã QR xác thực" loading={createQrMut.busy} disabled={!qrNodeId || !qrLabel.trim()} onPress={() => void handleCreateQr()} />
@@ -1335,7 +1450,7 @@ export default function AdminIndoorMapsScreen() {
                 <View style={styles.flex}>
                   <ThemedText type="small">{h.summary}</ThemedText>
                   <ThemedText type="caption" themeColor="textTertiary">
-                    {h.actor_name} · {h.created_at.slice(0, 16).replace('T', ' ')}
+                    {h.actor_name} · {fmtDateTime(h.created_at)}
                   </ThemedText>
                 </View>
               </View>

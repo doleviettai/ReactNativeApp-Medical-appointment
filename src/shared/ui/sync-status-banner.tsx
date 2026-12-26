@@ -1,5 +1,6 @@
 import { Pressable, StyleSheet, View } from 'react-native';
 
+import { isRemote } from '@/core/data/remote';
 import { fmtDateTime } from '@/core/utils/format';
 import { useOffline } from '@/shared/offline/offline-context';
 import { Radius, Spacing } from '@/shared/theme/theme';
@@ -8,15 +9,18 @@ import { Icon } from '@/shared/ui/icon';
 import { ThemedText } from '@/shared/ui/themed-text';
 
 /**
- * Compact cross-platform banner displaying Online/Offline status, last sync timestamp,
- * pending/failed queue counts, manual retry button, and offline notice.
+ * Connection notice: offline, or changes waiting to be sent / that could not be sent. Hidden while
+ * everything is fine. With demo data it always shows, with a switch to try the offline mode.
  */
-export function SyncStatusBanner({ showOfflineToggle = true }: { showOfflineToggle?: boolean }) {
+export function SyncStatusBanner() {
   const theme = useTheme();
   const { isOnline, simulatedOffline, setSimulatedOffline, syncing, lastSyncedAt, queue, syncNow } = useOffline();
 
   const pendingCount = queue.filter((q) => q.status === 'pending' || q.status === 'syncing').length;
   const failedCount = queue.filter((q) => q.status === 'failed').length;
+
+  const canPretendOffline = !isRemote();
+  if (isOnline && !canPretendOffline && !pendingCount && !failedCount) return null;
 
   const statusColor = !isOnline ? theme.warning : failedCount > 0 ? theme.danger : theme.success;
   const bgColor = !isOnline ? theme.warningSoft : failedCount > 0 ? theme.dangerSoft : theme.surface;
@@ -28,11 +32,11 @@ export function SyncStatusBanner({ showOfflineToggle = true }: { showOfflineTogg
         <View style={styles.statusGroup}>
           <View style={[styles.dot, { backgroundColor: statusColor }]} />
           <ThemedText type="smallBold">
-            {!isOnline ? 'Đang ngoại tuyến (Offline)' : syncing ? 'Đang đồng bộ…' : 'Trực tuyến'}
+            {!isOnline ? 'Không có mạng' : syncing ? 'Đang đồng bộ…' : 'Trực tuyến'}
           </ThemedText>
         </View>
         <View style={styles.actions}>
-          {showOfflineToggle ? (
+          {canPretendOffline ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={simulatedOffline ? 'Bật lại kết nối mạng' : 'Chuyển sang chế độ ngoại tuyến'}
@@ -48,14 +52,14 @@ export function SyncStatusBanner({ showOfflineToggle = true }: { showOfflineTogg
           {isOnline ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Đồng bộ lại dữ liệu"
+              accessibilityLabel="Gửi và tải lại dữ liệu"
               disabled={syncing}
               onPress={() => void syncNow(true)}
               hitSlop={6}
               style={[styles.pill, { borderColor: theme.primarySoft, backgroundColor: theme.primarySoft }]}>
               <Icon name="refresh-outline" size={14} color="primary" />
               <ThemedText type="caption" themeColor="primary">
-                Đồng bộ
+                {failedCount > 0 ? 'Thử lại' : 'Đồng bộ'}
               </ThemedText>
             </Pressable>
           ) : null}
@@ -80,7 +84,7 @@ export function SyncStatusBanner({ showOfflineToggle = true }: { showOfflineTogg
 
       {!isOnline ? (
         <ThemedText type="caption" themeColor="textSecondary">
-          Đang hiển thị dữ liệu đã lưu trên thiết bị. Check-in và đặt lịch cần máy chủ xác nhận khi có mạng trở lại.
+          Bạn đang xem thông tin đã lưu trên máy. Khi có mạng trở lại, ứng dụng tự cập nhật. Đặt lịch và check-in cần có mạng.
         </ThemedText>
       ) : null}
     </View>

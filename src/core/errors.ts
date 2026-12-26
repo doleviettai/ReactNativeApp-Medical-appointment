@@ -5,6 +5,22 @@
 export type AppErrorCode =
   | 'INVALID_CREDENTIALS'
   | 'EMAIL_TAKEN'
+  /** Account exists but the confirmation link was not opened yet. */
+  | 'EMAIL_NOT_CONFIRMED'
+  /** Registration worked; the user must open the link in the email before signing in. */
+  | 'EMAIL_CONFIRMATION_SENT'
+  | 'WEAK_PASSWORD'
+  /** The new password equals the current one. */
+  | 'SAME_PASSWORD'
+  /** Password reset: wrong code, or the link/code expired or was already used. */
+  | 'RESET_EXPIRED'
+  /** The server could not send an email to this address. */
+  | 'EMAIL_NOT_SENT'
+  /** The profile photo could not be stored. */
+  | 'PHOTO_FAILED'
+  | 'TOO_MANY_REQUESTS'
+  /** Account uses two-step verification, which this app does not support yet. */
+  | 'MFA_REQUIRED'
   | 'NOT_FOUND'
   | 'FORBIDDEN'
   | 'SLOT_TAKEN'
@@ -28,12 +44,26 @@ export type AppErrorCode =
   | 'SELF_ROLE'
   /** Doctor with appointments cannot lose the doctor role (deactivate instead). */
   | 'ROLE_BLOCKED'
+  /** Check-in: this appointment was already checked in. */
+  | 'ALREADY_CHECKED_IN'
+  /** Check-in: the appointment is on another day. */
+  | 'WRONG_DAY'
+  /** The patient already used the one change allowed within 24 h of the visit. */
+  | 'RESCHEDULE_LIMIT'
   /** Slot is locked due to doctor absence. */
   | 'SLOT_LOCKED'
   /** Doctor is absent during the target date/session. */
   | 'DOCTOR_ABSENT'
   /** Deposit payment is required by no-show risk policy before booking. */
   | 'DEPOSIT_REQUIRED'
+  /** The clinic has not set up a bank account for transfers. */
+  | 'ONLINE_PAYMENT_OFF'
+  /** The service must be paid before it is done (emergencies excepted). */
+  | 'PAYMENT_REQUIRED'
+  /** Accepted services are neither done nor cancelled yet. */
+  | 'SERVICES_OPEN'
+  /** The patient reported a transfer that nobody has checked yet. */
+  | 'TRANSFER_PENDING'
   /** Operation cannot be completed while offline (requires server verification). */
   | 'OFFLINE_NOT_ALLOWED'
   /** Duplicate request suppressed by idempotency key. */

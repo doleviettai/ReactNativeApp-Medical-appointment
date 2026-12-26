@@ -2,14 +2,17 @@ import { router } from 'expo-router';
 import { Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { env } from '@/core/config/env';
+import { isHeld } from '@/core/domain/payment-rules';
 import { fmtDate, timeLabel, weekdayOf } from '@/core/utils/format';
+import { BillingAlert } from '@/features/billing/ui/billing-alert';
 import { useBranches } from '@/features/branches/hooks/use-branches';
 import { usePatientMedications } from '@/features/medications/hooks/use-medications';
 import { usePatientAppointments } from '@/features/patient/hooks/use-patient';
 import { nextAppointment } from '@/features/patient/model/patient-selectors';
+import { QueueCard } from '@/features/patient/ui/queue-card';
 import { useProfile } from '@/features/profile/hooks/use-profile';
 import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
-import { PATIENT_STATUS_HELP, STATUS_META, WEEKDAY_LONG } from '@/shared/i18n/vi';
+import { PATIENT_HELD_HELP, PATIENT_STATUS_HELP, STATUS_META, WEEKDAY_LONG } from '@/shared/i18n/vi';
 import { useOffline } from '@/shared/offline/offline-context';
 import { useSession } from '@/shared/session/session';
 import { Radius, Spacing, statusPalette, type StatusTone } from '@/shared/theme/theme';
@@ -101,9 +104,13 @@ export default function ClientHomeScreen() {
         <Icon name="chevron-forward" size={20} color="textTertiary" />
       </View>
 
-      <ThemedText type="small" themeColor="textSecondary">
-        {PATIENT_STATUS_HELP[upcoming.appointment.status]}
-      </ThemedText>
+      {upcoming.appointment.checked_in_at ? (
+        <QueueCard view={upcoming} />
+      ) : (
+        <ThemedText type="small" themeColor="textSecondary">
+          {isHeld(upcoming.appointment) ? PATIENT_HELD_HELP : PATIENT_STATUS_HELP[upcoming.appointment.status]}
+        </ThemedText>
+      )}
       {upcomingBranch ? (
         <View style={[styles.scheduleStrip, { backgroundColor: theme.primarySoft, borderColor: theme.borderSubtle }]}>
           <ThemedText type="smallBold" themeColor="primary">
@@ -170,6 +177,12 @@ export default function ClientHomeScreen() {
   const secondaryRows = (
     <View style={styles.secondaryList}>
       <CompactRow
+        icon="card-outline"
+        title="Thanh toán"
+        subtitle="Khoản cần trả, đã trả và tiền hoàn lại"
+        onPress={() => router.push('/client/payments')}
+      />
+      <CompactRow
         icon="compass-outline"
         title="Tìm phòng & Chỉ đường nội viện (2D/3D)"
         subtitle="Bản đồ tòa nhà, tầng, thang máy và quét mã QR vị trí"
@@ -177,7 +190,7 @@ export default function ClientHomeScreen() {
           router.push({
             pathname: '/client/indoor-nav',
             params: {
-              branchId: upcomingBranch?.id ?? 'b1',
+              branchId: upcomingBranch?.id,
               appointmentId: upcoming?.appointment.id,
             },
           })
@@ -185,7 +198,7 @@ export default function ClientHomeScreen() {
       />
       <CompactRow
         icon="layers-outline"
-        title="Danh mục chuyên khoa"
+        title="Chuyên khoa"
         subtitle="Tìm bác sĩ theo từng chuyên khoa"
         onPress={() => router.push('/client/specialties')}
       />
@@ -261,6 +274,7 @@ export default function ClientHomeScreen() {
       )}
 
       {/* Main Content Area: 60/40 Split on Desktop, 1-column Stack on Mobile */}
+      {isOnline ? <BillingAlert /> : null}
       {isDesktop ? (
         <>
           <View style={styles.desktopMainRow}>

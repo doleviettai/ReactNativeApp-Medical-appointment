@@ -7,6 +7,10 @@
  * Never put secrets here — everything in EXPO_PUBLIC_ ships to the client.
  */
 export const env = {
+  /** Supabase project URL. Empty = the app runs on in-memory demo data. */
+  supabaseUrl: process.env.EXPO_PUBLIC_SUPABASE_URL ?? '',
+  /** Publishable key only (safe in the app because RLS protects the data). Never the secret key. */
+  supabaseKey: process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? '',
   apiUrl: process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000',
   /** Clinic hotline shown to patients ("Gọi phòng khám"). Empty = the call button is hidden. */
   clinicPhone: process.env.EXPO_PUBLIC_CLINIC_PHONE ?? '1900 6868',

@@ -9,6 +9,7 @@
  */
 import { addDays, clinicDate } from '../utils/format';
 import { slotInstant } from './appointment-rules';
+import { feeOf } from './payment-rules';
 import type {
   AppointmentView,
   Branch,
@@ -151,12 +152,12 @@ export function computeNoShowAnalytics(input: {
   const safeRate = (n: number, d: number) => (d > 0 ? n / d : 0);
 
   // Revenue accounting:
-  // - Expected revenue = consultation_fee for all non-cancelled appointments in range
+  // - Expected revenue = the fee locked at booking for all non-cancelled appointments in range
   // - Actual collected = ONLY `paid` payments (deduplicated by payment.id), never `pending` or `failed`
   // - Refunded = sum of `refunded_amount` across unique payments
   const filteredApptIds = new Set(filtered.map((v) => v.appointment.id));
   const expectedRevenue = filtered.reduce(
-    (sum, v) => sum + (v.appointment.status === 'cancelled' ? 0 : v.doctor.doctor.consultation_fee),
+    (sum, v) => sum + (v.appointment.status === 'cancelled' ? 0 : feeOf(v)),
     0,
   );
 

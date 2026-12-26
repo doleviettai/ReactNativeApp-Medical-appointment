@@ -1,8 +1,11 @@
 import {
   applySyncedIndoorSnapshot,
+  indoorMapSavedAt,
   registerIndoorPersistListener,
   type IndoorSyncSnapshot,
 } from '@/core/data/indoor-repository';
+import { isRemote } from '@/core/data/remote';
+import { connectOfflineIndoorMaps } from '@/shared/platform/indoor-offline';
 import { createOfflineStorage } from '@/shared/platform/offline-storage';
 
 const INDOOR_CACHE_KEY = 'cliniccare:central:indoor-maps:v1';
@@ -11,8 +14,8 @@ const storage = createOfflineStorage();
 let initialized = false;
 let lastSyncedAtIso: string | null = null;
 
-export function getIndoorOfflineSyncedAt(): string | null {
-  return lastSyncedAtIso;
+export function getIndoorOfflineSyncedAt(branchId: string): string | null {
+  return isRemote() ? indoorMapSavedAt(branchId) : lastSyncedAtIso;
 }
 
 export async function hydrateIndoorMaps(): Promise<boolean> {
@@ -28,6 +31,11 @@ export async function hydrateIndoorMaps(): Promise<boolean> {
 }
 
 export function initIndoorMapSync(): () => void {
+  // Everything below shares demo data between tabs and restarts; with Supabase the server does that.
+  if (isRemote()) {
+    void connectOfflineIndoorMaps();
+    return () => {};
+  }
   if (!initialized) {
     initialized = true;
     registerIndoorPersistListener(async (snapshot) => {

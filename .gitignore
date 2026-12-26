@@ -41,3 +41,6 @@ example
 # generated native folders
 /ios
 /android
+
+# SQL có mật khẩu thật, chỉ để trên máy
+*.local.sql

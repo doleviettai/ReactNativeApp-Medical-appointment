@@ -73,7 +73,7 @@ Nền tảng mục tiêu: Một codebase **Expo SDK 58 + TypeScript + Expo Route
 
 ## 5. Hạn chế do phần cứng, nền tảng hoặc API bên ngoài
 
-1. **Native GPS & Camera trên Expo Go / Development Build**: Hiện `package.json` chưa cài đặt `expo-location` và `expo-camera` (theo quy tắc R10 không tự ý cài thêm package khi chưa có xác nhận). Trên Native, adapter `location.ts` báo trung thực trạng thái khi chưa có module và cho phép chọn vị trí thủ công / chạm bản đồ; khi triển khai bản phát hành iOS/Android thực tế cần chạy `npx @expo/agent-cli install expo-location expo-camera`.
+1. **Native GPS & Camera**: `expo-location` và `expo-camera` đã được cài (26/12/2026), chạy được cả trong Expo Go. Máy chủ OpenStreetMap chặn ứng dụng không khai tên, nên app gửi `User-Agent` riêng từ `src/shared/platform/map-client.ts`; hãy đổi thành tên app chính thức trước khi phát hành.
 2. **Dịch vụ OSRM & Nominatim công cộng**: Không cung cấp dữ liệu kẹt xe thời gian thực (`isLiveTraffic: false`) và có giới hạn tốc độ (rate limit). Production cần cấu hình proxy backend qua `EXPO_PUBLIC_ROUTING_API_URL` và `EXPO_PUBLIC_GEOCODING_API_URL` (giữ API key hoàn toàn ở backend, không đưa secret vào `EXPO_PUBLIC_*`).
 3. **Định vị tự động trong nhà (Bluetooth BLE Beacon / Wi-Fi RTT / UWB)**: Đã mở sẵn kiến trúc `INDOOR_HARDWARE_ADAPTERS`, hiện báo trung thực `isInfrastructureAvailable() === false` vì chưa có phần cứng lắp đặt tại bệnh viện.
 4. **Cải tiến UX nhỏ đã ghi nhận**: Nút tab thứ 3 (`Chỉ dẫn`) trong thanh `Segmented` trên màn hình `/client/indoor-nav` có độ rộng chia đều hẹp trên viewport nhỏ (hiển thị rút gọn) — không ảnh hưởng chức năng chuyển chế độ.
@@ -95,4 +95,4 @@ Nền tảng mục tiêu: Một codebase **Expo SDK 58 + TypeScript + Expo Route
 
 - [ ] **iPhone thật (Safari iOS & app native)**: Kiểm tra hộp thoại "Chỉ cho phép lần này", chuyển đổi công tắc "Vị trí chính xác / Gần đúng", khóa màn hình khi đang dẫn đường, và thu hồi quyền trong *Cài đặt iOS*.
 - [ ] **Android thật (Chrome Android, Firefox Mobile, Samsung Internet & app native trên máy cấu hình thấp/trung bình/mới)**: Kiểm tra tắt GPS giữa chừng, chuyển đổi Wi-Fi ↔ 4G/5G thực tế, chế độ tiết kiệm pin (Battery Saver), và nút **Mở cài đặt thiết bị** (`Linking.openSettings()`).
-- [ ] **Cài đặt `expo-location` & `expo-camera`** trong development build để kiểm thử GPS native nền tảng và quét mã QR trực tiếp bằng camera tại hiện trường.
+- [x] **Cài đặt `expo-location` & `expo-camera`**: xong, GPS đã thử trên máy ảo Android. Còn phải thử GPS và quét mã QR bằng camera trên điện thoại thật.

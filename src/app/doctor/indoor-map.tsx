@@ -14,7 +14,7 @@ import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
-import { EmptyState, Notice } from '@/shared/ui/feedback';
+import { EmptyState, ErrorState, Notice, SkeletonList } from '@/shared/ui/feedback';
 import { PageHeader } from '@/shared/ui/page-header';
 import { Screen } from '@/shared/ui/screen';
 import { Segmented } from '@/shared/ui/segmented';
@@ -28,7 +28,7 @@ import { ThemedText } from '@/shared/ui/themed-text';
 export default function DoctorIndoorMapScreen() {
   const theme = useTheme();
   const { user } = useSession();
-  const { data: workspace } = useDoctorIndoorWorkspace(user?.id);
+  const { data: workspace, loading, error, reload } = useDoctorIndoorWorkspace(user?.id);
   const routeMut = useCalculateIndoorRoute();
 
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
@@ -103,11 +103,17 @@ export default function DoctorIndoorMapScreen() {
     return (
       <Screen scroll>
         <PageHeader title="Sơ đồ bệnh viện" subtitle="Vị trí phòng làm việc và các khu chức năng" />
-        <EmptyState
-          icon="map-outline"
-          title="Chưa có sơ đồ nội viện được xuất bản"
-          description="Quản trị viên chưa xuất bản sơ đồ cho chi nhánh bạn đang công tác."
-        />
+        {error ? (
+          <ErrorState onRetry={reload} />
+        ) : loading ? (
+          <SkeletonList count={2} height={160} />
+        ) : (
+          <EmptyState
+            icon="map-outline"
+            title="Chưa có sơ đồ nội viện được xuất bản"
+            description="Quản trị viên chưa xuất bản sơ đồ cho chi nhánh bạn đang công tác."
+          />
+        )}
       </Screen>
     );
   }
