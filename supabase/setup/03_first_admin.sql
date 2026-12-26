@@ -4,7 +4,7 @@
 -- Các bác sĩ và quản trị viên tiếp theo được cấp quyền ngay trong app: Quản lý > Tài khoản và vai trò.
 do $$
 declare
-  admin_email text := 'diph.try@example.com';
+  admin_email text := 'admin@example.com';
 begin
   update public.profiles set role = 'admin' where lower(email) = lower(trim(admin_email));
   if not found then
