@@ -11,6 +11,8 @@ import {
   searchIndoorRooms,
 } from '../src/core/data/indoor-repository';
 import { resetDb } from '../src/core/data/store';
+import { buildDaNangSampleDraftLayout } from '../src/core/domain/danang-sample-template';
+import { findOverlappingObjects } from '../src/core/domain/indoor-measurement';
 import {
   AMENITY_OBJECT_TYPES,
   OBJECT_TYPES_REQUIRING_ROOM_META,
@@ -338,5 +340,125 @@ describe('Da Nang Indoor Map — 16+ Object Types, Ceiling Height & Routing Vali
       assert.equal(routeRes.route.totalDistanceMeters, 27);
       assert.ok(routeRes.route.steps.length >= 2);
     }
+  });
+
+  it('generates zero-error Da Nang DRAFT/SAMPLE 2-floor template, passes all 5 routing scenarios, and blocks overlaps', async () => {
+    resetDb();
+
+    const bld = await adminSaveBuilding(ADMIN_ID, {
+      branch_id: BRANCH_ID,
+      code: 'DN-T',
+      name: 'Tòa nhà Mẫu Đà Nẵng [MẪU]',
+      zone_name: 'Khu Khám Bệnh [MẪU]',
+    });
+    const fl1 = await adminSaveFloor(ADMIN_ID, {
+      branch_id: BRANCH_ID,
+      building_id: bld.id,
+      code: 'F1',
+      floor_number: 1,
+      name: 'Tầng 1 [MẪU]',
+      width_meters: 40,
+      height_meters: 24,
+      ceiling_height_meters: 3.5,
+      verification_status: 'sample',
+    });
+    const fl2 = await adminSaveFloor(ADMIN_ID, {
+      branch_id: BRANCH_ID,
+      building_id: bld.id,
+      code: 'F2',
+      floor_number: 2,
+      name: 'Tầng 2 [MẪU]',
+      width_meters: 40,
+      height_meters: 24,
+      ceiling_height_meters: 3.5,
+      verification_status: 'sample',
+    });
+
+    const draft = await adminCreateDraftMap(ADMIN_ID, BRANCH_ID, {
+      empty: true,
+      title: '[MẪU DRAFT] Bản đồ nội viện Trụ sở Đà Nẵng',
+    });
+    const layout = buildDaNangSampleDraftLayout({
+      branchId: BRANCH_ID,
+      mapVersionId: draft.version.id,
+      floor1: fl1,
+      floor2: fl2,
+      idSuffix: 'test',
+    });
+
+    // Verify all objects are marked sample and never fabricate real doctors
+    assert.ok(layout.objects.length >= 20);
+    assert.ok(layout.objects.every((o) => o.verification_status === 'sample' && o.doctor_ids.length === 0));
+
+    // Verify all required hospital map elements exist
+    const types = new Set(layout.objects.map((o) => o.object_type));
+    for (const req of [
+      'corridor',
+      'entrance',
+      'door',
+      'reception',
+      'waiting_area',
+      'room',
+      'doctor_office',
+      'elevator',
+      'stairs',
+      'restroom',
+      'emergency_exit',
+      'junction',
+      'qr_point',
+    ] as IndoorObjectType[]) {
+      assert.ok(types.has(req), `Missing required element type: ${req}`);
+    }
+
+    const saved = await adminSaveDraftContents(ADMIN_ID, draft.version.id, {
+      objects: layout.objects,
+      nodes: layout.nodes,
+      edges: layout.edges,
+    });
+
+    // Must validate with 0 errors and 0 warnings
+    const report = validateIndoorMapBundle(saved);
+    assert.equal(report.isValid, true, `Validation errors: ${JSON.stringify(report.issues)}`);
+    assert.equal(report.errorCount, 0);
+    assert.equal(report.warningCount, 0, `Unexpected warnings: ${JSON.stringify(report.issues.filter((i) => i.severity === 'warning'))}`);
+
+    // Verify all 5 routing scenarios on the DRAFT bundle
+    const entNode = saved.nodes.find((n) => n.node_type === 'entrance')!;
+    const recObj = saved.objects.find((o) => o.object_type === 'reception')!;
+    const p101 = saved.objects.find((o) => o.code === 'P.101')!;
+    const p202 = saved.objects.find((o) => o.code === 'P.202')!;
+    const elevNode = saved.nodes.find((n) => n.node_type === 'elevator' && n.floor_id === fl1.id)!;
+    const qrNode = saved.nodes.find((n) => n.node_type === 'qr_point')!;
+
+    // 1. Entrance -> Reception
+    const r1 = await calculateIndoorRoute({ branchId: BRANCH_ID, startNodeId: entNode.id, destinationRoomId: recObj.id, previewBundle: saved });
+    assert.equal(r1.ok, true);
+
+    // 2. Reception -> Room P.101
+    const r2 = await calculateIndoorRoute({ branchId: BRANCH_ID, startNodeId: recObj.entry_node_id!, destinationRoomId: p101.id, previewBundle: saved });
+    assert.equal(r2.ok, true);
+
+    // 3. Floor 1 -> Floor 2 (multi-floor)
+    const r3 = await calculateIndoorRoute({ branchId: BRANCH_ID, startNodeId: entNode.id, destinationRoomId: p202.id, criteria: 'prefer_elevator', previewBundle: saved });
+    assert.equal(r3.ok, true);
+    if (r3.ok) {
+      assert.equal(r3.route.floorChanges, 1);
+      assert.equal(r3.route.usesElevator, true);
+    }
+
+    // 4. Elevator -> Room P.101
+    const r4 = await calculateIndoorRoute({ branchId: BRANCH_ID, startNodeId: elevNode.id, destinationRoomId: p101.id, previewBundle: saved });
+    assert.equal(r4.ok, true);
+
+    // 5. QR Point -> Target Room P.202
+    const r5 = await calculateIndoorRoute({ branchId: BRANCH_ID, startNodeId: qrNode.id, destinationRoomId: p202.id, previewBundle: saved });
+    assert.equal(r5.ok, true);
+
+    // Overlap guard: placing a room overlapping P.101 or blocking the corridor must be detected
+    const f1Objects = saved.objects.filter((o) => o.floor_id === fl1.id);
+    const roomOverlap = findOverlappingObjects({ object_type: 'room', x: p101.x + 1, y: p101.y + 1, width: 5, height: 4 }, f1Objects, null);
+    assert.ok(roomOverlap.length > 0, 'Expected overlap with P.101');
+    const corridorBlock = findOverlappingObjects({ object_type: 'room', x: 10, y: 10, width: 5, height: 3 }, f1Objects, null);
+    assert.ok(corridorBlock.length > 0, 'Expected overlap blocking corridor');
   });
 });

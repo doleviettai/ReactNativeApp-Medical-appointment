@@ -262,8 +262,9 @@ export function BranchBuildingsSection({ adminId, branchId, branchName }: Branch
 
       {/* Safe Building Delete Modal */}
       <Modal visible={deleteTarget !== null} transparent animationType="fade" onRequestClose={() => setDeleteTarget(null)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setDeleteTarget(null)}>
-          <Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={() => undefined}>
+        <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setDeleteTarget(null)} accessibilityLabel="Đóng" />
+          <View style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <ThemedText type="heading">Kiểm tra trước khi xóa tòa nhà</ThemedText>
             <ThemedText type="smallBold">{deleteTarget?.name} ({deleteTarget?.code})</ThemedText>
             {deleteDeps ? (
@@ -316,8 +317,8 @@ export function BranchBuildingsSection({ adminId, branchId, branchName }: Branch
             ) : (
               <ThemedText type="caption" themeColor="textSecondary">Đang kiểm tra dữ liệu phụ thuộc…</ThemedText>
             )}
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
     </Card>
   );

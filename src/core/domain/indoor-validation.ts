@@ -10,7 +10,7 @@
  * 6. Active rooms must have an entry node and be reachable from an entrance.
  * 7. Navigation edges must NOT cut through walls or restricted areas (2D segment-AABB check).
  */
-import { computeRotatedAABB } from './indoor-measurement';
+import { computeRotatedAABB, SOLID_ROOM_OBJECT_TYPES } from './indoor-measurement';
 import {
   OBJECT_TYPES_REQUIRING_ROOM_META,
   type IndoorMapBundle,
@@ -262,28 +262,51 @@ export function validateIndoorMapBundle(bundle: IndoorMapBundle): IndoorValidati
     }
   }
 
-  // 2b. Check abnormal overlap between rooms on the same floor (warning)
-  const roomsByFloor = new Map<string, IndoorMapObject[]>();
+  // 2b. Check abnormal overlap between solid rooms/facilities (and rooms blocking corridors) on the same floor
+  const solidsByFloor = new Map<string, IndoorMapObject[]>();
+  const corridorsByFloor = new Map<string, IndoorMapObject[]>();
   for (const obj of activeObjects) {
-    if (obj.object_type === 'room') {
-      const list = roomsByFloor.get(obj.floor_id) ?? [];
+    if (SOLID_ROOM_OBJECT_TYPES.has(obj.object_type)) {
+      const list = solidsByFloor.get(obj.floor_id) ?? [];
       list.push(obj);
-      roomsByFloor.set(obj.floor_id, list);
+      solidsByFloor.set(obj.floor_id, list);
+    } else if (obj.object_type === 'corridor') {
+      const list = corridorsByFloor.get(obj.floor_id) ?? [];
+      list.push(obj);
+      corridorsByFloor.set(obj.floor_id, list);
     }
   }
-  for (const [floorId, floorRooms] of roomsByFloor) {
-    for (let i = 0; i < floorRooms.length; i++) {
-      for (let j = i + 1; j < floorRooms.length; j++) {
-        const a = floorRooms[i];
-        const b = floorRooms[j];
-        const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
-        const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  for (const [floorId, floorSolids] of solidsByFloor) {
+    for (let i = 0; i < floorSolids.length; i++) {
+      for (let j = i + 1; j < floorSolids.length; j++) {
+        const a = floorSolids[i];
+        const b = floorSolids[j];
+        const aabbA = computeRotatedAABB(a.x, a.y, a.width, a.height, a.rotation_deg ?? 0);
+        const aabbB = computeRotatedAABB(b.x, b.y, b.width, b.height, b.rotation_deg ?? 0);
+        const overlapX = Math.min(aabbA.maxX, aabbB.maxX) - Math.max(aabbA.minX, aabbB.minX);
+        const overlapY = Math.min(aabbA.maxY, aabbB.maxY) - Math.max(aabbA.minY, aabbB.minY);
         if (overlapX > 0.25 && overlapY > 0.25) {
           addIssue(
             'warning',
             'ROOM_OVERLAP',
-            `Hai phòng "${a.name || a.code}" và "${b.name || b.code}" bị chồng lấn nhau (${Math.round(overlapX * 10) / 10}m × ${Math.round(overlapY * 10) / 10}m).`,
+            `Hai đối tượng "${a.name || a.code}" và "${b.name || b.code}" bị chồng lấn nhau (${Math.round(overlapX * 10) / 10}m × ${Math.round(overlapY * 10) / 10}m).`,
             { floorId, buildingId: a.building_id, entityId: b.id },
+          );
+        }
+      }
+      const corrList = corridorsByFloor.get(floorId) ?? [];
+      const a = floorSolids[i];
+      const aabbA = computeRotatedAABB(a.x, a.y, a.width, a.height, a.rotation_deg ?? 0);
+      for (const corr of corrList) {
+        const aabbC = computeRotatedAABB(corr.x, corr.y, corr.width, corr.height, corr.rotation_deg ?? 0);
+        const overlapX = Math.min(aabbA.maxX, aabbC.maxX) - Math.max(aabbA.minX, aabbC.minX);
+        const overlapY = Math.min(aabbA.maxY, aabbC.maxY) - Math.max(aabbA.minY, aabbC.minY);
+        if (overlapX > 0.25 && overlapY > 0.25) {
+          addIssue(
+            'warning',
+            'ROOM_OVERLAP',
+            `Đối tượng "${a.name || a.code}" đang chắn lên hành lang "${corr.name || 'Hành lang'}" (${Math.round(overlapX * 10) / 10}m × ${Math.round(overlapY * 10) / 10}m).`,
+            { floorId, buildingId: a.building_id, entityId: a.id },
           );
         }
       }

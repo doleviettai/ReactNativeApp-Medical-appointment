@@ -363,6 +363,98 @@ export function snapToNearbyObjects(
   return { x: snappedX, y: snappedY };
 }
 
+/**
+ * Solid architectural object types that MUST NOT overlap each other or block corridors.
+ */
+export const SOLID_ROOM_OBJECT_TYPES: ReadonlySet<IndoorMapObject['object_type']> = new Set([
+  'room',
+  'doctor_office',
+  'lab',
+  'ultrasound',
+  'xray',
+  'reception',
+  'payment',
+  'restroom',
+  'pharmacy',
+  'elevator',
+  'stairs',
+  'escalator',
+  'emergency',
+  'restricted_area',
+  'utility',
+]);
+
+export interface OverlapConflict {
+  otherId: string;
+  otherCode: string;
+  otherName: string;
+  otherType: IndoorMapObject['object_type'];
+  overlapWidth: number;
+  overlapHeight: number;
+}
+
+/**
+ * Detects unintended spatial overlap between a candidate solid object and existing active objects
+ * on the same floor (including blocking a corridor). Uses rotated AABBs with a small tolerance
+ * so touching edges (shared walls) are allowed while actual penetration is rejected.
+ */
+export function findOverlappingObjects(
+  candidate: {
+    object_type: IndoorMapObject['object_type'];
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    rotation_deg?: number;
+  },
+  floorObjects: readonly Pick<
+    IndoorMapObject,
+    'id' | 'object_type' | 'code' | 'name' | 'x' | 'y' | 'width' | 'height' | 'rotation_deg' | 'is_active'
+  >[],
+  excludeId: string | null,
+  tolerance = 0.12,
+): OverlapConflict[] {
+  const isCandidateSolid = SOLID_ROOM_OBJECT_TYPES.has(candidate.object_type);
+  const isCandidateCorridor = candidate.object_type === 'corridor';
+  if (!isCandidateSolid && !isCandidateCorridor) return [];
+
+  const a = computeRotatedAABB(
+    candidate.x,
+    candidate.y,
+    candidate.width,
+    candidate.height,
+    candidate.rotation_deg ?? 0,
+  );
+  const conflicts: OverlapConflict[] = [];
+
+  for (const other of floorObjects) {
+    if (!other.is_active || other.id === excludeId) continue;
+    const isOtherSolid = SOLID_ROOM_OBJECT_TYPES.has(other.object_type);
+    const isOtherCorridor = other.object_type === 'corridor';
+
+    // Check solid-vs-solid or solid-vs-corridor (corridor-vs-corridor T-junctions are allowed)
+    const shouldCheck =
+      (isCandidateSolid && (isOtherSolid || isOtherCorridor)) ||
+      (isCandidateCorridor && isOtherSolid);
+    if (!shouldCheck) continue;
+
+    const b = computeRotatedAABB(other.x, other.y, other.width, other.height, other.rotation_deg ?? 0);
+    const overlapX = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
+    const overlapY = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY);
+    if (overlapX > tolerance && overlapY > tolerance) {
+      conflicts.push({
+        otherId: other.id,
+        otherCode: other.code,
+        otherName: other.name || other.code || other.id,
+        otherType: other.object_type,
+        overlapWidth: Math.round(overlapX * 100) / 100,
+        overlapHeight: Math.round(overlapY * 100) / 100,
+      });
+    }
+  }
+  return conflicts;
+}
+
 export interface IndoorMapExportJson {
   schemaVersion: number;
   exportedAt: string;

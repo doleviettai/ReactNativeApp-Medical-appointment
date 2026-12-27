@@ -3,9 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Pressable, StyleSheet, View } from 'react-native';
 
 import { resolveBuildingStatus, resolveFloorStatus } from '@/core/data/indoor-repository';
+import { buildDaNangSampleDraftLayout } from '@/core/domain/danang-sample-template';
 import {
   calibrateFromTwoPoints,
   computeAreaSqMeters,
+  findOverlappingObjects,
   formatLength,
   metersToUnit,
   previewFloorResize,
@@ -62,7 +64,9 @@ import {
   INDOOR_NODE_LABEL,
   INDOOR_OBJECT_META,
   INDOOR_STATUS_LABEL,
+  VERIFICATION_STATUS_LABEL,
 } from '@/features/indoor/ui/indoor-labels';
+import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
 import { ERROR_MESSAGE } from '@/shared/i18n/vi';
 import { pickFloorplanImage } from '@/shared/platform/pick-photo';
 import { savePng } from '@/shared/platform/save-image';
@@ -71,6 +75,7 @@ import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
+import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { EmptyState, ErrorState, Notice, SkeletonList } from '@/shared/ui/feedback';
 import { Icon } from '@/shared/ui/icon';
 import { PageHeader } from '@/shared/ui/page-header';
@@ -128,6 +133,7 @@ export default function AdminIndoorMapsScreen() {
   const theme = useTheme();
   const toast = useToast();
   const { user } = useSession();
+  const { isDesktop } = useResponsiveLayout();
 
   const { data: branches } = useBranches({ includeInactive: true });
   const [pickedBranchId, setSelectedBranchId] = useState<string>('');
@@ -174,6 +180,8 @@ export default function AdminIndoorMapsScreen() {
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState(false);
   const [previewRoute, setPreviewRoute] = useState<IndoorRoute | null>(null);
+  const [confirmPublishOpen, setConfirmPublishOpen] = useState(false);
+  const [generatingSample, setGeneratingSample] = useState(false);
   const [showQuickGuide, setShowQuickGuide] = useState(false);
   const [showAdvancedProps, setShowAdvancedProps] = useState(false);
 
@@ -393,7 +401,22 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleSaveDraft = useCallback(async (opts: { silent?: boolean; exitAfter?: boolean } = {}): Promise<boolean> => {
-    if (!user || !loadedBundle || !isDraft) return false;
+    if (!user || !loadedBundle || !isDraft || !workingBundle) return false;
+    // Block saving when validation fails (structural, bounds, connectivity, or wall-crossing errors)
+    const report = validateIndoorMapBundle(workingBundle);
+    if (!report.isValid) {
+      setValidationReport(report);
+      if (!opts.silent) {
+        setSaveIndicator('error');
+        toast({
+          tone: 'error',
+          title: `Không thể lưu: phát hiện ${report.errorCount} lỗi kiểm tra`,
+          description: report.issues.find((i) => i.severity === 'error')?.detail ?? 'Vui lòng khắc phục lỗi trước khi lưu bản đồ.',
+        });
+      }
+      return false;
+    }
+    setValidationReport(report);
     const editsAtSave = edits.current;
     setSaveIndicator('saving');
     const res = await saveDraftMut.run(user.id, loadedBundle.version.id, {
@@ -431,7 +454,138 @@ export default function AdminIndoorMapsScreen() {
       if (!opts.silent) toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
     }
     return res.ok;
-  }, [user, loadedBundle, isDraft, saveDraftMut, draftObjects, draftNodes, draftEdges, base?.updatedAt, reloadBundle, toast]);
+  }, [user, loadedBundle, isDraft, workingBundle, saveDraftMut, draftObjects, draftNodes, draftEdges, base?.updatedAt, reloadBundle, toast]);
+
+  const handleGenerateDaNangSample = async () => {
+    if (!user || !selectedBranchId || generatingSample) return;
+    setGeneratingSample(true);
+    try {
+      // 1. Reuse existing active building & floors if present; otherwise create sample building & 2 floors (never overwrite existing!)
+      const activeBuildings = (overview?.buildings ?? []).filter((b) => resolveBuildingStatus(b) === 'active');
+      let targetBld = activeBuildings.find((b) => b.id === effectiveBuildingId) ?? activeBuildings[0] ?? null;
+      if (!targetBld) {
+        const bRes = await saveBuildingMut.run(user.id, {
+          branch_id: selectedBranchId,
+          code: 'DN-A',
+          name: 'Tòa nhà Mẫu A — Trụ sở Đà Nẵng [MẪU]',
+          zone_name: 'Khu Khám Bệnh [MẪU]',
+          description: '[MẪU DRAFT] Tòa nhà mẫu khởi tạo cho Trụ sở Đà Nẵng. Admin cần xác minh theo bản vẽ thực tế.',
+          expected_floors: 2,
+          status: 'active',
+        });
+        if (!bRes.ok) {
+          toast({ tone: 'error', ...ERROR_MESSAGE[bRes.code] });
+          return;
+        }
+        targetBld = bRes.value;
+      }
+
+      const activeFloors = (overview?.floors ?? [])
+        .filter((f) => f.building_id === targetBld!.id && resolveFloorStatus(f) === 'active')
+        .sort((a, b) => a.floor_number - b.floor_number);
+      let fl1 = activeFloors[0] ?? null;
+      let fl2 = activeFloors[1] ?? null;
+
+      if (!fl1) {
+        const f1Res = await saveFloorMut.run(user.id, {
+          branch_id: selectedBranchId,
+          building_id: targetBld.id,
+          code: 'F1',
+          floor_number: 1,
+          name: 'Tầng 1 — Sảnh & Khám bệnh [MẪU]',
+          description: '[MẪU DRAFT] Tầng 1 mẫu Trụ sở Đà Nẵng.',
+          width_meters: 40,
+          height_meters: 24,
+          ceiling_height_meters: 3.5,
+          pixels_per_meter: 20,
+          grid_size_meters: 1,
+          verification_status: 'sample',
+          sort_order: 1,
+          status: 'active',
+        });
+        if (!f1Res.ok) {
+          toast({ tone: 'error', ...ERROR_MESSAGE[f1Res.code] });
+          return;
+        }
+        fl1 = f1Res.value;
+      }
+
+      if (!fl2) {
+        const nextNum = Math.max(2, fl1.floor_number + 1);
+        const f2Res = await saveFloorMut.run(user.id, {
+          branch_id: selectedBranchId,
+          building_id: targetBld.id,
+          code: `F${nextNum}`,
+          floor_number: nextNum,
+          name: `Tầng ${nextNum} — Phòng khám Chuyên khoa [MẪU]`,
+          description: '[MẪU DRAFT] Tầng 2 mẫu Trụ sở Đà Nẵng.',
+          width_meters: 40,
+          height_meters: 24,
+          ceiling_height_meters: 3.5,
+          pixels_per_meter: 20,
+          grid_size_meters: 1,
+          verification_status: 'sample',
+          sort_order: nextNum,
+          status: 'active',
+        });
+        if (f2Res.ok) fl2 = f2Res.value;
+      }
+
+      // 2. Create a BRAND-NEW DRAFT version (never overwrites existing drafts or published maps)
+      const draftRes = await createDraftMut.run(user.id, selectedBranchId, {
+        empty: true,
+        title: '[MẪU DRAFT] Bản đồ nội viện Trụ sở Đà Nẵng',
+        notes: 'Bản đồ mẫu khởi tạo (DRAFT/SAMPLE — chưa xác minh kiến trúc thực tế). Có đầy đủ hành lang, tiếp đón, khu chờ, phòng khám, phòng bác sĩ, thang máy, cầu thang, WC, lối thoát hiểm và mạng lưới định tuyến.',
+      });
+      if (!draftRes.ok) {
+        toast({ tone: 'error', ...ERROR_MESSAGE[draftRes.code] });
+        return;
+      }
+
+      const ver = draftRes.value.version;
+      const suffix = ver.id.slice(-4);
+      const layout = buildDaNangSampleDraftLayout({
+        branchId: selectedBranchId,
+        mapVersionId: ver.id,
+        floor1: fl1,
+        floor2: fl2,
+        idSuffix: suffix,
+      });
+
+      const savedRes = await saveDraftMut.run(user.id, ver.id, {
+        objects: layout.objects,
+        nodes: layout.nodes,
+        edges: layout.edges,
+        expectedUpdatedAt: ver.updated_at,
+        markSaved: true,
+      });
+      if (!savedRes.ok) {
+        toast({ tone: 'error', ...ERROR_MESSAGE[savedRes.code] });
+        return;
+      }
+
+      setSelectedBuildingId(targetBld.id);
+      setSelectedFloorId(fl1.id);
+      setSelectedVersionId(ver.id);
+      setBase({ id: savedRes.value.version.id, updatedAt: savedRes.value.version.updated_at });
+      setDraftObjects(savedRes.value.objects);
+      setDraftNodes(savedRes.value.nodes);
+      setDraftEdges(savedRes.value.edges);
+      setDirty(false);
+      setSaveIndicator('saved');
+      setLastSavedAt(savedRes.value.version.updated_at);
+      setValidationReport(validateIndoorMapBundle(savedRes.value));
+      reloadOverview();
+      reloadBundle();
+      toast({
+        tone: 'success',
+        title: `Đã tạo bản đồ mẫu Đà Nẵng (DRAFT v${ver.version_number})`,
+        description: `${layout.objects.length} đối tượng · ${layout.nodes.length} node · ${layout.edges.length} tuyến nối đã lưu lên Supabase.`,
+      });
+    } finally {
+      setGeneratingSample(false);
+    }
+  };
 
   // Debounced Autosave (8 seconds after edits; NEVER auto-publishes!)
   useEffect(() => {
@@ -547,21 +701,93 @@ export default function AdminIndoorMapsScreen() {
     }
   };
 
-  const handleRunPreviewRoute = () => {
+  const handleRunPreviewRoute = (opts?: { startNodeId?: string; destRoomId?: string; destNodeId?: string; label?: string }) => {
     if (!workingBundle) return;
-    const entrance = workingBundle.nodes.find((n) => n.is_active && (n.node_type === 'entrance' || n.is_public_start));
-    const room = workingBundle.objects.find((o) => o.is_active && o.object_type === 'room' && o.entry_node_id);
-    if (!entrance || !room) {
-      toast({ tone: 'info', title: 'Cần có ít nhất 1 lối vào và 1 phòng khám để thử tìm đường xem trước.' });
+    const startId =
+      opts?.startNodeId ||
+      workingBundle.nodes.find((n) => n.is_active && (n.node_type === 'entrance' || n.is_public_start))?.id;
+    const destRoomId =
+      opts?.destNodeId
+        ? null
+        : opts?.destRoomId ||
+          workingBundle.objects.find((o) => o.is_active && (o.object_type === 'room' || o.object_type === 'doctor_office') && o.entry_node_id)?.id ||
+          null;
+    const destNodeId = opts?.destNodeId ?? null;
+
+    if (!startId || (!destRoomId && !destNodeId)) {
+      toast({ tone: 'info', title: 'Cần có điểm xuất phát và điểm đích hợp lệ để thử định tuyến.' });
       return;
     }
-    const r = computeIndoorRoute(workingBundle, { startNodeId: entrance.id, destinationRoomId: room.id, criteria: 'shortest' });
+    const r = computeIndoorRoute(workingBundle, {
+      startNodeId: startId,
+      destinationRoomId: destRoomId,
+      destinationNodeId: destNodeId,
+      criteria: 'shortest',
+    });
     if (r.ok) {
       setPreviewRoute(r.route);
-      toast({ tone: 'success', title: `Tuyến thử: ${r.route.totalDistanceMeters}m`, description: `Đến ${r.route.destinationLabel} (${r.route.steps.length} bước).` });
+      const startNode = workingBundle.nodes.find((n) => n.id === startId);
+      if (startNode && startNode.floor_id !== effectiveFloorId) {
+        setSelectedFloorId(startNode.floor_id);
+      }
+      toast({
+        tone: 'success',
+        title: `${opts?.label ? `${opts.label}: ` : 'Tuyến thử: '}${r.route.totalDistanceMeters}m`,
+        description: `Đến ${r.route.destinationLabel} (${r.route.steps.length} bước${r.route.floorChanges > 0 ? `, đổi ${r.route.floorChanges} tầng` : ''}).`,
+      });
     } else {
       setPreviewRoute(null);
-      toast({ tone: 'error', title: 'Không tìm được đường đi trên bản nháp', description: r.detail });
+      toast({ tone: 'error', title: 'Không tìm được đường đi trên bản đồ', description: r.detail });
+    }
+  };
+
+  const handleRunPresetRoute = (preset: 'ent_rec' | 'rec_room' | 'f1_f2' | 'elev_room' | 'qr_room') => {
+    if (!workingBundle) return;
+    const activeNodes = workingBundle.nodes.filter((n) => n.is_active);
+    const activeObjs = workingBundle.objects.filter((o) => o.is_active && o.entry_node_id);
+    const entrance = activeNodes.find((n) => n.node_type === 'entrance') ?? activeNodes.find((n) => n.is_public_start);
+    const reception = activeObjs.find((o) => o.object_type === 'reception');
+    const rooms = activeObjs.filter((o) => o.object_type === 'room' || o.object_type === 'doctor_office');
+    const f1Room = rooms.find((r) => r.floor_id === (entrance?.floor_id ?? effectiveFloorId)) ?? rooms[0];
+    const f2Room = rooms.find((r) => entrance && r.floor_id !== entrance.floor_id) ?? rooms[rooms.length - 1];
+    const elevator = activeNodes.find((n) => n.node_type === 'elevator');
+    const qrNode =
+      activeNodes.find((n) => n.node_type === 'qr_point') ??
+      activeNodes.find((n) => workingBundle.qrLocations.some((q) => q.is_active && q.node_id === n.id)) ??
+      entrance;
+
+    if (preset === 'ent_rec') {
+      if (!entrance || !reception) {
+        toast({ tone: 'info', title: 'Cần có Cổng vào và Quầy tiếp đón trên bản đồ.' });
+        return;
+      }
+      handleRunPreviewRoute({ startNodeId: entrance.id, destRoomId: reception.id, label: 'Cổng vào → Tiếp đón' });
+    } else if (preset === 'rec_room') {
+      if (!reception?.entry_node_id || !f1Room) {
+        toast({ tone: 'info', title: 'Cần có Quầy tiếp đón và ít nhất 1 Phòng khám.' });
+        return;
+      }
+      handleRunPreviewRoute({ startNodeId: reception.entry_node_id, destRoomId: f1Room.id, label: 'Tiếp đón → Phòng khám' });
+    } else if (preset === 'f1_f2') {
+      if (!entrance || !f2Room || f2Room.floor_id === entrance.floor_id) {
+        toast({ tone: 'info', title: 'Cần có ít nhất 2 tầng liên kết thang máy/cầu thang để thử định tuyến liên tầng.' });
+        return;
+      }
+      handleRunPreviewRoute({ startNodeId: entrance.id, destRoomId: f2Room.id, label: 'Tầng 1 → Tầng 2' });
+    } else if (preset === 'elev_room') {
+      if (!elevator || !f1Room) {
+        toast({ tone: 'info', title: 'Cần có Thang máy và Phòng khám trên bản đồ.' });
+        return;
+      }
+      const sameFloorRoom = rooms.find((r) => r.floor_id === elevator.floor_id) ?? f1Room;
+      handleRunPreviewRoute({ startNodeId: elevator.id, destRoomId: sameFloorRoom.id, label: 'Thang máy → Phòng khám' });
+    } else if (preset === 'qr_room') {
+      const target = f2Room ?? f1Room;
+      if (!qrNode || !target) {
+        toast({ tone: 'info', title: 'Cần có điểm QR định vị và Phòng đích.' });
+        return;
+      }
+      handleRunPreviewRoute({ startNodeId: qrNode.id, destRoomId: target.id, label: 'Vị trí QR → Phòng cần tìm' });
     }
   };
 
@@ -578,8 +804,24 @@ export default function AdminIndoorMapsScreen() {
     });
   };
 
+  const handleRequestPublish = () => {
+    if (!workingBundle || !isDraft) return;
+    const report = validateIndoorMapBundle(workingBundle);
+    setValidationReport(report);
+    if (!report.isValid) {
+      toast({
+        tone: 'error',
+        title: 'Bị chặn xuất bản do sơ đồ có lỗi',
+        description: `Cần sửa ${report.errorCount} lỗi trước khi xuất bản.`,
+      });
+      return;
+    }
+    setConfirmPublishOpen(true);
+  };
+
   const handlePublish = async () => {
     if (!user || !loadedBundle || !isDraft) return;
+    setConfirmPublishOpen(false);
     // Publishing after a failed save would send out the older drawing.
     if (dirty && !(await handleSaveDraft())) return;
     const res = await publishMut.run(user.id, loadedBundle.version.id);
@@ -620,10 +862,10 @@ export default function AdminIndoorMapsScreen() {
 
   const handleCanvasTap = (mx: number, my: number) => {
     if (!isDraft || !loadedBundle || !currentFloor || tool === 'select' || tool === 'connect_edge') return;
-    pushUndo();
     const verId = loadedBundle.version.id;
 
     if (tool === 'add_node') {
+      pushUndo();
       const nodeId = makeTempId('n');
       const newNode: IndoorNavNode = {
         id: nodeId,
@@ -691,8 +933,26 @@ export default function AdminIndoorMapsScreen() {
       placedX = Math.max(0, Math.min(currentFloor.width_meters - cfg.w, snapped.x));
       placedY = Math.max(0, Math.min(currentFloor.height_meters - cfg.h, snapped.y));
     }
-    const clampedX = placedX;
-    const clampedY = placedY;
+    const clampedX = Math.round(placedX * 2) / 2;
+    const clampedY = Math.round(placedY * 2) / 2;
+
+    // Prevent unintended overlap with existing rooms or corridors on the same floor
+    const floorObjs = draftObjects.filter((o) => o.floor_id === currentFloor.id);
+    const overlaps = findOverlappingObjects(
+      { object_type: cfg.type, x: clampedX, y: clampedY, width: cfg.w, height: cfg.h },
+      floorObjs,
+      null,
+    );
+    if (overlaps.length > 0) {
+      toast({
+        tone: 'error',
+        title: 'Không thể đặt đối tượng chồng lấn',
+        description: `Vị trí này đang trùng với "${overlaps[0].otherName}". Hãy chọn vị trí trống khác.`,
+      });
+      return;
+    }
+
+    pushUndo();
     const objId = makeTempId('obj');
     let entryNodeId: string | null = null;
 
@@ -909,9 +1169,81 @@ export default function AdminIndoorMapsScreen() {
       toast({ tone: 'error', title: 'Thông số vượt phạm vi bản đồ', description: msg });
       return false;
     }
+    const overlaps = findOverlappingObjects(
+      {
+        object_type: selectedObject.object_type,
+        x: candidate.x,
+        y: candidate.y,
+        width: candidate.width,
+        height: candidate.height,
+        rotation_deg: candidate.rotation_deg ?? selectedObject.rotation_deg,
+      },
+      draftObjects.filter((o) => o.floor_id === currentFloor.id),
+      selectedObject.id,
+    );
+    if (overlaps.length > 0) {
+      const msg = `Chồng lấn với "${overlaps[0].otherName}" (${overlaps[0].overlapWidth}m × ${overlaps[0].overlapHeight}m). Hãy điều chỉnh vị trí hoặc kích thước.`;
+      setObjParamError(msg);
+      toast({ tone: 'error', title: 'Phát hiện chồng lấn đối tượng', description: msg });
+      return false;
+    }
     setObjParamError(null);
     updateSelectedObject(candidate);
     return true;
+  };
+
+  const handleMoveObject = (obj: IndoorMapObject, nextX: number, nextY: number) => {
+    if (!isDraft || !currentFloor || obj.is_locked) return;
+    const candidate = { x: nextX, y: nextY, width: obj.width, height: obj.height, rotation_deg: obj.rotation_deg };
+    const bounds = validateObjectWithinFloorBounds(candidate, currentFloor);
+    if (!bounds.valid) {
+      toast({ tone: 'error', title: 'Không thể kéo ra ngoài bản đồ', description: bounds.violations[0]?.message });
+      return;
+    }
+    const overlaps = findOverlappingObjects(
+      { ...candidate, object_type: obj.object_type },
+      draftObjects.filter((o) => o.floor_id === currentFloor.id),
+      obj.id,
+    );
+    if (overlaps.length > 0) {
+      toast({
+        tone: 'error',
+        title: 'Không thể kéo chồng lên đối tượng khác',
+        description: `Đang trùng với "${overlaps[0].otherName}".`,
+      });
+      return;
+    }
+    pushUndo();
+    setDraftObjects((prev) => prev.map((o) => (o.id === obj.id ? { ...o, x: nextX, y: nextY } : o)));
+    setSelectedObjectId(obj.id);
+    setSelectedNodeId(null);
+    setSelectedEdgeId(null);
+  };
+
+  const handleMoveNode = (node: IndoorNavNode, nextX: number, nextY: number) => {
+    if (!isDraft || !currentFloor) return;
+    const check = validateNodeWithinFloorBounds({ x: nextX, y: nextY }, currentFloor);
+    if (!check.valid) {
+      toast({ tone: 'error', title: 'Điểm định tuyến vượt phạm vi bản đồ', description: check.message });
+      return;
+    }
+    pushUndo();
+    const updatedNodes = draftNodes.map((n) => (n.id === node.id ? { ...n, x: nextX, y: nextY } : n));
+    const nodeMap = new Map(updatedNodes.map((n) => [n.id, n]));
+    setDraftNodes(updatedNodes);
+    setDraftEdges((prev) =>
+      prev.map((e) => {
+        if (e.from_node_id !== node.id && e.to_node_id !== node.id) return e;
+        const a = nodeMap.get(e.from_node_id);
+        const b = nodeMap.get(e.to_node_id);
+        if (!a || !b || a.floor_id !== b.floor_id) return e;
+        const distMeters = Math.max(0.5, Math.round(Math.hypot(b.x - a.x, b.y - a.y) * 10) / 10);
+        return { ...e, distance_meters: distMeters };
+      }),
+    );
+    setSelectedNodeId(node.id);
+    setSelectedObjectId(null);
+    setSelectedEdgeId(null);
   };
 
   const handleApplyObjectParams = () => {
@@ -1651,7 +1983,7 @@ export default function AdminIndoorMapsScreen() {
                           icon="navigate-outline"
                           size="sm"
                           variant="secondary"
-                          onPress={handleRunPreviewRoute}
+                          onPress={() => handleRunPreviewRoute()}
                         />
                       ) : null}
                       <Button
@@ -1714,13 +2046,21 @@ export default function AdminIndoorMapsScreen() {
                     variant="secondary"
                     onPress={() => setShowQuickGuide((g) => !g)}
                   />
+                  <Button
+                    title="Tạo bản đồ mẫu Đà Nẵng (DRAFT)"
+                    icon="sparkles-outline"
+                    size="sm"
+                    variant="soft"
+                    loading={generatingSample}
+                    onPress={() => void handleGenerateDaNangSample()}
+                  />
                   {isDraft ? (
                     <Button
                       title="Xuất bản chính thức"
                       icon="cloud-upload-outline"
                       size="sm"
                       loading={publishMut.busy}
-                      onPress={() => void handlePublish()}
+                      onPress={handleRequestPublish}
                     />
                   ) : null}
                 </View>
@@ -2019,199 +2359,402 @@ export default function AdminIndoorMapsScreen() {
                   </View>
                 ) : null}
 
-                {/* Tool Palette (Draft Only, hidden in Patient Preview Mode) */}
-                {isDraft && viewMode === '2d' && !previewMode && !calibrationMode ? (
-                  <View style={styles.toolSection}>
-                    <ThemedText type="caption" themeColor="textSecondary">
-                      Thanh công cụ đối tượng (16+ loại kiến trúc — chọn rồi chạm lên sơ đồ):
-                    </ThemedText>
-                    <View style={styles.chipRow}>
-                      {(
-                        [
-                          ['select', 'Chọn / Sửa'],
-                          ['add_room', '+ Phòng khám'],
-                          ['add_doctor_office', '+ Phòng bác sĩ'],
-                          ['add_lab', '+ Phòng xét nghiệm'],
-                          ['add_ultrasound', '+ Phòng siêu âm'],
-                          ['add_xray', '+ Chụp X-quang'],
-                          ['add_reception', '+ Khu tiếp đón'],
-                          ['add_payment', '+ Quầy thanh toán'],
-                          ['add_waiting', '+ Khu chờ'],
-                          ['add_restroom', '+ Nhà vệ sinh'],
-                          ['add_stairs', '+ Cầu thang'],
-                          ['add_elevator', '+ Thang máy'],
-                          ['add_corridor', '+ Hành lang'],
-                          ['add_door', '+ Cửa ra vào'],
-                          ['add_entrance', '+ Lối vào'],
-                          ['add_exit', '+ Lối ra'],
-                          ['add_emergency_exit', '+ Thoát hiểm'],
-                          ['add_restricted', '+ Khu hạn chế'],
-                          ['add_pharmacy', '+ Nhà thuốc'],
-                          ['add_parking', '+ Bãi đỗ xe'],
-                          ['add_outdoor_walkway', '+ Lối đi bộ'],
-                          ['add_utility', '+ Tiện ích khác'],
-                          ['add_wall', '+ Tường'],
-                          ['add_wheelchair_path', '+ Lối xe lăn'],
-                          ['add_qr_point', '+ Điểm QR'],
-                          ['add_junction', '+ Giao lộ'],
-                          ['add_node', '+ Node nối'],
-                          ['connect_edge', 'Nối 2 điểm'],
-                        ] as [EditorTool, string][]
-                      ).map(([id, label]) => (
-                        <Pressable
-                          key={id}
-                          accessibilityRole="button"
-                          onPress={() => {
-                            setTool(id);
-                            setConnectFromNodeId(null);
-                          }}
-                          style={[
-                            styles.chip,
-                            {
-                              backgroundColor: tool === id ? theme.primary : theme.surfaceSubtle,
-                              borderColor: tool === id ? theme.primary : theme.border,
-                            },
-                          ]}>
-                          <ThemedText type="caption" style={{ color: tool === id ? '#FFFFFF' : theme.text, fontWeight: '600' }}>
-                            {label}
-                          </ThemedText>
-                        </Pressable>
-                      ))}
-                    </View>
-                    {/* Multi-select, Align, Copy/Paste, Batch Edit & Restore bar */}
-                    <View style={styles.chipRow}>
-                      <Button
-                        title={multiSelectMode ? `Chọn nhiều: BẬT (${selectedObjectIds.length})` : 'Chọn nhiều'}
-                        size="sm"
-                        variant={multiSelectMode ? 'primary' : 'secondary'}
-                        onPress={() => {
-                          setMultiSelectMode((m) => !m);
-                          if (multiSelectMode) setSelectedObjectIds([]);
-                        }}
-                      />
-                      {clipboardObject ? (
-                        <Button title="Dán (Paste)" icon="clipboard-outline" size="sm" variant="secondary" onPress={handlePasteClipboard} />
-                      ) : null}
-                      {selectedObjectIds.length >= 2 ? (
-                        <>
-                          <Button title="Căn trái" size="sm" variant="secondary" onPress={() => handleAlignSelected('left')} />
-                          <Button title="Căn trên" size="sm" variant="secondary" onPress={() => handleAlignSelected('top')} />
-                          <Button title="Giữa ngang" size="sm" variant="secondary" onPress={() => handleAlignSelected('center_x')} />
-                          <Button title="Giữa dọc" size="sm" variant="secondary" onPress={() => handleAlignSelected('center_y')} />
-                        </>
-                      ) : null}
-                      {selectedObjectIds.length >= 1 ? (
-                        <>
-                          <Button title="Khóa hàng loạt" size="sm" variant="secondary" onPress={() => handleBatchToggle('is_locked', true)} />
-                          <Button title="Mở khóa" size="sm" variant="secondary" onPress={() => handleBatchToggle('is_locked', false)} />
-                          <Button title="Ẩn hàng loạt" size="sm" variant="secondary" onPress={() => handleBatchToggle('is_visible', false)} />
-                          <Button title="Hiện hàng loạt" size="sm" variant="secondary" onPress={() => handleBatchToggle('is_visible', true)} />
-                        </>
-                      ) : null}
-                      {deletedObjects.length > 0 ? (
-                        <Button
-                          title={`Khôi phục (${deletedObjects[0].code || deletedObjects[0].name})`}
-                          icon="refresh-outline"
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => handleRestoreDeletedObject(deletedObjects[0])}
-                        />
-                      ) : null}
-                    </View>
-                  </View>
-                ) : null}
               </Card>
 
-              {/* Map Canvas (2D or 3D) */}
-              {viewMode === '2d' && currentFloor ? (
-                <FloorPlan2D
-                  floor={currentFloor}
-                  objects={draftObjects}
-                  nodes={draftNodes}
-                  edges={draftEdges}
-                  qrLocations={loadedBundle.qrLocations}
-                  route={previewMode ? previewRoute : null}
-                  editorMode={!previewMode}
-                  gridSizeMeters={gridSizeMeters}
-                  showGrid={showGrid}
-                  showRuler={showRuler}
-                  snapEnabled={snapGridEnabled}
-                  calibrationMode={calibrationMode}
-                  calibrationPoints={calibrationPoints}
-                  onCalibrationTap={handleCalibrationTap}
-                  selectedObjectId={previewMode ? null : selectedObjectId}
-                  selectedObjectIds={previewMode ? undefined : new Set(selectedObjectIds)}
-                  selectedNodeId={previewMode ? null : selectedNodeId}
-                  selectedEdgeId={previewMode ? null : selectedEdgeId}
-                  connectFromNodeId={previewMode ? null : connectFromNodeId}
-                  onSelectObject={(o) => {
-                    if (previewMode) return;
-                    if (multiSelectMode) {
-                      setSelectedObjectIds((prev) =>
-                        prev.includes(o.id) ? prev.filter((id) => id !== o.id) : [...prev, o.id],
-                      );
-                    }
-                    setSelectedObjectId(o.id);
-                    setSelectedNodeId(null);
-                    setSelectedEdgeId(null);
-                  }}
-                  onSelectNode={previewMode ? undefined : handleNodePress}
-                  onSelectEdge={(e) => {
-                    if (previewMode) return;
-                    setSelectedEdgeId(e.id);
-                    setSelectedObjectId(null);
-                    setSelectedNodeId(null);
-                  }}
-                  onCanvasTap={previewMode ? undefined : handleCanvasTap}
-                  height={420}
-                />
-              ) : viewMode === '3d' && workingBundle && effectiveBuildingId ? (
-                <FloorPlan3D
-                  bundle={workingBundle}
-                  buildingId={effectiveBuildingId}
-                  currentFloorId={effectiveFloorId}
-                  onSelectRoom={(room, bld, fl) => {
-                    setSelectedObjectId(room.id);
-                    toast({ tone: 'info', title: `${room.name} (${room.code})`, description: `${bld.name} · ${fl.name}` });
-                  }}
-                  height={400}
-                />
-              ) : null}
-
-              {/* Selected Object Properties Panel */}
-              {selectedObject && !previewMode ? (
-                <Card style={styles.card}>
-                  <View style={styles.rowBetween}>
-                    <ThemedText type="heading">
-                      Thuộc tính: {INDOOR_OBJECT_META[selectedObject.object_type].label}
+              {/* 3-COLUMN STUDIO WORKSPACE (Desktop: Left Palette | Center Canvas | Right Inspector; Mobile: Stacked) */}
+              <View style={[styles.studioRow, !isDesktop && styles.studioColumn]}>
+                {/* LEFT PANEL: Categorized Draggable/Placeable Object Palette & Floor Objects */}
+                {viewMode === '2d' && !previewMode && !calibrationMode ? (
+                  <Card style={[styles.card, isDesktop ? styles.leftPanel : styles.fullPanel]}>
+                    <ThemedText type="smallBold">Đối tượng vẽ & kéo thả</ThemedText>
+                    <ThemedText type="caption" themeColor="textSecondary">
+                      {tool === 'select'
+                        ? 'Chế độ Chọn: chạm để chọn hoặc kéo thả trực tiếp trên bản đồ.'
+                        : tool === 'connect_edge'
+                          ? 'Chế độ Nối tuyến: chạm lần lượt 2 điểm định tuyến.'
+                          : 'Chạm vào vị trí trống trên canvas để đặt đối tượng.'}
                     </ThemedText>
                     {isDraft ? (
-                      <View style={styles.chipRow}>
-                        <Button
-                          title={selectedObject.is_locked ? 'Mở khóa' : 'Khóa vị trí'}
-                          icon={selectedObject.is_locked ? 'lock-open-outline' : 'lock-closed-outline'}
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => updateSelectedObject({ is_locked: !selectedObject.is_locked })}
-                        />
-                        <Button
-                          title={selectedObject.is_visible ? 'Ẩn' : 'Hiện'}
-                          icon={selectedObject.is_visible ? 'eye-off-outline' : 'eye-outline'}
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => updateSelectedObject({ is_visible: !selectedObject.is_visible })}
-                        />
-                        <Button title="Sao chép" icon="copy-outline" size="sm" variant="secondary" onPress={handleCopySelected} />
-                        <Button title="Nhân bản" icon="duplicate-outline" size="sm" variant="secondary" onPress={handleDuplicateRoom} />
-                        <Button title="Xóa" size="sm" variant="danger" onPress={deleteSelectedObject} />
+                      <>
+                        {(
+                          [
+                            {
+                              title: 'Chọn & Định tuyến',
+                              items: [
+                                ['select', 'Chọn / Kéo thả'],
+                                ['add_node', '+ Node định vị'],
+                                ['connect_edge', 'Nối 2 điểm'],
+                              ],
+                            },
+                            {
+                              title: 'Phòng & Khám bệnh',
+                              items: [
+                                ['add_room', '+ Phòng khám'],
+                                ['add_doctor_office', '+ Phòng bác sĩ'],
+                                ['add_lab', '+ Xét nghiệm'],
+                                ['add_ultrasound', '+ Siêu âm'],
+                                ['add_xray', '+ X-quang'],
+                              ],
+                            },
+                            {
+                              title: 'Tiếp đón & Tiện ích',
+                              items: [
+                                ['add_reception', '+ Khu tiếp đón'],
+                                ['add_waiting', '+ Khu chờ'],
+                                ['add_payment', '+ Thanh toán'],
+                                ['add_pharmacy', '+ Nhà thuốc'],
+                                ['add_restroom', '+ Nhà vệ sinh'],
+                                ['add_utility', '+ Tiện ích'],
+                              ],
+                            },
+                            {
+                              title: 'Giao thông & Lối ra vào',
+                              items: [
+                                ['add_corridor', '+ Hành lang'],
+                                ['add_entrance', '+ Cổng vào'],
+                                ['add_door', '+ Cửa ra vào'],
+                                ['add_elevator', '+ Thang máy'],
+                                ['add_stairs', '+ Cầu thang'],
+                                ['add_emergency_exit', '+ Thoát hiểm'],
+                                ['add_exit', '+ Lối ra'],
+                                ['add_junction', '+ Giao lộ'],
+                                ['add_qr_point', '+ Điểm QR'],
+                                ['add_wall', '+ Tường ngăn'],
+                                ['add_wheelchair_path', '+ Lối xe lăn'],
+                                ['add_restricted', '+ Khu hạn chế'],
+                                ['add_parking', '+ Bãi đỗ xe'],
+                                ['add_outdoor_walkway', '+ Lối đi bộ'],
+                              ],
+                            },
+                          ] as { title: string; items: [EditorTool, string][] }[]
+                        ).map((group) => (
+                          <View key={group.title} style={styles.toolSection}>
+                            <ThemedText type="caption" themeColor="textTertiary" style={{ fontWeight: '700' }}>
+                              {group.title}
+                            </ThemedText>
+                            <View style={styles.chipRow}>
+                              {group.items.map(([id, label]) => (
+                                <Pressable
+                                  key={id}
+                                  accessibilityRole="button"
+                                  onPress={() => {
+                                    setTool(id);
+                                    setConnectFromNodeId(null);
+                                  }}
+                                  style={[
+                                    styles.chipCompact,
+                                    {
+                                      backgroundColor: tool === id ? theme.primary : theme.surfaceSubtle,
+                                      borderColor: tool === id ? theme.primary : theme.border,
+                                    },
+                                  ]}>
+                                  <ThemedText
+                                    type="caption"
+                                    style={{ color: tool === id ? '#FFFFFF' : theme.text, fontWeight: '600', fontSize: 11 }}>
+                                    {label}
+                                  </ThemedText>
+                                </Pressable>
+                              ))}
+                            </View>
+                          </View>
+                        ))}
+                        {/* Multi-select, Copy/Paste, Align & Restore */}
+                        <View style={styles.toolSection}>
+                          <ThemedText type="caption" themeColor="textTertiary" style={{ fontWeight: '700' }}>
+                            Thao tác nhóm
+                          </ThemedText>
+                          <View style={styles.chipRow}>
+                            <Button
+                              title={multiSelectMode ? `Chọn nhiều (${selectedObjectIds.length})` : 'Chọn nhiều'}
+                              size="sm"
+                              variant={multiSelectMode ? 'primary' : 'secondary'}
+                              onPress={() => {
+                                setMultiSelectMode((m) => !m);
+                                if (multiSelectMode) setSelectedObjectIds([]);
+                              }}
+                            />
+                            {clipboardObject ? (
+                              <Button title="Dán" icon="clipboard-outline" size="sm" variant="secondary" onPress={handlePasteClipboard} />
+                            ) : null}
+                            {selectedObjectIds.length >= 2 ? (
+                              <>
+                                <Button title="Trái" size="sm" variant="secondary" onPress={() => handleAlignSelected('left')} />
+                                <Button title="Trên" size="sm" variant="secondary" onPress={() => handleAlignSelected('top')} />
+                                <Button title="Giữa X" size="sm" variant="secondary" onPress={() => handleAlignSelected('center_x')} />
+                                <Button title="Giữa Y" size="sm" variant="secondary" onPress={() => handleAlignSelected('center_y')} />
+                              </>
+                            ) : null}
+                            {selectedObjectIds.length >= 1 ? (
+                              <>
+                                <Button title="Khóa" size="sm" variant="secondary" onPress={() => handleBatchToggle('is_locked', true)} />
+                                <Button title="Mở khóa" size="sm" variant="secondary" onPress={() => handleBatchToggle('is_locked', false)} />
+                                <Button title="Ẩn" size="sm" variant="secondary" onPress={() => handleBatchToggle('is_visible', false)} />
+                                <Button title="Hiện" size="sm" variant="secondary" onPress={() => handleBatchToggle('is_visible', true)} />
+                              </>
+                            ) : null}
+                            {deletedObjects.length > 0 ? (
+                              <Button
+                                title={`Khôi phục (${deletedObjects[0].code || deletedObjects[0].name})`}
+                                icon="refresh-outline"
+                                size="sm"
+                                variant="secondary"
+                                onPress={() => handleRestoreDeletedObject(deletedObjects[0])}
+                              />
+                            ) : null}
+                          </View>
+                        </View>
+                      </>
+                    ) : (
+                      <ThemedText type="caption" themeColor="textSecondary">
+                        Bản đã xuất bản đang khóa chỉnh sửa. Tạo bản nháp mới để thêm/kéo thả đối tượng.
+                      </ThemedText>
+                    )}
+
+                    {/* Quick Floor Objects Picker */}
+                    {currentFloor ? (
+                      <View style={styles.toolSection}>
+                        <ThemedText type="caption" themeColor="textTertiary" style={{ fontWeight: '700' }}>
+                          Đối tượng trên {currentFloor.name} ({draftObjects.filter((o) => o.floor_id === currentFloor.id).length})
+                        </ThemedText>
+                        <View style={styles.chipRow}>
+                          {draftObjects
+                            .filter((o) => o.floor_id === currentFloor.id)
+                            .slice(0, 18)
+                            .map((o) => {
+                              const picked = selectedObjectId === o.id;
+                              return (
+                                <Pressable
+                                  key={o.id}
+                                  accessibilityRole="button"
+                                  onPress={() => {
+                                    setSelectedObjectId(o.id);
+                                    setSelectedNodeId(null);
+                                    setSelectedEdgeId(null);
+                                  }}
+                                  style={[
+                                    styles.chipCompact,
+                                    {
+                                      backgroundColor: picked ? theme.primarySoft : theme.backgroundElement,
+                                      borderColor: picked ? theme.primary : theme.border,
+                                    },
+                                  ]}>
+                                  <ThemedText type="caption" style={{ color: picked ? theme.primary : theme.text, fontSize: 11 }}>
+                                    {o.code || o.name || INDOOR_OBJECT_META[o.object_type].shortLabel}
+                                  </ThemedText>
+                                </Pressable>
+                              );
+                            })}
+                        </View>
                       </View>
                     ) : null}
-                  </View>
-                  <View style={styles.grid2}>
-                    <View style={styles.flex}>
-                      <TextField
-                        label="Mã phòng / ký hiệu"
-                        value={selectedObject.code}
+                  </Card>
+                ) : null}
+
+                {/* CENTER PANEL: Interactive 2D/3D Canvas + 5-Scenario Routing Test Bar */}
+                <View style={styles.centerPanel}>
+                  {viewMode === '2d' && currentFloor ? (
+                    <FloorPlan2D
+                      floor={currentFloor}
+                      objects={draftObjects}
+                      nodes={draftNodes}
+                      edges={draftEdges}
+                      qrLocations={loadedBundle.qrLocations}
+                      route={previewRoute}
+                      editorMode={!previewMode}
+                      gridSizeMeters={gridSizeMeters}
+                      showGrid={showGrid}
+                      showRuler={showRuler}
+                      snapEnabled={snapGridEnabled}
+                      snapObjectsEnabled={snapObjectsEnabled}
+                      dragEnabled={isDraft && !previewMode && tool === 'select'}
+                      calibrationMode={calibrationMode}
+                      calibrationPoints={calibrationPoints}
+                      onCalibrationTap={handleCalibrationTap}
+                      selectedObjectId={previewMode ? null : selectedObjectId}
+                      selectedObjectIds={previewMode ? undefined : new Set(selectedObjectIds)}
+                      selectedNodeId={previewMode ? null : selectedNodeId}
+                      selectedEdgeId={previewMode ? null : selectedEdgeId}
+                      connectFromNodeId={previewMode ? null : connectFromNodeId}
+                      onSelectObject={(o) => {
+                        if (previewMode) return;
+                        if (multiSelectMode) {
+                          setSelectedObjectIds((prev) =>
+                            prev.includes(o.id) ? prev.filter((id) => id !== o.id) : [...prev, o.id],
+                          );
+                        }
+                        setSelectedObjectId(o.id);
+                        setSelectedNodeId(null);
+                        setSelectedEdgeId(null);
+                      }}
+                      onSelectNode={previewMode ? undefined : handleNodePress}
+                      onSelectEdge={(e) => {
+                        if (previewMode) return;
+                        setSelectedEdgeId(e.id);
+                        setSelectedObjectId(null);
+                        setSelectedNodeId(null);
+                      }}
+                      onMoveObject={previewMode ? undefined : handleMoveObject}
+                      onMoveNode={previewMode ? undefined : handleMoveNode}
+                      onCanvasTap={previewMode ? undefined : handleCanvasTap}
+                      height={isDesktop ? 520 : 380}
+                    />
+                  ) : viewMode === '3d' && workingBundle && effectiveBuildingId ? (
+                    <FloorPlan3D
+                      bundle={workingBundle}
+                      buildingId={effectiveBuildingId}
+                      currentFloorId={effectiveFloorId}
+                      route={previewRoute}
+                      onSelectRoom={(room, bld, fl) => {
+                        setSelectedObjectId(room.id);
+                        toast({ tone: 'info', title: `${room.name} (${room.code})`, description: `${bld.name} · ${fl.name}` });
+                      }}
+                      height={isDesktop ? 500 : 380}
+                    />
+                  ) : null}
+
+                  {/* Live Test Routing Panel (5 preset hospital journeys + custom route) */}
+                  <Card style={styles.card}>
+                    <View style={styles.rowBetween}>
+                      <ThemedText type="smallBold">Thử định tuyến trực tiếp trên bản đồ</ThemedText>
+                      {previewRoute ? (
+                        <Button title="Xóa tuyến hiển thị" size="sm" variant="secondary" onPress={() => setPreviewRoute(null)} />
+                      ) : null}
+                    </View>
+                    <View style={styles.chipRow}>
+                      <Button title="1. Cổng vào → Tiếp đón" size="sm" variant="secondary" onPress={() => handleRunPresetRoute('ent_rec')} />
+                      <Button title="2. Tiếp đón → Phòng khám" size="sm" variant="secondary" onPress={() => handleRunPresetRoute('rec_room')} />
+                      <Button title="3. Tầng 1 → Tầng 2" size="sm" variant="secondary" onPress={() => handleRunPresetRoute('f1_f2')} />
+                      <Button title="4. Thang máy → Phòng khám" size="sm" variant="secondary" onPress={() => handleRunPresetRoute('elev_room')} />
+                      <Button title="5. Vị trí QR → Phòng cần tìm" size="sm" variant="secondary" onPress={() => handleRunPresetRoute('qr_room')} />
+                    </View>
+                    {previewRoute ? (
+                      <View style={[styles.calBox, { borderColor: theme.primary, backgroundColor: theme.primarySoft }]}>
+                        <ThemedText type="smallBold" themeColor="primary">
+                          Tuyến hợp lệ: {previewRoute.totalDistanceMeters}m · ~{Math.ceil(previewRoute.estimatedWalkSeconds / 60)} phút ·{' '}
+                          {previewRoute.floorChanges > 0 ? `Đổi ${previewRoute.floorChanges} tầng` : 'Cùng tầng'} · Đích: {previewRoute.destinationLabel}
+                        </ThemedText>
+                        {previewRoute.steps.map((st) => (
+                          <ThemedText key={st.index} type="caption" themeColor="textSecondary">
+                            {st.index + 1}. {st.instructionVi}
+                          </ThemedText>
+                        ))}
+                      </View>
+                    ) : null}
+                  </Card>
+                </View>
+
+                {/* RIGHT PANEL: Selected Object / Node / Edge Properties Inspector */}
+                {!previewMode ? (
+                  <View style={isDesktop ? styles.rightPanel : styles.fullPanel}>
+                    {!selectedObject && !selectedNode && !selectedEdge ? (
+                      <Card style={styles.card}>
+                        <ThemedText type="smallBold">Bảng thông số đối tượng</ThemedText>
+                        <ThemedText type="caption" themeColor="textSecondary">
+                          Chọn một phòng, hành lang, điểm định tuyến hoặc đoạn đường trên bản đồ để xem và chỉnh sửa chi tiết (tên, mã, loại, kích thước dài/rộng, tọa độ X/Y, góc xoay, tầng, trạng thái).
+                        </ThemedText>
+                      </Card>
+                    ) : null}
+
+                    {/* Selected Object Properties Panel */}
+                    {selectedObject ? (
+                      <Card style={styles.card}>
+                        <View style={styles.rowBetween}>
+                          <ThemedText type="heading">
+                            Thuộc tính: {INDOOR_OBJECT_META[selectedObject.object_type].label}
+                          </ThemedText>
+                          {isDraft ? (
+                            <View style={styles.chipRow}>
+                              <Button
+                                title={selectedObject.is_locked ? 'Mở khóa' : 'Khóa'}
+                                icon={selectedObject.is_locked ? 'lock-open-outline' : 'lock-closed-outline'}
+                                size="sm"
+                                variant="secondary"
+                                onPress={() => updateSelectedObject({ is_locked: !selectedObject.is_locked })}
+                              />
+                              <Button
+                                title={selectedObject.is_visible ? 'Ẩn' : 'Hiện'}
+                                icon={selectedObject.is_visible ? 'eye-off-outline' : 'eye-outline'}
+                                size="sm"
+                                variant="secondary"
+                                onPress={() => updateSelectedObject({ is_visible: !selectedObject.is_visible })}
+                              />
+                              <Button title="Sao chép" icon="copy-outline" size="sm" variant="secondary" onPress={handleCopySelected} />
+                              <Button title="Nhân bản" icon="duplicate-outline" size="sm" variant="secondary" onPress={handleDuplicateRoom} />
+                              <Button title="Xóa" size="sm" variant="danger" onPress={deleteSelectedObject} />
+                            </View>
+                          ) : null}
+                        </View>
+                        <ThemedText type="caption" themeColor="textSecondary">
+                          Tầng: {currentFloor?.name ?? selectedObject.floor_id} ({currentFloor?.code || currentFloor?.floor_number || ''}) · Trạng thái:{' '}
+                          {selectedObject.is_active ? 'Hoạt động' : 'Tạm đóng'} ·{' '}
+                          {VERIFICATION_STATUS_LABEL[selectedObject.verification_status ?? 'draft'].label}
+                        </ThemedText>
+                        {isDraft ? (
+                          <View style={styles.toolSection}>
+                            <ThemedText type="caption" themeColor="textSecondary">Loại đối tượng</ThemedText>
+                            <View style={styles.chipRow}>
+                              {(
+                                [
+                                  'room',
+                                  'doctor_office',
+                                  'reception',
+                                  'waiting_area',
+                                  'corridor',
+                                  'elevator',
+                                  'stairs',
+                                  'restroom',
+                                  'entrance',
+                                  'door',
+                                  'emergency_exit',
+                                  'junction',
+                                  'qr_point',
+                                  'lab',
+                                  'pharmacy',
+                                  'restricted_area',
+                                  'wall',
+                                ] as IndoorObjectType[]
+                              ).map((t) => (
+                                <Pressable
+                                  key={t}
+                                  accessibilityRole="button"
+                                  onPress={() =>
+                                    updateSelectedObject({
+                                      object_type: t,
+                                      is_walkable:
+                                        t === 'corridor' ||
+                                        t === 'waiting_area' ||
+                                        t === 'entrance' ||
+                                        t === 'door' ||
+                                        t === 'emergency_exit' ||
+                                        t === 'elevator' ||
+                                        t === 'stairs' ||
+                                        t === 'junction' ||
+                                        t === 'qr_point',
+                                      is_restricted: t === 'restricted_area',
+                                    })
+                                  }
+                                  style={[
+                                    styles.chipCompact,
+                                    {
+                                      backgroundColor: selectedObject.object_type === t ? theme.primary : theme.backgroundElement,
+                                      borderColor: selectedObject.object_type === t ? theme.primary : theme.border,
+                                    },
+                                  ]}>
+                                  <ThemedText
+                                    type="caption"
+                                    style={{ color: selectedObject.object_type === t ? '#FFFFFF' : theme.text, fontSize: 11 }}>
+                                    {INDOOR_OBJECT_META[t].shortLabel}
+                                  </ThemedText>
+                                </Pressable>
+                              ))}
+                            </View>
+                          </View>
+                        ) : null}
+                        <View style={styles.grid2}>
+                          <View style={styles.flex}>
+                            <TextField
+                              label="Mã phòng / ký hiệu"
+                              value={selectedObject.code}
                         editable={isDraft}
                         onChangeText={(v) => updateSelectedObject({ code: v })}
                       />
@@ -2591,6 +3134,24 @@ export default function AdminIndoorMapsScreen() {
                   ) : null}
                 </Card>
               ) : null}
+                  </View>
+                ) : null}
+              </View>
+
+              {/* BOTTOM STATUS & SCALE BAR */}
+              <Card style={styles.statusBar}>
+                <View style={styles.rowBetween}>
+                  <ThemedText type="caption" themeColor="textSecondary">
+                    Tỷ lệ: {currentFloor?.pixels_per_meter ?? 20} px/m · Tầng: {currentFloor?.name ?? '—'} (
+                    {currentFloor ? `${currentFloor.width_meters}m × ${currentFloor.height_meters}m` : '—'}) · Đơn vị: {measureUnit} · Lưới: {gridSizeMeters}m
+                  </ThemedText>
+                  <ThemedText type="caption" themeColor="primary" style={{ fontWeight: '700' }}>
+                    {INDOOR_STATUS_LABEL[loadedBundle.version.status].label} · v{loadedBundle.version.version_number} ·{' '}
+                    {draftObjects.length} đối tượng · {draftNodes.length} node · {draftEdges.length} tuyến ·{' '}
+                    {dirty ? 'Chưa lưu' : 'Đã đồng bộ Supabase'}
+                  </ThemedText>
+                </View>
+              </Card>
             </>
           ) : overviewError || bundleError ? (
             <ErrorState
@@ -3096,10 +3657,24 @@ export default function AdminIndoorMapsScreen() {
         </View>
       ) : null}
 
+      {/* Publish Confirmation Dialog (Admin must explicitly confirm before publishing!) */}
+      <ConfirmDialog
+        open={confirmPublishOpen}
+        title="Xác nhận xuất bản bản đồ chính thức?"
+        message={`Phiên bản v${loadedBundle?.version.version_number ?? ''} (${loadedBundle?.version.title ?? ''}) sẽ trở thành bản đồ công khai cho Bệnh nhân và Bác sĩ. Phiên bản đang xuất bản trước đó sẽ được lưu trữ an toàn để có thể khôi phục.`}
+        confirmLabel="Xác nhận xuất bản"
+        cancelLabel="Hủy"
+        tone="primary"
+        loading={publishMut.busy}
+        onClose={() => setConfirmPublishOpen(false)}
+        onConfirm={() => void handlePublish()}
+      />
+
       {/* JSON Export / Import Modal */}
       <Modal visible={jsonModalOpen} transparent animationType="fade" onRequestClose={() => setJsonModalOpen(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setJsonModalOpen(false)}>
-          <Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={() => undefined}>
+        <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setJsonModalOpen(false)} accessibilityLabel="Đóng" />
+          <View style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <ThemedText type="heading">Sao lưu & Nhập bản đồ (JSON có phiên bản)</ThemedText>
             <ThemedText type="caption" themeColor="textSecondary">
               Sao chép dữ liệu JSON bên dưới để sao lưu, hoặc dán JSON hợp lệ để nhập vào bản nháp hiện tại (hệ thống kiểm tra cấu trúc và liên kết trước khi nhập).
@@ -3126,14 +3701,15 @@ export default function AdminIndoorMapsScreen() {
               ) : null}
               <Button title="Đóng" size="sm" variant="secondary" onPress={() => setJsonModalOpen(false)} />
             </View>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
 
       {/* Edit Floor Modal */}
       <Modal visible={editFloorTarget !== null} transparent animationType="fade" onRequestClose={() => setEditFloorTarget(null)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setEditFloorTarget(null)}>
-          <Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={() => undefined}>
+        <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setEditFloorTarget(null)} accessibilityLabel="Đóng" />
+          <View style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <ThemedText type="heading">Chỉnh sửa cấu hình tầng</ThemedText>
             <View style={styles.grid2}>
               <View style={styles.flex}>
@@ -3168,14 +3744,15 @@ export default function AdminIndoorMapsScreen() {
               <Button title="Lưu thay đổi" size="sm" loading={saveFloorMut.busy} onPress={() => void handleSaveEditedFloor()} />
               <Button title="Hủy" size="sm" variant="secondary" onPress={() => setEditFloorTarget(null)} />
             </View>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
 
       {/* Safe Floor Delete Modal */}
       <Modal visible={floorDeleteTarget !== null} transparent animationType="fade" onRequestClose={() => setFloorDeleteTarget(null)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setFloorDeleteTarget(null)}>
-          <Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={() => undefined}>
+        <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setFloorDeleteTarget(null)} accessibilityLabel="Đóng" />
+          <View style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <ThemedText type="heading">Kiểm tra phụ thuộc trước khi xóa tầng</ThemedText>
             <ThemedText type="smallBold">{floorDeleteTarget?.name}</ThemedText>
             {floorDeleteDeps ? (
@@ -3227,14 +3804,15 @@ export default function AdminIndoorMapsScreen() {
             ) : (
               <ThemedText type="caption" themeColor="textSecondary">Đang kiểm tra phụ thuộc…</ThemedText>
             )}
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
 
       {/* Clone Floor Modal */}
       <Modal visible={cloneSourceFloor !== null} transparent animationType="fade" onRequestClose={() => setCloneSourceFloor(null)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setCloneSourceFloor(null)}>
-          <Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={() => undefined}>
+        <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setCloneSourceFloor(null)} accessibilityLabel="Đóng" />
+          <View style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <ThemedText type="heading">Nhân bản tầng: {cloneSourceFloor?.name}</ThemedText>
             <Notice tone="info">
               Sao chép cấu hình tầng, kích thước và các đối tượng vẽ trong bản nháp. KHÔNG sao chép ID, mã QR, bác sĩ phân công hay lịch hẹn.
@@ -3278,8 +3856,8 @@ export default function AdminIndoorMapsScreen() {
               />
               <Button title="Hủy" size="sm" variant="secondary" onPress={() => setCloneSourceFloor(null)} />
             </View>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
     </Screen>
   );
@@ -3288,6 +3866,19 @@ export default function AdminIndoorMapsScreen() {
 const styles = StyleSheet.create({
   section: { gap: Spacing.md },
   card: { gap: Spacing.md },
+  studioRow: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.md },
+  studioColumn: { flexDirection: 'column' },
+  leftPanel: { width: 244, flexShrink: 0 },
+  centerPanel: { flex: 1, minWidth: 0, gap: Spacing.md },
+  rightPanel: { width: 316, flexShrink: 0, gap: Spacing.md },
+  fullPanel: { width: '100%', gap: Spacing.md },
+  statusBar: { paddingVertical: Spacing.sm, paddingHorizontal: Spacing.md },
+  chipCompact: {
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+  },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.sm, flexWrap: 'wrap' },
   flex: { flex: 1 },
   grid2: { flexDirection: 'row', gap: Spacing.sm },
