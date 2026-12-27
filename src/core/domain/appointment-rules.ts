@@ -86,7 +86,7 @@ export function allowedDoctorActions(a: Appointment, slot: TimeSlot, ctx: Doctor
   const nowMs = ctx.now.getTime();
   const canStart = slot.slot_date === today && a.status === 'confirmed' && !!a.checked_in_at && !a.started_at;
   return {
-    confirm: a.status === 'pending' && slotInstant(slot, true) > nowMs,
+    confirm: a.status === 'pending' && !a.hold_expires_at && slotInstant(slot, true) > nowMs,
     check_in: a.status === 'confirmed' && !a.checked_in_at && slot.slot_date === today,
     start: canStart && !ctx.otherOngoing,
     /** Start would be allowed if no other exam were ongoing. */

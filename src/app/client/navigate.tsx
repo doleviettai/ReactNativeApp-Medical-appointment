@@ -20,7 +20,7 @@ import {
   type NavigationTrackerState,
 } from '@/core/domain/navigation-rules';
 import type { AppointmentView, Branch } from '@/core/domain/types';
-import { useAddressSearch, useBranches, useNavigationRoute } from '@/features/branches/hooks/use-branches';
+import { useAddressSearch, useBranches, useGpsSettings, useNavigationRoute } from '@/features/branches/hooks/use-branches';
 import { usePatientAppointments } from '@/features/patient/hooks/use-patient';
 import { nextAppointment } from '@/features/patient/model/patient-selectors';
 import { LOCATION_STATE_COPY } from '@/shared/i18n/location-vi';
@@ -95,6 +95,7 @@ export default function InAppNavigationScreen() {
 
   const { data: liveBranches } = useBranches();
   const { data: liveAppointments } = usePatientAppointments(user?.id);
+  const { data: gpsSettings } = useGpsSettings();
   const routeMut = useNavigationRoute();
   const originSearchMut = useAddressSearch();
 
@@ -229,6 +230,7 @@ export default function InAppNavigationScreen() {
 
       const res = await routeMut.run(origin, destinationCoords, {
         isOnline,
+        profile: gpsSettings?.routing_profile ?? 'driving',
         signal: controller?.signal,
       });
       if (reqId === routeRequestIdRef.current) {
@@ -285,7 +287,7 @@ export default function InAppNavigationScreen() {
         });
       }
     },
-    [destinationCoords, isOnline, routeMut, toast],
+    [destinationCoords, gpsSettings?.routing_profile, isOnline, routeMut, toast],
   );
 
   // Clean up GPS watcher, routing AbortController, and speech synthesis on unmount

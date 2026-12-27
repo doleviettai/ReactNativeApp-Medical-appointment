@@ -21,3 +21,21 @@ export async function pickSquarePhoto(): Promise<string | null> {
   if (!base64) throw new Error('The photo could not be read');
   return base64.replace(/^data:[^,]*,/, '');
 }
+
+/**
+ * Picks a floorplan image preserving its aspect ratio (max 1600px wide) as JPEG base64 for upload
+ * to Supabase Storage (`floorplans` bucket). Never stores base64 directly in the database.
+ */
+export async function pickFloorplanImage(): Promise<string | null> {
+  const picked = await launchImageLibraryAsync({ mediaTypes: 'images', allowsEditing: false, quality: 0.9 });
+  if (picked.canceled) return null;
+  const photo = await ImageManipulator.manipulate(picked.assets[0].uri).renderAsync();
+  const maxWidth = 1600;
+  const target =
+    photo.width > maxWidth
+      ? await ImageManipulator.manipulate(photo).resize({ width: maxWidth }).renderAsync()
+      : photo;
+  const { base64 } = await target.saveAsync({ format: SaveFormat.JPEG, compress: 0.85, base64: true });
+  if (!base64) throw new Error('The floorplan image could not be read');
+  return base64.replace(/^data:[^,]*,/, '');
+}

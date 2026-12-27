@@ -1,13 +1,31 @@
+import { router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Modal, Pressable, StyleSheet, View } from 'react-native';
 
+import { resolveBuildingStatus, resolveFloorStatus } from '@/core/data/indoor-repository';
+import {
+  calibrateFromTwoPoints,
+  computeAreaSqMeters,
+  formatLength,
+  metersToUnit,
+  previewFloorResize,
+  snapToNearbyObjects,
+  unitToMeters,
+  validateNodeWithinFloorBounds,
+  validateObjectWithinFloorBounds,
+} from '@/core/domain/indoor-measurement';
+import { computeIndoorRoute } from '@/core/domain/indoor-routing';
 import type {
+  FloorDependencies,
+  IndoorFloor,
   IndoorMapBundle,
   IndoorMapObject,
   IndoorNavEdge,
   IndoorNavNode,
   IndoorObjectType,
+  IndoorRoute,
   IndoorValidationReport,
+  MeasurementUnit,
 } from '@/core/domain/indoor-types';
 import { validateIndoorMapBundle } from '@/core/domain/indoor-validation';
 import { fmtDateTime, searchText } from '@/core/utils/format';
@@ -15,26 +33,38 @@ import { qrToPng } from '@/core/utils/png';
 import { encodeQr } from '@/core/utils/qr';
 import { useBranches } from '@/features/branches/hooks/use-branches';
 import {
+  useAdminCheckFloorDependencies,
+  useAdminCloneFloor,
   useAdminCreateDraftMap,
   useAdminCreateQr,
+  useAdminDeleteFloor,
+  useAdminExportMapJson,
+  useAdminImportMapJson,
   useAdminIndoorBundle,
   useAdminIndoorOverview,
   useAdminPublishMap,
+  useAdminRestoreVersionAsNew,
   useAdminRollbackMap,
   useAdminSaveBuilding,
   useAdminSaveDraftContents,
   useAdminSaveFloor,
+  useAdminSetBuildingStatus,
+  useAdminSetFloorStatus,
   useAdminToggleEdgeStatus,
+  useAdminUploadFloorplan,
 } from '@/features/indoor/hooks/use-indoor';
+import { AdminLocationQrPanel } from '@/features/indoor/ui/admin-location-qr-panel';
 import { FloorPlan2D } from '@/features/indoor/ui/floor-plan-2d';
 import { FloorPlan3D } from '@/features/indoor/ui/floor-plan-3d';
 import {
+  ENTITY_STATUS_LABEL,
   INDOOR_EDGE_LABEL,
   INDOOR_NODE_LABEL,
   INDOOR_OBJECT_META,
   INDOOR_STATUS_LABEL,
 } from '@/features/indoor/ui/indoor-labels';
 import { ERROR_MESSAGE } from '@/shared/i18n/vi';
+import { pickFloorplanImage } from '@/shared/platform/pick-photo';
 import { savePng } from '@/shared/platform/save-image';
 import { useSession } from '@/shared/session/session';
 import { Radius, Spacing } from '@/shared/theme/theme';
@@ -54,17 +84,31 @@ type AdminTab = 'editor' | 'structure' | 'edges_qr' | 'versions';
 type EditorTool =
   | 'select'
   | 'add_room'
-  | 'add_entrance'
-  | 'add_reception'
-  | 'add_pharmacy'
+  | 'add_doctor_office'
   | 'add_lab'
+  | 'add_ultrasound'
+  | 'add_xray'
+  | 'add_reception'
+  | 'add_payment'
   | 'add_waiting'
-  | 'add_wall'
-  | 'add_corridor'
-  | 'add_elevator'
-  | 'add_stairs'
   | 'add_restroom'
+  | 'add_stairs'
+  | 'add_elevator'
+  | 'add_corridor'
+  | 'add_door'
+  | 'add_entrance'
+  | 'add_exit'
+  | 'add_emergency_exit'
   | 'add_restricted'
+  | 'add_pharmacy'
+  | 'add_parking'
+  | 'add_outdoor_walkway'
+  | 'add_utility'
+  | 'add_wall'
+  | 'add_wheelchair_path'
+  | 'add_qr_point'
+  | 'add_waypoint'
+  | 'add_junction'
   | 'add_node'
   | 'connect_edge';
 
@@ -99,22 +143,87 @@ export default function AdminIndoorMapsScreen() {
     if (selectedVersionId && overview.versions.some((v) => v.id === selectedVersionId)) {
       return selectedVersionId;
     }
-    const draft = overview.versions.find((v) => v.status === 'draft');
+    const editable = overview.versions.find((v) => v.status === 'draft' || v.status === 'saved');
     const published = overview.versions.find((v) => v.status === 'published');
-    return (draft ?? published ?? overview.versions[0]).id;
+    return (editable ?? published ?? overview.versions[0]).id;
   }, [overview, selectedVersionId]);
 
   const { data: loadedBundle, loading: bundleLoading, error: bundleError, reload: reloadBundle } = useAdminIndoorBundle(user?.id, effectiveVersionId);
 
   // Mutations
   const saveBuildingMut = useAdminSaveBuilding();
+  const setBuildingStatusMut = useAdminSetBuildingStatus();
   const saveFloorMut = useAdminSaveFloor();
+  const setFloorStatusMut = useAdminSetFloorStatus();
+  const checkFloorDepsMut = useAdminCheckFloorDependencies();
+  const deleteFloorMut = useAdminDeleteFloor();
+  const cloneFloorMut = useAdminCloneFloor();
   const createDraftMut = useAdminCreateDraftMap();
   const saveDraftMut = useAdminSaveDraftContents();
   const publishMut = useAdminPublishMap();
   const rollbackMut = useAdminRollbackMap();
+  const restoreAsNewMut = useAdminRestoreVersionAsNew();
+  const exportJsonMut = useAdminExportMapJson();
+  const importJsonMut = useAdminImportMapJson();
   const toggleEdgeMut = useAdminToggleEdgeStatus();
   const createQrMut = useAdminCreateQr();
+  const uploadFloorplanMut = useAdminUploadFloorplan();
+
+  // Save state & autosave indicator
+  const [saveIndicator, setSaveIndicator] = useState<'idle' | 'unsaved' | 'saving' | 'saved' | 'error'>('idle');
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const [previewMode, setPreviewMode] = useState(false);
+  const [previewRoute, setPreviewRoute] = useState<IndoorRoute | null>(null);
+  const [showQuickGuide, setShowQuickGuide] = useState(false);
+  const [showAdvancedProps, setShowAdvancedProps] = useState(false);
+
+  // Measurement, Grid, Snap & 2-Point Calibration
+  const [measureUnit, setMeasureUnit] = useState<MeasurementUnit>('m');
+  const [gridSizeMeters, setGridSizeMeters] = useState<number>(1);
+  const [showGrid, setShowGrid] = useState(true);
+  const [showRuler, setShowRuler] = useState(true);
+  const [snapGridEnabled, setSnapGridEnabled] = useState(true);
+  const [snapObjectsEnabled, setSnapObjectsEnabled] = useState(true);
+  const [calibrationMode, setCalibrationMode] = useState(false);
+  const [calibrationPoints, setCalibrationPoints] = useState<{ xPx: number; yPx: number }[]>([]);
+  const [calibrationDistInput, setCalibrationDistInput] = useState('10');
+
+  // JSON Export/Import modal
+  const [jsonModalOpen, setJsonModalOpen] = useState(false);
+  const [jsonText, setJsonText] = useState('');
+
+  // Floor safe delete, edit, resize & clone modals
+  const [floorDeleteTarget, setFloorDeleteTarget] = useState<IndoorFloor | null>(null);
+  const [floorDeleteDeps, setFloorDeleteDeps] = useState<FloorDependencies | null>(null);
+  const [editFloorTarget, setEditFloorTarget] = useState<IndoorFloor | null>(null);
+  const [editFloorCode, setEditFloorCode] = useState('');
+  const [editFloorNum, setEditFloorNum] = useState('1');
+  const [editFloorName, setEditFloorName] = useState('');
+  const [editFloorDesc, setEditFloorDesc] = useState('');
+  const [editFloorW, setEditFloorW] = useState('40');
+  const [editFloorH, setEditFloorH] = useState('24');
+  const [editFloorSort, setEditFloorSort] = useState('1');
+  const [editFloorPpm, setEditFloorPpm] = useState('20');
+  const [editFloorGrid, setEditFloorGrid] = useState('1');
+
+  const [resizePanelOpen, setResizePanelOpen] = useState(false);
+  const [resizeWidthText, setResizeWidthText] = useState('');
+  const [resizeHeightText, setResizeHeightText] = useState('');
+  const [resizeCeilingText, setResizeCeilingText] = useState('3.5');
+  const [resizePpmText, setResizePpmText] = useState('');
+  const [resizeGridText, setResizeGridText] = useState('');
+
+  // Multi-select, Copy/Paste, Align, Lock & Soft-delete Restore state
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [selectedObjectIds, setSelectedObjectIds] = useState<string[]>([]);
+  const [clipboardObject, setClipboardObject] = useState<IndoorMapObject | null>(null);
+  const [deletedObjects, setDeletedObjects] = useState<IndoorMapObject[]>([]);
+
+  const [cloneSourceFloor, setCloneSourceFloor] = useState<IndoorFloor | null>(null);
+  const [cloneTargetBldId, setCloneTargetBldId] = useState('');
+  const [cloneCode, setCloneCode] = useState('');
+  const [cloneName, setCloneName] = useState('');
+  const [cloneNum, setCloneNum] = useState('2');
 
   // Local editable draft state + undo/redo stacks
   const [draftObjects, setDraftObjects] = useState<IndoorMapObject[]>([]);
@@ -181,12 +290,15 @@ export default function AdminIndoorMapsScreen() {
   const [connectFromNodeId, setConnectFromNodeId] = useState<string | null>(null);
   const [validationReport, setValidationReport] = useState<IndoorValidationReport | null>(null);
 
-  // Structure creation forms
+  // Structure creation forms (Step-by-step floor creation requires explicit building)
   const [newBldCode, setNewBldCode] = useState('');
   const [newBldName, setNewBldName] = useState('');
   const [newBldZone, setNewBldZone] = useState('');
+  const [floorTargetBuildingId, setFloorTargetBuildingId] = useState('');
+  const [newFloorCode, setNewFloorCode] = useState('F1');
   const [newFloorNum, setNewFloorNum] = useState('1');
   const [newFloorName, setNewFloorName] = useState('');
+  const [newFloorDesc, setNewFloorDesc] = useState('');
   const [newFloorW, setNewFloorW] = useState('40');
   const [newFloorH, setNewFloorH] = useState('24');
   const [refImageUri, setRefImageUri] = useState('');
@@ -217,7 +329,7 @@ export default function AdminIndoorMapsScreen() {
     };
   }, [currentFloor]);
 
-  const isDraft = loadedBundle?.version.status === 'draft';
+  const isDraft = loadedBundle?.version.status === 'draft' || loadedBundle?.version.status === 'saved';
 
   const workingBundle = useMemo<IndoorMapBundle | null>(() => {
     if (!loadedBundle) return null;
@@ -240,6 +352,7 @@ export default function AdminIndoorMapsScreen() {
     ]);
     setRedoStack([]);
     setDirty(true);
+    setSaveIndicator('unsaved');
   }, [draftObjects, draftNodes, draftEdges]);
 
   const handleUndo = () => {
@@ -279,26 +392,177 @@ export default function AdminIndoorMapsScreen() {
     }
   };
 
-  const handleSaveDraft = async (): Promise<boolean> => {
+  const handleSaveDraft = useCallback(async (opts: { silent?: boolean; exitAfter?: boolean } = {}): Promise<boolean> => {
     if (!user || !loadedBundle || !isDraft) return false;
     const editsAtSave = edits.current;
+    setSaveIndicator('saving');
     const res = await saveDraftMut.run(user.id, loadedBundle.version.id, {
       objects: draftObjects,
       nodes: draftNodes,
       edges: draftEdges,
       expectedUpdatedAt: base?.updatedAt,
+      markSaved: true,
     });
     if (res.ok) {
       setBase({ id: res.value.version.id, updatedAt: res.value.version.updated_at });
-      if (edits.current === editsAtSave) setDirty(false);
+      setLastSavedAt(res.value.version.updated_at);
+      if (edits.current === editsAtSave) {
+        setDirty(false);
+        setSaveIndicator('saved');
+      } else {
+        setSaveIndicator('unsaved');
+      }
       reloadBundle();
-      toast({ tone: 'success', title: 'Đã lưu bản nháp sơ đồ' });
+      if (!opts.silent) {
+        toast({ tone: 'success', title: 'Đã lưu bền vững vào Supabase', description: 'Trạng thái: Đã lưu (chưa xuất bản công khai).' });
+      }
+      if (opts.exitAfter) {
+        router.back();
+      }
     } else if (res.code === 'CONFLICT') {
-      toast({ tone: 'error', title: 'Bản nháp vừa được lưu ở nơi khác', description: 'Rời màn hình này rồi mở lại để lấy bản mới nhất. Phần chưa lưu ở đây sẽ mất.' });
+      setSaveIndicator('error');
+      toast({
+        tone: 'error',
+        title: 'Phát hiện xung đột phiên bản',
+        description: 'Quản trị viên khác vừa cập nhật bản đồ này. Hãy tải lại hoặc lưu thành bản sao để tránh ghi đè.',
+      });
     } else {
-      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+      setSaveIndicator('error');
+      if (!opts.silent) toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
     }
     return res.ok;
+  }, [user, loadedBundle, isDraft, saveDraftMut, draftObjects, draftNodes, draftEdges, base?.updatedAt, reloadBundle, toast]);
+
+  // Debounced Autosave (8 seconds after edits; NEVER auto-publishes!)
+  useEffect(() => {
+    if (!dirty || !isDraft || !user || !loadedBundle || saveDraftMut.busy) return;
+    const timer = setTimeout(() => {
+      void handleSaveDraft({ silent: true });
+    }, 8000);
+    return () => clearTimeout(timer);
+  }, [dirty, isDraft, user, loadedBundle, saveDraftMut.busy, handleSaveDraft]);
+
+  const handleDiscardEdits = () => {
+    if (!loadedBundle) return;
+    setDraftObjects(loadedBundle.objects);
+    setDraftNodes(loadedBundle.nodes);
+    setDraftEdges(loadedBundle.edges);
+    setDirty(false);
+    setSaveIndicator('saved');
+    setUndoStack([]);
+    setRedoStack([]);
+    toast({ tone: 'info', title: 'Đã hủy các chỉnh sửa chưa lưu' });
+  };
+
+  const handleDuplicateRoom = () => {
+    if (!selectedObject || !isDraft || !currentFloor) return;
+    pushUndo();
+    const existingCodes = new Set(draftObjects.map((o) => o.code.trim().toUpperCase()));
+    let suffix = 1;
+    let nextCode = selectedObject.code ? `${selectedObject.code}-COPY` : `P-${draftObjects.length + 1}`;
+    while (existingCodes.has(nextCode.toUpperCase())) {
+      suffix++;
+      nextCode = `${selectedObject.code || 'P'}-${suffix}`;
+    }
+    const newId = makeTempId('obj');
+    const newX = Math.min(currentFloor.width_meters - selectedObject.width, selectedObject.x + 1.5);
+    const newY = Math.min(currentFloor.height_meters - selectedObject.height, selectedObject.y + 1.5);
+    let entryNodeId: string | null = null;
+    if (selectedObject.entry_node_id && loadedBundle) {
+      entryNodeId = makeTempId('n');
+      setDraftNodes((prev) => [
+        ...prev,
+        {
+          id: entryNodeId!,
+          map_version_id: loadedBundle.version.id,
+          branch_id: selectedBranchId,
+          building_id: currentFloor.building_id,
+          floor_id: currentFloor.id,
+          x: Math.round((newX + selectedObject.width / 2) * 10) / 10,
+          y: Math.min(currentFloor.height_meters - 0.5, Math.round((newY + selectedObject.height + 1) * 10) / 10),
+          node_type: 'room_door',
+          label: `Cửa ${nextCode}`,
+          room_id: newId,
+          connector_group_id: null,
+          is_public_start: false,
+          is_active: true,
+        },
+      ]);
+    }
+    const copy: IndoorMapObject = {
+      ...selectedObject,
+      id: newId,
+      code: nextCode,
+      name: `${selectedObject.name} (Bản sao)`,
+      x: Math.max(0, newX),
+      y: Math.max(0, newY),
+      doctor_ids: [],
+      entry_node_id: entryNodeId,
+      sort_order: draftObjects.length + 1,
+    };
+    setDraftObjects((prev) => [...prev, copy]);
+    setSelectedObjectId(newId);
+    toast({ tone: 'success', title: `Đã nhân bản phòng thành ${nextCode}` });
+  };
+
+  const handleCalibrationTap = (xPx: number, yPx: number) => {
+    setCalibrationPoints((prev) => {
+      if (prev.length >= 2) return [{ xPx, yPx }];
+      return [...prev, { xPx, yPx }];
+    });
+  };
+
+  const handleApplyCalibration = async () => {
+    if (!user || !currentFloor || calibrationPoints.length !== 2) return;
+    const realVal = Number(calibrationDistInput);
+    const res = calibrateFromTwoPoints(calibrationPoints[0], calibrationPoints[1], realVal, measureUnit);
+    if (!res.ok) {
+      toast({ tone: 'error', title: 'Hiệu chuẩn không hợp lệ', description: 'Chọn 2 điểm khác nhau và nhập khoảng cách thực tế > 0.' });
+      return;
+    }
+    const saveRes = await saveFloorMut.run(user.id, {
+      id: currentFloor.id,
+      branch_id: currentFloor.branch_id,
+      building_id: currentFloor.building_id,
+      code: currentFloor.code,
+      floor_number: currentFloor.floor_number,
+      name: currentFloor.name,
+      width_meters: currentFloor.width_meters,
+      height_meters: currentFloor.height_meters,
+      calibration_unit: measureUnit,
+      pixels_per_meter: res.pixelsPerMeter,
+      grid_size_meters: gridSizeMeters,
+    });
+    if (saveRes.ok) {
+      setCalibrationMode(false);
+      setCalibrationPoints([]);
+      reloadOverview();
+      toast({
+        tone: 'success',
+        title: 'Đã lưu hiệu chuẩn tỷ lệ thực tế',
+        description: `Tỷ lệ mới: ${res.pixelsPerMeter} px/m (${res.pixelDistance}px = ${res.realDistanceMeters}m).`,
+      });
+    } else {
+      toast({ tone: 'error', ...ERROR_MESSAGE[saveRes.code] });
+    }
+  };
+
+  const handleRunPreviewRoute = () => {
+    if (!workingBundle) return;
+    const entrance = workingBundle.nodes.find((n) => n.is_active && (n.node_type === 'entrance' || n.is_public_start));
+    const room = workingBundle.objects.find((o) => o.is_active && o.object_type === 'room' && o.entry_node_id);
+    if (!entrance || !room) {
+      toast({ tone: 'info', title: 'Cần có ít nhất 1 lối vào và 1 phòng khám để thử tìm đường xem trước.' });
+      return;
+    }
+    const r = computeIndoorRoute(workingBundle, { startNodeId: entrance.id, destinationRoomId: room.id, criteria: 'shortest' });
+    if (r.ok) {
+      setPreviewRoute(r.route);
+      toast({ tone: 'success', title: `Tuyến thử: ${r.route.totalDistanceMeters}m`, description: `Đến ${r.route.destinationLabel} (${r.route.steps.length} bước).` });
+    } else {
+      setPreviewRoute(null);
+      toast({ tone: 'error', title: 'Không tìm được đường đi trên bản nháp', description: r.detail });
+    }
   };
 
   const handleValidate = () => {
@@ -384,24 +648,51 @@ export default function AdminIndoorMapsScreen() {
 
     const typeMap: Record<string, { type: IndoorObjectType; w: number; h: number; code: string; name: string; walkable: boolean; restricted: boolean }> = {
       add_room: { type: 'room', w: 6, h: 5, code: `P.${currentFloor.floor_number}0${draftObjects.length % 9 + 1}`, name: 'Phòng khám mới', walkable: false, restricted: false },
-      // Publishing requires an entrance: every route is checked from there.
-      add_entrance: { type: 'entrance', w: 5, h: 3, code: 'CONG', name: 'Cổng chính', walkable: true, restricted: false },
-      add_reception: { type: 'reception', w: 6, h: 4, code: 'TN', name: 'Quầy tiếp nhận', walkable: false, restricted: false },
-      add_pharmacy: { type: 'pharmacy', w: 6, h: 5, code: 'NT', name: 'Nhà thuốc', walkable: false, restricted: false },
-      add_lab: { type: 'lab', w: 7, h: 5, code: 'XN', name: 'Khu xét nghiệm', walkable: false, restricted: false },
+      add_doctor_office: { type: 'doctor_office', w: 6, h: 5, code: `BS.${currentFloor.floor_number}0${draftObjects.length % 9 + 1}`, name: 'Phòng bác sĩ', walkable: false, restricted: false },
+      add_lab: { type: 'lab', w: 7, h: 5, code: 'XN', name: 'Phòng xét nghiệm', walkable: false, restricted: false },
+      add_ultrasound: { type: 'ultrasound', w: 6, h: 5, code: 'SA', name: 'Phòng siêu âm', walkable: false, restricted: false },
+      add_xray: { type: 'xray', w: 7, h: 5.5, code: 'XQ', name: 'Phòng chụp X-quang', walkable: false, restricted: false },
+      add_reception: { type: 'reception', w: 6, h: 4, code: 'TN', name: 'Khu tiếp đón', walkable: false, restricted: false },
+      add_payment: { type: 'payment', w: 5.5, h: 4, code: 'TT', name: 'Quầy thanh toán', walkable: false, restricted: false },
       add_waiting: { type: 'waiting_area', w: 7, h: 4, code: 'KC', name: 'Khu chờ', walkable: true, restricted: false },
-      add_wall: { type: 'wall', w: 8, h: 0.6, code: '', name: 'Tường ngăn', walkable: false, restricted: false },
-      add_corridor: { type: 'corridor', w: 10, h: 3.5, code: '', name: 'Hành lang', walkable: true, restricted: false },
-      add_elevator: { type: 'elevator', w: 3.5, h: 3.5, code: 'TM-NEW', name: 'Thang máy mới', walkable: true, restricted: false },
-      add_stairs: { type: 'stairs', w: 3.5, h: 3.5, code: 'CT-NEW', name: 'Cầu thang bộ', walkable: true, restricted: false },
       add_restroom: { type: 'restroom', w: 4, h: 3.5, code: 'WC', name: 'Nhà vệ sinh', walkable: false, restricted: false },
+      add_stairs: { type: 'stairs', w: 3.5, h: 3.5, code: 'CT-NEW', name: 'Cầu thang', walkable: true, restricted: false },
+      add_elevator: { type: 'elevator', w: 3.5, h: 3.5, code: 'TM-NEW', name: 'Thang máy', walkable: true, restricted: false },
+      add_corridor: { type: 'corridor', w: 10, h: 3.5, code: '', name: 'Hành lang', walkable: true, restricted: false },
+      add_door: { type: 'door', w: 2, h: 1, code: 'CUA', name: 'Cửa ra vào', walkable: true, restricted: false },
+      add_entrance: { type: 'entrance', w: 5, h: 3, code: 'CONG', name: 'Lối vào chính', walkable: true, restricted: false },
+      add_exit: { type: 'exit', w: 4, h: 2.5, code: 'RA', name: 'Lối ra', walkable: true, restricted: false },
+      add_emergency_exit: { type: 'emergency_exit', w: 3.5, h: 2.5, code: 'TH', name: 'Lối thoát hiểm', walkable: true, restricted: false },
       add_restricted: { type: 'restricted_area', w: 5, h: 4, code: 'CAM', name: 'Khu vực hạn chế', walkable: false, restricted: true },
+      add_pharmacy: { type: 'pharmacy', w: 6, h: 5, code: 'NT', name: 'Nhà thuốc', walkable: false, restricted: false },
+      add_parking: { type: 'parking', w: 10, h: 6, code: 'XE', name: 'Bãi đỗ xe', walkable: true, restricted: false },
+      add_outdoor_walkway: { type: 'outdoor_walkway', w: 12, h: 3.5, code: 'LDB', name: 'Lối đi bộ ngoài trời', walkable: true, restricted: false },
+      add_utility: { type: 'utility', w: 4.5, h: 3.5, code: 'TI', name: 'Điểm tiện ích', walkable: false, restricted: false },
+      add_wall: { type: 'wall', w: 8, h: 0.6, code: '', name: 'Tường ngăn', walkable: false, restricted: false },
+      add_wheelchair_path: { type: 'wheelchair_path', w: 8, h: 2, code: 'XL', name: 'Lối đi xe lăn', walkable: true, restricted: false },
+      add_qr_point: { type: 'qr_point', w: 2, h: 2, code: 'QR', name: 'Điểm QR', walkable: true, restricted: false },
+      add_waypoint: { type: 'waypoint', w: 2, h: 2, code: 'DV', name: 'Điểm định vị', walkable: true, restricted: false },
+      add_junction: { type: 'junction', w: 2.5, h: 2.5, code: 'GL', name: 'Điểm giao nhau', walkable: true, restricted: false },
     };
     const cfg = typeMap[tool];
     if (!cfg) return;
 
-    const clampedX = Math.max(0, Math.min(currentFloor.width_meters - cfg.w, mx - cfg.w / 2));
-    const clampedY = Math.max(0, Math.min(currentFloor.height_meters - cfg.h, my - cfg.h / 2));
+    let placedX = Math.max(0, Math.min(currentFloor.width_meters - cfg.w, mx - cfg.w / 2));
+    let placedY = Math.max(0, Math.min(currentFloor.height_meters - cfg.h, my - cfg.h / 2));
+    if (snapObjectsEnabled) {
+      const snapped = snapToNearbyObjects(
+        placedX,
+        placedY,
+        cfg.w,
+        cfg.h,
+        draftObjects.filter((o) => o.floor_id === currentFloor.id),
+        null,
+      );
+      placedX = Math.max(0, Math.min(currentFloor.width_meters - cfg.w, snapped.x));
+      placedY = Math.max(0, Math.min(currentFloor.height_meters - cfg.h, snapped.y));
+    }
+    const clampedX = placedX;
+    const clampedY = placedY;
     const objId = makeTempId('obj');
     let entryNodeId: string | null = null;
 
@@ -508,18 +799,341 @@ export default function AdminIndoorMapsScreen() {
     setSelectedEdgeId(null);
   };
 
-  const selectedObject = useMemo(
-    () => draftObjects.find((o) => o.id === selectedObjectId) ?? null,
-    [draftObjects, selectedObjectId],
-  );
-  const selectedNode = useMemo(
-    () => draftNodes.find((n) => n.id === selectedNodeId) ?? null,
-    [draftNodes, selectedNodeId],
-  );
-  const selectedEdge = useMemo(
-    () => draftEdges.find((e) => e.id === selectedEdgeId) ?? null,
-    [draftEdges, selectedEdgeId],
-  );
+  const selectedObject = draftObjects.find((o) => o.id === selectedObjectId) ?? null;
+  const selectedNode = draftNodes.find((n) => n.id === selectedNodeId) ?? null;
+  const selectedEdge = draftEdges.find((e) => e.id === selectedEdgeId) ?? null;
+
+  // Controlled string drafts for object, node, and edge numeric parameters
+  // Allows Admin to clear old values completely (e.g. 10m -> "" -> 20m) without value snap-back!
+  const [objParamKey, setObjParamKey] = useState('');
+  const [objWidthText, setObjWidthText] = useState('');
+  const [objHeightText, setObjHeightText] = useState('');
+  const [objXText, setObjXText] = useState('');
+  const [objYText, setObjYText] = useState('');
+  const [objRotText, setObjRotText] = useState('0');
+  const [objElevText, setObjElevText] = useState('');
+  const [objParamError, setObjParamError] = useState<string | null>(null);
+
+  const [nodeParamKey, setNodeParamKey] = useState('');
+  const [nodeXText, setNodeXText] = useState('');
+  const [nodeYText, setNodeYText] = useState('');
+  const [nodeParamError, setNodeParamError] = useState<string | null>(null);
+
+  const [edgeParamKey, setEdgeParamKey] = useState('');
+  const [edgeDistText, setEdgeDistText] = useState('');
+  const [edgeParamError, setEdgeParamError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const key = selectedObject ? `${selectedObject.id}:${measureUnit}:${selectedObject.width}:${selectedObject.height}:${selectedObject.x}:${selectedObject.y}:${selectedObject.rotation_deg ?? 0}:${selectedObject.elevation_meters ?? ''}` : '';
+    if (key === objParamKey) return;
+    const t = setTimeout(() => {
+      setObjParamKey(key);
+      if (selectedObject) {
+        setObjWidthText(String(metersToUnit(selectedObject.width, measureUnit)));
+        setObjHeightText(String(metersToUnit(selectedObject.height, measureUnit)));
+        setObjXText(String(metersToUnit(selectedObject.x, measureUnit)));
+        setObjYText(String(metersToUnit(selectedObject.y, measureUnit)));
+        setObjRotText(String(selectedObject.rotation_deg ?? 0));
+        setObjElevText(selectedObject.elevation_meters != null ? String(selectedObject.elevation_meters) : '');
+        setObjParamError(null);
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, [selectedObject, measureUnit, objParamKey]);
+
+  useEffect(() => {
+    const key = selectedNode ? `${selectedNode.id}:${measureUnit}:${selectedNode.x}:${selectedNode.y}` : '';
+    if (key === nodeParamKey) return;
+    const t = setTimeout(() => {
+      setNodeParamKey(key);
+      if (selectedNode) {
+        setNodeXText(String(metersToUnit(selectedNode.x, measureUnit)));
+        setNodeYText(String(metersToUnit(selectedNode.y, measureUnit)));
+        setNodeParamError(null);
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, [selectedNode, measureUnit, nodeParamKey]);
+
+  useEffect(() => {
+    const key = selectedEdge ? `${selectedEdge.id}:${selectedEdge.distance_meters}` : '';
+    if (key === edgeParamKey) return;
+    const t = setTimeout(() => {
+      setEdgeParamKey(key);
+      if (selectedEdge) {
+        setEdgeDistText(String(selectedEdge.distance_meters));
+        setEdgeParamError(null);
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, [selectedEdge, edgeParamKey]);
+
+  const defaultDimsForType = (t: IndoorObjectType): { w: number; h: number } => {
+    const defaults: Partial<Record<IndoorObjectType, { w: number; h: number }>> = {
+      room: { w: 6, h: 5 },
+      entrance: { w: 5, h: 3 },
+      exit: { w: 4, h: 2.5 },
+      door: { w: 2, h: 1 },
+      reception: { w: 6, h: 4 },
+      pharmacy: { w: 6, h: 5 },
+      lab: { w: 7, h: 5 },
+      waiting_area: { w: 7, h: 4 },
+      wall: { w: 8, h: 0.6 },
+      corridor: { w: 10, h: 3.5 },
+      elevator: { w: 3.5, h: 3.5 },
+      stairs: { w: 3.5, h: 3.5 },
+      restroom: { w: 4, h: 3.5 },
+      restricted_area: { w: 5, h: 4 },
+      wheelchair_path: { w: 8, h: 2 },
+    };
+    return defaults[t] ?? { w: 4, h: 3 };
+  };
+
+  const applyObjectGeometry = (candidate: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    rotation_deg?: number;
+    elevation_meters?: number | null;
+  }) => {
+    if (!selectedObject || !currentFloor || !isDraft) return false;
+    if (selectedObject.is_locked) {
+      toast({ tone: 'info', title: 'Đối tượng đang khóa vị trí', description: 'Mở khóa trước khi thay đổi tọa độ hoặc kích thước.' });
+      return false;
+    }
+    const check = validateObjectWithinFloorBounds(candidate, currentFloor);
+    if (!check.valid) {
+      const msg = check.violations.map((v) => v.message).join(' ');
+      setObjParamError(msg);
+      toast({ tone: 'error', title: 'Thông số vượt phạm vi bản đồ', description: msg });
+      return false;
+    }
+    setObjParamError(null);
+    updateSelectedObject(candidate);
+    return true;
+  };
+
+  const handleApplyObjectParams = () => {
+    if (!selectedObject || !currentFloor || !isDraft) return;
+    const rawW = Number(objWidthText.replace(',', '.'));
+    const rawH = Number(objHeightText.replace(',', '.'));
+    const rawX = Number(objXText.replace(',', '.'));
+    const rawY = Number(objYText.replace(',', '.'));
+    const rawRot = objRotText.trim() === '' ? 0 : Number(objRotText.replace(',', '.'));
+    const rawElev = objElevText.trim() === '' ? null : Number(objElevText.replace(',', '.'));
+
+    if (!Number.isFinite(rawW) || rawW <= 0) {
+      setObjParamError(`Chiều dài phải là số dương (${measureUnit}).`);
+      return;
+    }
+    if (!Number.isFinite(rawH) || rawH <= 0) {
+      setObjParamError(`Chiều rộng phải là số dương (${measureUnit}).`);
+      return;
+    }
+    if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) {
+      setObjParamError('Tọa độ X, Y không hợp lệ.');
+      return;
+    }
+    if (!Number.isFinite(rawRot)) {
+      setObjParamError('Góc xoay không hợp lệ.');
+      return;
+    }
+    if (rawElev !== null && (!Number.isFinite(rawElev) || rawElev <= 0)) {
+      setObjParamError('Chiều cao trần phải lớn hơn 0 hoặc để trống.');
+      return;
+    }
+
+    const ok = applyObjectGeometry({
+      width: unitToMeters(rawW, measureUnit),
+      height: unitToMeters(rawH, measureUnit),
+      x: unitToMeters(rawX, measureUnit),
+      y: unitToMeters(rawY, measureUnit),
+      rotation_deg: ((Math.round(rawRot * 10) / 10) % 360 + 360) % 360,
+      elevation_meters: rawElev,
+    });
+    if (ok) {
+      toast({ tone: 'success', title: 'Đã cập nhật thông số đối tượng' });
+    }
+  };
+
+  const handleResetObjectParams = () => {
+    if (!selectedObject || !currentFloor || !isDraft) return;
+    const def = defaultDimsForType(selectedObject.object_type);
+    const w = Math.min(def.w, currentFloor.width_meters);
+    const h = Math.min(def.h, currentFloor.height_meters);
+    const x = Math.min(selectedObject.x, Math.max(0, currentFloor.width_meters - w));
+    const y = Math.min(selectedObject.y, Math.max(0, currentFloor.height_meters - h));
+    applyObjectGeometry({ width: w, height: h, x, y, rotation_deg: 0, elevation_meters: null });
+    toast({ tone: 'info', title: 'Đã đặt lại kích thước mặc định' });
+  };
+
+  const handleApplyNodeCoords = () => {
+    if (!selectedNode || !currentFloor || !isDraft) return;
+    const rawX = Number(nodeXText.replace(',', '.'));
+    const rawY = Number(nodeYText.replace(',', '.'));
+    if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) {
+      setNodeParamError('Tọa độ X, Y không hợp lệ.');
+      return;
+    }
+    const nx = unitToMeters(rawX, measureUnit);
+    const ny = unitToMeters(rawY, measureUnit);
+    const check = validateNodeWithinFloorBounds({ x: nx, y: ny }, currentFloor);
+    if (!check.valid) {
+      setNodeParamError(check.message ?? 'Tọa độ vượt phạm vi bản đồ.');
+      toast({ tone: 'error', title: 'Điểm định tuyến vượt phạm vi bản đồ', description: check.message });
+      return;
+    }
+    setNodeParamError(null);
+    pushUndo();
+    const updatedNodes = draftNodes.map((n) => (n.id === selectedNode.id ? { ...n, x: nx, y: ny } : n));
+    const nodeById = new Map(updatedNodes.map((n) => [n.id, n]));
+    setDraftNodes(updatedNodes);
+    // Recompute same-floor connected edge distances automatically when node moves
+    setDraftEdges((prev) =>
+      prev.map((e) => {
+        if (e.from_node_id !== selectedNode.id && e.to_node_id !== selectedNode.id) return e;
+        const a = nodeById.get(e.from_node_id);
+        const b = nodeById.get(e.to_node_id);
+        if (!a || !b || a.floor_id !== b.floor_id) return e;
+        const dist = Math.max(0.5, Math.round(Math.hypot(b.x - a.x, b.y - a.y) * 10) / 10);
+        return { ...e, distance_meters: dist };
+      }),
+    );
+    toast({ tone: 'success', title: 'Đã cập nhật tọa độ điểm & khoảng cách đoạn đường nối' });
+  };
+
+  const handleApplyEdgeDistance = () => {
+    if (!selectedEdge || !isDraft) return;
+    const n = Number(edgeDistText.replace(',', '.'));
+    if (!Number.isFinite(n) || n <= 0) {
+      setEdgeParamError('Khoảng cách đoạn đường phải là số dương (m).');
+      return;
+    }
+    setEdgeParamError(null);
+    pushUndo();
+    setDraftEdges((prev) => prev.map((e) => (e.id === selectedEdge.id ? { ...e, distance_meters: Math.round(n * 100) / 100 } : e)));
+    toast({ tone: 'success', title: `Đã cập nhật khoảng cách: ${Math.round(n * 100) / 100} m` });
+  };
+
+  const openResizePanel = () => {
+    if (!currentFloor) return;
+    setResizeWidthText(String(currentFloor.width_meters));
+    setResizeHeightText(String(currentFloor.height_meters));
+    setResizeCeilingText(String(currentFloor.ceiling_height_meters ?? 3.5));
+    setResizePpmText(String(currentFloor.pixels_per_meter ?? 20));
+    setResizeGridText(String(currentFloor.grid_size_meters ?? gridSizeMeters));
+    setResizePanelOpen((v) => !v);
+  };
+
+  const floorResizePreview = useMemo(() => {
+    if (!resizePanelOpen || !currentFloor) return null;
+    const nw = Number(resizeWidthText.replace(',', '.'));
+    const nh = Number(resizeHeightText.replace(',', '.'));
+    return previewFloorResize(
+      nw,
+      nh,
+      draftObjects.filter((o) => o.floor_id === currentFloor.id),
+      draftNodes.filter((n) => n.floor_id === currentFloor.id),
+    );
+  }, [resizePanelOpen, currentFloor, resizeWidthText, resizeHeightText, draftObjects, draftNodes]);
+
+  const handleApplyFloorResize = async () => {
+    if (!user || !currentFloor) return;
+    const nw = Number(resizeWidthText.replace(',', '.'));
+    const nh = Number(resizeHeightText.replace(',', '.'));
+    const nceil = Number(resizeCeilingText.replace(',', '.')) || 3.5;
+    const nppm = Number(resizePpmText.replace(',', '.'));
+    const ngrid = Number(resizeGridText.replace(',', '.'));
+    if (!Number.isFinite(nw) || nw <= 0 || !Number.isFinite(nh) || nh <= 0 || !Number.isFinite(nceil) || nceil <= 0) {
+      toast({ tone: 'error', title: 'Kích thước tầng không hợp lệ', description: 'Chiều dài, chiều rộng và chiều cao tầng phải lớn hơn 0.' });
+      return;
+    }
+    if (!Number.isFinite(nppm) || nppm <= 0 || !Number.isFinite(ngrid) || ngrid <= 0) {
+      toast({ tone: 'error', title: 'Tỷ lệ hoặc kích thước lưới không hợp lệ', description: 'Tỷ lệ (px/m) và kích thước lưới phải lớn hơn 0.' });
+      return;
+    }
+    const res = await saveFloorMut.run(user.id, {
+      id: currentFloor.id,
+      branch_id: selectedBranchId,
+      building_id: currentFloor.building_id,
+      code: currentFloor.code,
+      floor_number: currentFloor.floor_number,
+      name: currentFloor.name,
+      description: currentFloor.description,
+      width_meters: Math.round(nw * 100) / 100,
+      height_meters: Math.round(nh * 100) / 100,
+      ceiling_height_meters: Math.round(nceil * 100) / 100,
+      pixels_per_meter: Math.round(nppm * 100) / 100,
+      grid_size_meters: Math.round(ngrid * 100) / 100,
+      calibration_unit: measureUnit,
+      sort_order: currentFloor.sort_order,
+      status: resolveFloorStatus(currentFloor),
+    });
+    if (res.ok) {
+      setGridSizeMeters(res.value.grid_size_meters ?? ngrid);
+      setResizePanelOpen(false);
+      reloadOverview();
+      reloadBundle();
+      toast({
+        tone: 'success',
+        title: `Đã cập nhật kích thước ${res.value.name}`,
+        description: `${res.value.width_meters}m × ${res.value.height_meters}m · Cao ${res.value.ceiling_height_meters ?? nceil}m (${res.value.pixels_per_meter} px/m).`,
+      });
+    } else {
+      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+    }
+  };
+
+  const openEditFloorModal = (fl: IndoorFloor) => {
+    setEditFloorTarget(fl);
+    setEditFloorCode(fl.code ?? '');
+    setEditFloorNum(String(fl.floor_number));
+    setEditFloorName(fl.name);
+    setEditFloorDesc(fl.description ?? '');
+    setEditFloorW(String(fl.width_meters));
+    setEditFloorH(String(fl.height_meters));
+    setEditFloorSort(String(fl.sort_order));
+    setEditFloorPpm(String(fl.pixels_per_meter ?? 20));
+    setEditFloorGrid(String(fl.grid_size_meters ?? 1));
+  };
+
+  const handleSaveEditedFloor = async () => {
+    if (!user || !editFloorTarget) return;
+    const parsedNum = Number(editFloorNum);
+    const parsedW = Number(editFloorW.replace(',', '.'));
+    const parsedH = Number(editFloorH.replace(',', '.'));
+    const parsedSort = Number(editFloorSort);
+    const parsedPpm = Number(editFloorPpm.replace(',', '.'));
+    const parsedGrid = Number(editFloorGrid.replace(',', '.'));
+    if (!editFloorName.trim() || !editFloorCode.trim() || !Number.isFinite(parsedNum) || !Number.isFinite(parsedW) || parsedW <= 0 || !Number.isFinite(parsedH) || parsedH <= 0) {
+      toast({ tone: 'error', title: 'Thông tin tầng không hợp lệ', description: 'Kiểm tra mã tầng, tên tầng, số thứ tự và kích thước (> 0).' });
+      return;
+    }
+    const res = await saveFloorMut.run(user.id, {
+      id: editFloorTarget.id,
+      branch_id: editFloorTarget.branch_id,
+      building_id: editFloorTarget.building_id,
+      code: editFloorCode.trim().toUpperCase(),
+      floor_number: parsedNum,
+      name: editFloorName.trim(),
+      description: editFloorDesc.trim(),
+      width_meters: Math.round(parsedW * 100) / 100,
+      height_meters: Math.round(parsedH * 100) / 100,
+      sort_order: Number.isFinite(parsedSort) ? parsedSort : parsedNum,
+      pixels_per_meter: Number.isFinite(parsedPpm) && parsedPpm > 0 ? parsedPpm : (editFloorTarget.pixels_per_meter ?? 20),
+      grid_size_meters: Number.isFinite(parsedGrid) && parsedGrid > 0 ? parsedGrid : (editFloorTarget.grid_size_meters ?? 1),
+      status: resolveFloorStatus(editFloorTarget),
+    });
+    if (res.ok) {
+      setEditFloorTarget(null);
+      reloadOverview();
+      reloadBundle();
+      toast({ tone: 'success', title: `Đã cập nhật ${res.value.name} (${res.value.code ?? ''})` });
+    } else {
+      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+    }
+  };
 
   const updateSelectedObject = (patch: Partial<IndoorMapObject>) => {
     if (!selectedObjectId || !isDraft) return;
@@ -535,10 +1149,100 @@ export default function AdminIndoorMapsScreen() {
 
   const deleteSelectedObject = () => {
     if (!selectedObjectId || !isDraft) return;
+    const victim = draftObjects.find((o) => o.id === selectedObjectId);
+    if (victim?.is_locked) {
+      toast({ tone: 'info', title: 'Đối tượng đang khóa vị trí', description: 'Mở khóa trước khi xóa.' });
+      return;
+    }
     pushUndo();
+    if (victim) setDeletedObjects((prev) => [victim, ...prev.slice(0, 14)]);
     setDraftObjects((prev) => prev.filter((o) => o.id !== selectedObjectId));
     setDraftNodes((prev) => prev.map((n) => (n.room_id === selectedObjectId ? { ...n, room_id: null } : n)));
     setSelectedObjectId(null);
+    setSelectedObjectIds((prev) => prev.filter((id) => id !== selectedObjectId));
+  };
+
+  const handleRestoreDeletedObject = (obj: IndoorMapObject) => {
+    if (!isDraft) return;
+    pushUndo();
+    setDraftObjects((prev) => [...prev, obj]);
+    setDeletedObjects((prev) => prev.filter((o) => o.id !== obj.id));
+    setSelectedObjectId(obj.id);
+    toast({ tone: 'success', title: `Đã khôi phục ${obj.name || obj.code}` });
+  };
+
+  const handleCopySelected = () => {
+    if (!selectedObject) return;
+    setClipboardObject({ ...selectedObject });
+    toast({ tone: 'info', title: `Đã sao chép ${selectedObject.name || selectedObject.code}` });
+  };
+
+  const handlePasteClipboard = () => {
+    if (!clipboardObject || !isDraft || !currentFloor || !loadedBundle) return;
+    pushUndo();
+    const newId = makeTempId('obj');
+    const existingCodes = new Set(draftObjects.map((o) => o.code.trim().toUpperCase()));
+    let nextCode = clipboardObject.code ? `${clipboardObject.code}-P` : '';
+    let idx = 2;
+    while (nextCode && existingCodes.has(nextCode.toUpperCase())) {
+      nextCode = `${clipboardObject.code}-P${idx++}`;
+    }
+    const nx = Math.max(0, Math.min(currentFloor.width_meters - clipboardObject.width, clipboardObject.x + 1));
+    const ny = Math.max(0, Math.min(currentFloor.height_meters - clipboardObject.height, clipboardObject.y + 1));
+    const pasted: IndoorMapObject = {
+      ...clipboardObject,
+      id: newId,
+      building_id: currentFloor.building_id,
+      floor_id: currentFloor.id,
+      x: Math.round(nx * 10) / 10,
+      y: Math.round(ny * 10) / 10,
+      code: nextCode,
+      name: `${clipboardObject.name} (Dán)`,
+      is_locked: false,
+      doctor_ids: [],
+      entry_node_id: null,
+      sort_order: draftObjects.length + 1,
+    };
+    setDraftObjects((prev) => [...prev, pasted]);
+    setSelectedObjectId(newId);
+    toast({ tone: 'success', title: `Đã dán ${pasted.name}` });
+  };
+
+  const handleAlignSelected = (mode: 'left' | 'top' | 'center_x' | 'center_y') => {
+    if (!isDraft || selectedObjectIds.length < 2 || !currentFloor) return;
+    const targets = draftObjects.filter((o) => selectedObjectIds.includes(o.id) && !o.is_locked);
+    if (targets.length < 2) {
+      toast({ tone: 'info', title: 'Cần chọn ít nhất 2 đối tượng chưa khóa để căn chỉnh.' });
+      return;
+    }
+    pushUndo();
+    const minX = Math.min(...targets.map((o) => o.x));
+    const minY = Math.min(...targets.map((o) => o.y));
+    const avgCx = targets.reduce((s, o) => s + o.x + o.width / 2, 0) / targets.length;
+    const avgCy = targets.reduce((s, o) => s + o.y + o.height / 2, 0) / targets.length;
+    const idSet = new Set(targets.map((o) => o.id));
+    setDraftObjects((prev) =>
+      prev.map((o) => {
+        if (!idSet.has(o.id)) return o;
+        if (mode === 'left') return { ...o, x: Math.round(minX * 10) / 10 };
+        if (mode === 'top') return { ...o, y: Math.round(minY * 10) / 10 };
+        if (mode === 'center_x') {
+          const x = Math.max(0, Math.min(currentFloor.width_meters - o.width, avgCx - o.width / 2));
+          return { ...o, x: Math.round(x * 10) / 10 };
+        }
+        const y = Math.max(0, Math.min(currentFloor.height_meters - o.height, avgCy - o.height / 2));
+        return { ...o, y: Math.round(y * 10) / 10 };
+      }),
+    );
+    toast({ tone: 'success', title: `Đã căn chỉnh ${targets.length} đối tượng` });
+  };
+
+  const handleBatchToggle = (field: 'is_locked' | 'is_visible', value: boolean) => {
+    if (!isDraft || selectedObjectIds.length === 0) return;
+    pushUndo();
+    const idSet = new Set(selectedObjectIds);
+    setDraftObjects((prev) => prev.map((o) => (idSet.has(o.id) ? { ...o, [field]: value } : o)));
+    toast({ tone: 'success', title: `Đã cập nhật hàng loạt ${selectedObjectIds.length} đối tượng` });
   };
 
   const updateSelectedNode = (patch: Partial<IndoorNavNode>) => {
@@ -606,20 +1310,73 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleAddFloor = async () => {
-    if (!user || !effectiveBuildingId) return;
+    if (!user) return;
+    if (!floorTargetBuildingId) {
+      toast({
+        tone: 'error',
+        title: 'Chưa chọn tòa nhà',
+        description: 'Vui lòng chọn tòa nhà thuộc chi nhánh này trước khi thêm tầng.',
+      });
+      return;
+    }
+    const parsedNum = Number(newFloorNum);
+    if (!Number.isFinite(parsedNum)) {
+      toast({ tone: 'error', title: 'Số thứ tự tầng không hợp lệ', description: 'Nhập số nguyên (VD: -1 cho B1, 0 cho Tầng trệt, 1, 2…).' });
+      return;
+    }
     const res = await saveFloorMut.run(user.id, {
       branch_id: selectedBranchId,
-      building_id: effectiveBuildingId,
-      floor_number: Number(newFloorNum) || 1,
-      name: newFloorName || `Tầng ${newFloorNum}`,
+      building_id: floorTargetBuildingId,
+      code: newFloorCode.trim().toUpperCase() || undefined,
+      floor_number: parsedNum,
+      name: newFloorName.trim() || (parsedNum < 0 ? `Tầng hầm B${Math.abs(parsedNum)}` : parsedNum === 0 ? 'Tầng trệt' : `Tầng ${parsedNum}`),
+      description: newFloorDesc.trim(),
       width_meters: Number(newFloorW) || 40,
       height_meters: Number(newFloorH) || 24,
+      sort_order: parsedNum,
+      calibration_unit: measureUnit,
+      grid_size_meters: gridSizeMeters,
+      status: 'active',
     });
     if (res.ok) {
       setNewFloorName('');
+      setNewFloorDesc('');
+      setSelectedBuildingId(floorTargetBuildingId);
       setSelectedFloorId(res.value.id);
       reloadOverview();
-      toast({ tone: 'success', title: `Đã thêm ${res.value.name}` });
+      toast({ tone: 'success', title: `Đã thêm ${res.value.name} (${res.value.code ?? ''})` });
+    } else {
+      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+    }
+  };
+
+  const handleOpenCloneFloor = (fl: IndoorFloor) => {
+    setCloneSourceFloor(fl);
+    setCloneTargetBldId(fl.building_id);
+    setCloneNum(String(fl.floor_number + 1));
+    setCloneCode(`F${fl.floor_number + 1}`);
+    setCloneName(`${fl.name} (Bản sao)`);
+  };
+
+  const handleConfirmCloneFloor = async () => {
+    if (!user || !cloneSourceFloor || !cloneTargetBldId) return;
+    const res = await cloneFloorMut.run(user.id, {
+      sourceFloorId: cloneSourceFloor.id,
+      targetBuildingId: cloneTargetBldId,
+      newCode: cloneCode.trim().toUpperCase(),
+      newName: cloneName.trim(),
+      newFloorNumber: Number(cloneNum) || 1,
+      draftVersionId: isDraft ? loadedBundle?.version.id : null,
+    });
+    if (res.ok) {
+      setCloneSourceFloor(null);
+      reloadOverview();
+      reloadBundle();
+      toast({
+        tone: 'success',
+        title: `Đã nhân bản tầng thành ${res.value.floor.name}`,
+        description: `Đã sao chép ${res.value.clonedObjects} đối tượng (không sao chép QR, bác sĩ, lịch hẹn).`,
+      });
     } else {
       toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
     }
@@ -792,20 +1549,67 @@ export default function AdminIndoorMapsScreen() {
                     </ThemedText>
                     <ThemedText type="caption" themeColor="textSecondary">
                       {draftObjects.length} đối tượng · {draftNodes.length} điểm định tuyến · {draftEdges.length} đoạn đường
+                      {lastSavedAt ? ` · Lưu lúc ${fmtDateTime(lastSavedAt)}` : ''}
                     </ThemedText>
                   </View>
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      { backgroundColor: INDOOR_STATUS_LABEL[loadedBundle.version.status].bg },
-                    ]}>
-                    <ThemedText
-                      type="caption"
-                      style={{ color: INDOOR_STATUS_LABEL[loadedBundle.version.status].color, fontWeight: '700' }}>
-                      {INDOOR_STATUS_LABEL[loadedBundle.version.status].label}
-                    </ThemedText>
+                  <View style={styles.chipRow}>
+                    {isDraft ? (
+                      <View
+                        style={[
+                          styles.statusBadge,
+                          {
+                            backgroundColor:
+                              saveIndicator === 'error'
+                                ? theme.dangerSoft
+                                : saveIndicator === 'saving'
+                                  ? '#DBEAFE'
+                                  : dirty || saveIndicator === 'unsaved'
+                                    ? '#FEF3C7'
+                                    : '#D1FAE5',
+                          },
+                        ]}>
+                        <ThemedText
+                          type="caption"
+                          style={{
+                            color:
+                              saveIndicator === 'error'
+                                ? theme.danger
+                                : saveIndicator === 'saving'
+                                  ? '#1D4ED8'
+                                  : dirty || saveIndicator === 'unsaved'
+                                    ? '#92400E'
+                                    : '#065F46',
+                            fontWeight: '700',
+                          }}>
+                          {saveIndicator === 'error'
+                            ? 'Lỗi lưu — Bấm Lưu nháp để thử lại'
+                            : saveIndicator === 'saving'
+                              ? 'Đang tự động lưu…'
+                              : dirty || saveIndicator === 'unsaved'
+                                ? 'Chưa lưu'
+                                : 'Đã lưu bền vững'}
+                        </ThemedText>
+                      </View>
+                    ) : null}
+                    <View
+                      style={[
+                        styles.statusBadge,
+                        { backgroundColor: INDOOR_STATUS_LABEL[loadedBundle.version.status].bg },
+                      ]}>
+                      <ThemedText
+                        type="caption"
+                        style={{ color: INDOOR_STATUS_LABEL[loadedBundle.version.status].color, fontWeight: '700' }}>
+                        {INDOOR_STATUS_LABEL[loadedBundle.version.status].label}
+                      </ThemedText>
+                    </View>
                   </View>
                 </View>
+
+                {previewMode ? (
+                  <Notice tone="warning">
+                    CHẾ ĐỘ XEM TRƯỚC BỆNH NHÂN (CHƯA CÔNG KHAI) — Bệnh nhân và Bác sĩ chỉ thấy bản đồ sau khi bạn bấm &ldquo;Xuất bản chính thức&rdquo;.
+                  </Notice>
+                ) : null}
 
                 {!isDraft ? (
                   <Notice tone="info">
@@ -817,12 +1621,39 @@ export default function AdminIndoorMapsScreen() {
                   {isDraft ? (
                     <>
                       <Button
-                        title={dirty ? 'Lưu bản nháp *' : 'Lưu bản nháp'}
+                        title={dirty ? 'Lưu nháp *' : 'Lưu nháp'}
                         icon="save-outline"
                         size="sm"
                         loading={saveDraftMut.busy}
                         onPress={() => void handleSaveDraft()}
                       />
+                      <Button
+                        title="Lưu & thoát"
+                        icon="exit-outline"
+                        size="sm"
+                        variant="secondary"
+                        loading={saveDraftMut.busy}
+                        onPress={() => void handleSaveDraft({ exitAfter: true })}
+                      />
+                      <Button
+                        title={previewMode ? 'Tắt xem trước' : 'Xem trước'}
+                        icon="eye-outline"
+                        size="sm"
+                        variant={previewMode ? 'primary' : 'secondary'}
+                        onPress={() => {
+                          setPreviewMode((p) => !p);
+                          setPreviewRoute(null);
+                        }}
+                      />
+                      {previewMode ? (
+                        <Button
+                          title="Thử tìm đường"
+                          icon="navigate-outline"
+                          size="sm"
+                          variant="secondary"
+                          onPress={handleRunPreviewRoute}
+                        />
+                      ) : null}
                       <Button
                         title="Hoàn tác"
                         icon="arrow-undo-outline"
@@ -839,18 +1670,53 @@ export default function AdminIndoorMapsScreen() {
                         disabled={redoStack.length === 0}
                         onPress={handleRedo}
                       />
+                      {dirty ? (
+                        <Button
+                          title="Hủy chỉnh sửa"
+                          size="sm"
+                          variant="secondary"
+                          onPress={handleDiscardEdits}
+                        />
+                      ) : null}
                     </>
                   ) : null}
                   <Button
-                    title="Kiểm tra hợp lệ"
+                    title="Kiểm tra lỗi bản đồ"
                     icon="checkmark-done-outline"
                     size="sm"
                     variant="secondary"
                     onPress={handleValidate}
                   />
+                  <Button
+                    title="Lưu thành bản sao"
+                    icon="copy-outline"
+                    size="sm"
+                    variant="secondary"
+                    loading={createDraftMut.busy}
+                    onPress={() => void handleCreateDraft(false)}
+                  />
+                  <Button
+                    title="Xuất / Nhập JSON"
+                    icon="code-slash-outline"
+                    size="sm"
+                    variant="secondary"
+                    onPress={async () => {
+                      if (!user || !loadedBundle) return;
+                      const res = await exportJsonMut.run(user.id, loadedBundle.version.id);
+                      if (res.ok) setJsonText(res.value);
+                      setJsonModalOpen(true);
+                    }}
+                  />
+                  <Button
+                    title="Hướng dẫn nhanh"
+                    icon="help-circle-outline"
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => setShowQuickGuide((g) => !g)}
+                  />
                   {isDraft ? (
                     <Button
-                      title="Xuất bản sơ đồ"
+                      title="Xuất bản chính thức"
                       icon="cloud-upload-outline"
                       size="sm"
                       loading={publishMut.busy}
@@ -858,6 +1724,17 @@ export default function AdminIndoorMapsScreen() {
                     />
                   ) : null}
                 </View>
+
+                {showQuickGuide ? (
+                  <Notice tone="info">
+                    Hướng dẫn vẽ nhanh (4 bước): (1) Chọn công cụ bên dưới rồi chạm lên sơ đồ để đặt Phòng, Hành lang, Lối vào, Thang máy; (2) Chọn &ldquo;Nối 2 điểm&rdquo; rồi chạm lần lượt 2 điểm định tuyến để tạo đường đi; (3) Bấm &ldquo;Lưu nháp&rdquo; và &ldquo;Xem trước&rdquo;; (4) Bấm &ldquo;Kiểm tra lỗi bản đồ&rdquo; rồi &ldquo;Xuất bản chính thức&rdquo;.
+                  </Notice>
+                ) : null}
+                {loadedBundle.version.title.includes('MẪU') || loadedBundle.version.verification_status === 'sample' ? (
+                  <Notice tone="warning">
+                    Dữ liệu mẫu khởi tạo (SAMPLE — CHƯA XÁC MINH KIẾN TRÚC): Số tầng, kích thước phòng, vị trí thang máy/cầu thang và lối đi là cấu trúc mẫu minh họa. Admin cần kiểm tra, đo đạc và cập nhật theo bản vẽ thực tế trước khi đưa vào vận hành chính thức.
+                  </Notice>
+                ) : null}
               </Card>
 
               {/* Validation Report */}
@@ -944,29 +1821,240 @@ export default function AdminIndoorMapsScreen() {
                   ))}
                 </View>
 
-                {/* Tool Palette (Draft Only) */}
-                {isDraft && viewMode === '2d' ? (
+                {/* Measurement, Grid, Snap & 2-Point Calibration Controls */}
+                {viewMode === '2d' && currentFloor ? (
                   <View style={styles.toolSection}>
                     <ThemedText type="caption" themeColor="textSecondary">
-                      Công cụ vẽ (chạm vào bản đồ để đặt đối tượng):
+                      Đo lường thực tế ({currentFloor.width_meters}m × {currentFloor.height_meters}m · Cao {currentFloor.ceiling_height_meters ?? 3.5}m · Tỷ lệ: {currentFloor.pixels_per_meter ?? 20} px/m):
+                    </ThemedText>
+                    <View style={styles.chipRow}>
+                      {(['m', 'cm', 'mm'] as MeasurementUnit[]).map((u) => (
+                        <Pressable
+                          key={u}
+                          accessibilityRole="button"
+                          onPress={() => setMeasureUnit(u)}
+                          style={[
+                            styles.chip,
+                            {
+                              backgroundColor: measureUnit === u ? theme.primary : theme.backgroundElement,
+                              borderColor: theme.border,
+                            },
+                          ]}>
+                          <ThemedText type="caption" style={{ color: measureUnit === u ? '#FFFFFF' : theme.text, fontWeight: '700' }}>
+                            Đơn vị: {u}
+                          </ThemedText>
+                        </Pressable>
+                      ))}
+                      {[0.5, 1, 2, 5].map((g) => (
+                        <Pressable
+                          key={g}
+                          accessibilityRole="button"
+                          onPress={() => setGridSizeMeters(g)}
+                          style={[
+                            styles.chip,
+                            {
+                              backgroundColor: gridSizeMeters === g ? theme.primarySoft : theme.backgroundElement,
+                              borderColor: gridSizeMeters === g ? theme.primary : theme.border,
+                            },
+                          ]}>
+                          <ThemedText type="caption" style={{ color: gridSizeMeters === g ? theme.primary : theme.text }}>
+                            Lưới {g}m
+                          </ThemedText>
+                        </Pressable>
+                      ))}
+                      <Button
+                        title={snapGridEnabled ? 'Hít lưới: BẬT' : 'Hít lưới: TẮT'}
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => setSnapGridEnabled((v) => !v)}
+                      />
+                      <Button
+                        title={snapObjectsEnabled ? 'Căn thẳng đối tượng: BẬT' : 'Căn thẳng: TẮT'}
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => setSnapObjectsEnabled((v) => !v)}
+                      />
+                      <Button
+                        title={showGrid ? 'Ẩn lưới' : 'Hiện lưới'}
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => setShowGrid((v) => !v)}
+                      />
+                      <Button
+                        title={showRuler ? 'Ẩn thước' : 'Hiện thước'}
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => setShowRuler((v) => !v)}
+                      />
+                      {isDraft ? (
+                        <>
+                          <Button
+                            title={resizePanelOpen ? 'Đóng chỉnh kích thước map' : 'Chỉnh kích thước bản đồ'}
+                            icon="expand-outline"
+                            size="sm"
+                            variant={resizePanelOpen ? 'primary' : 'secondary'}
+                            onPress={openResizePanel}
+                          />
+                          <Button
+                            title={calibrationMode ? 'Đang hiệu chuẩn (Tắt)' : 'Hiệu chuẩn tỷ lệ thực tế'}
+                            icon="resize-outline"
+                            size="sm"
+                            variant={calibrationMode ? 'primary' : 'secondary'}
+                            onPress={() => {
+                              setCalibrationMode((m) => !m);
+                              setCalibrationPoints([]);
+                            }}
+                          />
+                        </>
+                      ) : null}
+                    </View>
+                    {resizePanelOpen && currentFloor ? (
+                      <View style={[styles.calBox, { borderColor: theme.primary, backgroundColor: theme.backgroundElement }]}>
+                        <ThemedText type="smallBold" themeColor="primary">
+                          Thiết lập lại kích thước bản đồ tầng: {currentFloor.name}
+                        </ThemedText>
+                        <ThemedText type="caption" themeColor="textSecondary">
+                          Có thể xóa hoàn toàn giá trị cũ và nhập kích thước mới. Các phòng, node và đoạn đường hiện có sẽ KHÔNG bị tự động xóa; bản đồ đã xuất bản không bị ảnh hưởng.
+                        </ThemedText>
+                        <View style={styles.grid2}>
+                          <View style={styles.flex}>
+                            <TextField
+                              label="Chiều dài bản đồ (m)"
+                              value={resizeWidthText}
+                              onChangeText={setResizeWidthText}
+                              keyboardType="decimal-pad"
+                              placeholder="VD: 20"
+                            />
+                          </View>
+                          <View style={styles.flex}>
+                            <TextField
+                              label="Chiều rộng bản đồ (m)"
+                              value={resizeHeightText}
+                              onChangeText={setResizeHeightText}
+                              keyboardType="decimal-pad"
+                              placeholder="VD: 15"
+                            />
+                          </View>
+                        </View>
+                        <View style={styles.grid2}>
+                          <View style={styles.flex}>
+                            <TextField
+                              label="Chiều cao tầng (m)"
+                              value={resizeCeilingText}
+                              onChangeText={setResizeCeilingText}
+                              keyboardType="decimal-pad"
+                              placeholder="VD: 3.5"
+                            />
+                          </View>
+                          <View style={styles.flex}>
+                            <TextField
+                              label="Tỷ lệ bản đồ (px/m)"
+                              value={resizePpmText}
+                              onChangeText={setResizePpmText}
+                              keyboardType="decimal-pad"
+                              placeholder="VD: 20"
+                            />
+                          </View>
+                          <View style={styles.flex}>
+                            <TextField
+                              label="Kích thước lưới (m)"
+                              value={resizeGridText}
+                              onChangeText={setResizeGridText}
+                              keyboardType="decimal-pad"
+                              placeholder="VD: 1"
+                            />
+                          </View>
+                        </View>
+                        {floorResizePreview && !floorResizePreview.validDimensions ? (
+                          <Notice tone="danger">Chiều dài và chiều rộng bản đồ phải lớn hơn 0.</Notice>
+                        ) : null}
+                        {floorResizePreview && (floorResizePreview.outOfBoundsObjects.length > 0 || floorResizePreview.outOfBoundsNodes.length > 0) ? (
+                          <Notice tone="warning">
+                            Cảnh báo xem trước: {floorResizePreview.outOfBoundsObjects.length} đối tượng và {floorResizePreview.outOfBoundsNodes.length} node sẽ nằm ngoài phạm vi mới (
+                            {[...floorResizePreview.outOfBoundsObjects.map((o) => o.name), ...floorResizePreview.outOfBoundsNodes.map((n) => n.label)].slice(0, 4).join(', ')}
+                            ). Bạn cần điều chỉnh vị trí các đối tượng này trước khi xuất bản.
+                          </Notice>
+                        ) : floorResizePreview?.validDimensions ? (
+                          <Notice tone="info">Xem trước hợp lệ: tất cả đối tượng và điểm định tuyến hiện có đều nằm trong phạm vi mới.</Notice>
+                        ) : null}
+                        <View style={styles.chipRow}>
+                          <Button
+                            title="Áp dụng kích thước mới"
+                            size="sm"
+                            loading={saveFloorMut.busy}
+                            disabled={!floorResizePreview?.validDimensions}
+                            onPress={() => void handleApplyFloorResize()}
+                          />
+                          <Button title="Hủy" size="sm" variant="secondary" onPress={() => setResizePanelOpen(false)} />
+                        </View>
+                      </View>
+                    ) : null}
+                    {calibrationMode ? (
+                      <View style={[styles.calBox, { borderColor: theme.primary, backgroundColor: theme.primarySoft }]}>
+                        <ThemedText type="smallBold" themeColor="primary">
+                          Hiệu chuẩn 2 điểm trên ảnh sơ đồ ({calibrationPoints.length}/2 điểm đã chọn)
+                        </ThemedText>
+                        <ThemedText type="caption" themeColor="textSecondary">
+                          Chạm 2 điểm mốc trên bản đồ bên dưới, sau đó nhập khoảng cách thực tế giữa 2 điểm này ({measureUnit}).
+                        </ThemedText>
+                        <View style={styles.grid2}>
+                          <View style={styles.flex}>
+                            <TextField
+                              label={`Khoảng cách thực tế (${measureUnit})`}
+                              value={calibrationDistInput}
+                              onChangeText={setCalibrationDistInput}
+                              keyboardType="decimal-pad"
+                            />
+                          </View>
+                          <Button
+                            title="Áp dụng tỷ lệ"
+                            size="sm"
+                            disabled={calibrationPoints.length !== 2}
+                            loading={saveFloorMut.busy}
+                            onPress={() => void handleApplyCalibration()}
+                          />
+                        </View>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+
+                {/* Tool Palette (Draft Only, hidden in Patient Preview Mode) */}
+                {isDraft && viewMode === '2d' && !previewMode && !calibrationMode ? (
+                  <View style={styles.toolSection}>
+                    <ThemedText type="caption" themeColor="textSecondary">
+                      Thanh công cụ đối tượng (16+ loại kiến trúc — chọn rồi chạm lên sơ đồ):
                     </ThemedText>
                     <View style={styles.chipRow}>
                       {(
                         [
                           ['select', 'Chọn / Sửa'],
                           ['add_room', '+ Phòng khám'],
-                          ['add_entrance', '+ Lối vào chính'],
-                          ['add_reception', '+ Quầy tiếp nhận'],
-                          ['add_pharmacy', '+ Nhà thuốc'],
-                          ['add_lab', '+ Xét nghiệm'],
+                          ['add_doctor_office', '+ Phòng bác sĩ'],
+                          ['add_lab', '+ Phòng xét nghiệm'],
+                          ['add_ultrasound', '+ Phòng siêu âm'],
+                          ['add_xray', '+ Chụp X-quang'],
+                          ['add_reception', '+ Khu tiếp đón'],
+                          ['add_payment', '+ Quầy thanh toán'],
                           ['add_waiting', '+ Khu chờ'],
-                          ['add_wall', '+ Tường'],
-                          ['add_corridor', '+ Hành lang'],
-                          ['add_elevator', '+ Thang máy'],
+                          ['add_restroom', '+ Nhà vệ sinh'],
                           ['add_stairs', '+ Cầu thang'],
-                          ['add_restroom', '+ Nhà VS'],
-                          ['add_restricted', '+ Khu cấm'],
-                          ['add_node', '+ Điểm nối'],
+                          ['add_elevator', '+ Thang máy'],
+                          ['add_corridor', '+ Hành lang'],
+                          ['add_door', '+ Cửa ra vào'],
+                          ['add_entrance', '+ Lối vào'],
+                          ['add_exit', '+ Lối ra'],
+                          ['add_emergency_exit', '+ Thoát hiểm'],
+                          ['add_restricted', '+ Khu hạn chế'],
+                          ['add_pharmacy', '+ Nhà thuốc'],
+                          ['add_parking', '+ Bãi đỗ xe'],
+                          ['add_outdoor_walkway', '+ Lối đi bộ'],
+                          ['add_utility', '+ Tiện ích khác'],
+                          ['add_wall', '+ Tường'],
+                          ['add_wheelchair_path', '+ Lối xe lăn'],
+                          ['add_qr_point', '+ Điểm QR'],
+                          ['add_junction', '+ Giao lộ'],
+                          ['add_node', '+ Node nối'],
                           ['connect_edge', 'Nối 2 điểm'],
                         ] as [EditorTool, string][]
                       ).map(([id, label]) => (
@@ -990,6 +2078,46 @@ export default function AdminIndoorMapsScreen() {
                         </Pressable>
                       ))}
                     </View>
+                    {/* Multi-select, Align, Copy/Paste, Batch Edit & Restore bar */}
+                    <View style={styles.chipRow}>
+                      <Button
+                        title={multiSelectMode ? `Chọn nhiều: BẬT (${selectedObjectIds.length})` : 'Chọn nhiều'}
+                        size="sm"
+                        variant={multiSelectMode ? 'primary' : 'secondary'}
+                        onPress={() => {
+                          setMultiSelectMode((m) => !m);
+                          if (multiSelectMode) setSelectedObjectIds([]);
+                        }}
+                      />
+                      {clipboardObject ? (
+                        <Button title="Dán (Paste)" icon="clipboard-outline" size="sm" variant="secondary" onPress={handlePasteClipboard} />
+                      ) : null}
+                      {selectedObjectIds.length >= 2 ? (
+                        <>
+                          <Button title="Căn trái" size="sm" variant="secondary" onPress={() => handleAlignSelected('left')} />
+                          <Button title="Căn trên" size="sm" variant="secondary" onPress={() => handleAlignSelected('top')} />
+                          <Button title="Giữa ngang" size="sm" variant="secondary" onPress={() => handleAlignSelected('center_x')} />
+                          <Button title="Giữa dọc" size="sm" variant="secondary" onPress={() => handleAlignSelected('center_y')} />
+                        </>
+                      ) : null}
+                      {selectedObjectIds.length >= 1 ? (
+                        <>
+                          <Button title="Khóa hàng loạt" size="sm" variant="secondary" onPress={() => handleBatchToggle('is_locked', true)} />
+                          <Button title="Mở khóa" size="sm" variant="secondary" onPress={() => handleBatchToggle('is_locked', false)} />
+                          <Button title="Ẩn hàng loạt" size="sm" variant="secondary" onPress={() => handleBatchToggle('is_visible', false)} />
+                          <Button title="Hiện hàng loạt" size="sm" variant="secondary" onPress={() => handleBatchToggle('is_visible', true)} />
+                        </>
+                      ) : null}
+                      {deletedObjects.length > 0 ? (
+                        <Button
+                          title={`Khôi phục (${deletedObjects[0].code || deletedObjects[0].name})`}
+                          icon="refresh-outline"
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => handleRestoreDeletedObject(deletedObjects[0])}
+                        />
+                      ) : null}
+                    </View>
                   </View>
                 ) : null}
               </Card>
@@ -1002,24 +2130,40 @@ export default function AdminIndoorMapsScreen() {
                   nodes={draftNodes}
                   edges={draftEdges}
                   qrLocations={loadedBundle.qrLocations}
-                  editorMode
-                  selectedObjectId={selectedObjectId}
-                  selectedNodeId={selectedNodeId}
-                  selectedEdgeId={selectedEdgeId}
-                  connectFromNodeId={connectFromNodeId}
+                  route={previewMode ? previewRoute : null}
+                  editorMode={!previewMode}
+                  gridSizeMeters={gridSizeMeters}
+                  showGrid={showGrid}
+                  showRuler={showRuler}
+                  snapEnabled={snapGridEnabled}
+                  calibrationMode={calibrationMode}
+                  calibrationPoints={calibrationPoints}
+                  onCalibrationTap={handleCalibrationTap}
+                  selectedObjectId={previewMode ? null : selectedObjectId}
+                  selectedObjectIds={previewMode ? undefined : new Set(selectedObjectIds)}
+                  selectedNodeId={previewMode ? null : selectedNodeId}
+                  selectedEdgeId={previewMode ? null : selectedEdgeId}
+                  connectFromNodeId={previewMode ? null : connectFromNodeId}
                   onSelectObject={(o) => {
+                    if (previewMode) return;
+                    if (multiSelectMode) {
+                      setSelectedObjectIds((prev) =>
+                        prev.includes(o.id) ? prev.filter((id) => id !== o.id) : [...prev, o.id],
+                      );
+                    }
                     setSelectedObjectId(o.id);
                     setSelectedNodeId(null);
                     setSelectedEdgeId(null);
                   }}
-                  onSelectNode={handleNodePress}
+                  onSelectNode={previewMode ? undefined : handleNodePress}
                   onSelectEdge={(e) => {
+                    if (previewMode) return;
                     setSelectedEdgeId(e.id);
                     setSelectedObjectId(null);
                     setSelectedNodeId(null);
                   }}
-                  onCanvasTap={handleCanvasTap}
-                  height={400}
+                  onCanvasTap={previewMode ? undefined : handleCanvasTap}
+                  height={420}
                 />
               ) : viewMode === '3d' && workingBundle && effectiveBuildingId ? (
                 <FloorPlan3D
@@ -1034,15 +2178,33 @@ export default function AdminIndoorMapsScreen() {
                 />
               ) : null}
 
-              {/* Selected Object Inspector */}
-              {selectedObject ? (
+              {/* Selected Object Properties Panel */}
+              {selectedObject && !previewMode ? (
                 <Card style={styles.card}>
                   <View style={styles.rowBetween}>
                     <ThemedText type="heading">
                       Thuộc tính: {INDOOR_OBJECT_META[selectedObject.object_type].label}
                     </ThemedText>
                     {isDraft ? (
-                      <Button title="Xóa" size="sm" variant="danger" onPress={deleteSelectedObject} />
+                      <View style={styles.chipRow}>
+                        <Button
+                          title={selectedObject.is_locked ? 'Mở khóa' : 'Khóa vị trí'}
+                          icon={selectedObject.is_locked ? 'lock-open-outline' : 'lock-closed-outline'}
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => updateSelectedObject({ is_locked: !selectedObject.is_locked })}
+                        />
+                        <Button
+                          title={selectedObject.is_visible ? 'Ẩn' : 'Hiện'}
+                          icon={selectedObject.is_visible ? 'eye-off-outline' : 'eye-outline'}
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => updateSelectedObject({ is_visible: !selectedObject.is_visible })}
+                        />
+                        <Button title="Sao chép" icon="copy-outline" size="sm" variant="secondary" onPress={handleCopySelected} />
+                        <Button title="Nhân bản" icon="duplicate-outline" size="sm" variant="secondary" onPress={handleDuplicateRoom} />
+                        <Button title="Xóa" size="sm" variant="danger" onPress={deleteSelectedObject} />
+                      </View>
                     ) : null}
                   </View>
                   <View style={styles.grid2}>
@@ -1063,36 +2225,189 @@ export default function AdminIndoorMapsScreen() {
                       />
                     </View>
                   </View>
+
+                  {/* Real-world Dimensions, Coordinates, Rotation & Area (clearable controlled drafts with strict bounds check) */}
                   <View style={styles.grid2}>
                     <View style={styles.flex}>
                       <TextField
-                        label="Khoa / Khu chức năng"
+                        label={`Chiều dài (${measureUnit})`}
+                        value={objWidthText}
+                        editable={isDraft}
+                        keyboardType="decimal-pad"
+                        placeholder="Nhập chiều dài mới…"
+                        onChangeText={(v) => {
+                          setObjWidthText(v);
+                          setObjParamError(null);
+                        }}
+                      />
+                    </View>
+                    <View style={styles.flex}>
+                      <TextField
+                        label={`Chiều rộng (${measureUnit})`}
+                        value={objHeightText}
+                        editable={isDraft}
+                        keyboardType="decimal-pad"
+                        placeholder="Nhập chiều rộng mới…"
+                        onChangeText={(v) => {
+                          setObjHeightText(v);
+                          setObjParamError(null);
+                        }}
+                      />
+                    </View>
+                  </View>
+                  <View style={styles.grid2}>
+                    <View style={styles.flex}>
+                      <TextField
+                        label={`Tọa độ X (${measureUnit})`}
+                        value={objXText}
+                        editable={isDraft}
+                        keyboardType="decimal-pad"
+                        onChangeText={(v) => {
+                          setObjXText(v);
+                          setObjParamError(null);
+                        }}
+                      />
+                    </View>
+                    <View style={styles.flex}>
+                      <TextField
+                        label={`Tọa độ Y (${measureUnit})`}
+                        value={objYText}
+                        editable={isDraft}
+                        keyboardType="decimal-pad"
+                        onChangeText={(v) => {
+                          setObjYText(v);
+                          setObjParamError(null);
+                        }}
+                      />
+                    </View>
+                  </View>
+                  <View style={styles.grid2}>
+                    <View style={styles.flex}>
+                      <TextField
+                        label="Góc xoay (°)"
+                        value={objRotText}
+                        editable={isDraft}
+                        keyboardType="decimal-pad"
+                        placeholder="0"
+                        onChangeText={(v) => {
+                          setObjRotText(v);
+                          setObjParamError(null);
+                        }}
+                      />
+                    </View>
+                    <View style={styles.flex}>
+                      <TextField
+                        label="Khoa / Chuyên khoa"
                         value={selectedObject.department}
                         editable={isDraft}
                         onChangeText={(v) => updateSelectedObject({ department: v })}
                       />
                     </View>
-                    <View style={styles.flex}>
-                      <TextField
-                        label="Tọa độ X, Y (m)"
-                        value={`${selectedObject.x}, ${selectedObject.y}`}
-                        editable={false}
-                      />
-                    </View>
                   </View>
-                  {selectedObject.object_type === 'room' ? (
-                    <ThemedText type="caption" themeColor="textSecondary">
-                      Đặt mã phòng trùng với số phòng trong hồ sơ bác sĩ để lịch hẹn của bác sĩ đó dẫn tới đúng phòng này.
-                    </ThemedText>
-                  ) : null}
+                  <ThemedText type="caption" themeColor="primary">
+                    Kích thước thực: {formatLength(selectedObject.width, measureUnit)} × {formatLength(selectedObject.height, measureUnit)} · Diện tích: {computeAreaSqMeters(selectedObject.width, selectedObject.height)} m² · Góc xoay: {selectedObject.rotation_deg ?? 0}°
+                    {currentFloor ? ` · Giới hạn tầng: ${currentFloor.width_meters}m × ${currentFloor.height_meters}m` : ''}
+                  </ThemedText>
+                  {objParamError ? <Notice tone="danger">{objParamError}</Notice> : null}
+
                   {isDraft ? (
                     <View style={styles.chipRow}>
-                      <Button title="← X-1m" size="sm" variant="secondary" onPress={() => updateSelectedObject({ x: Math.max(0, selectedObject.x - 1) })} />
-                      <Button title="→ X+1m" size="sm" variant="secondary" onPress={() => updateSelectedObject({ x: selectedObject.x + 1 })} />
-                      <Button title="↑ Y-1m" size="sm" variant="secondary" onPress={() => updateSelectedObject({ y: Math.max(0, selectedObject.y - 1) })} />
-                      <Button title="↓ Y+1m" size="sm" variant="secondary" onPress={() => updateSelectedObject({ y: selectedObject.y + 1 })} />
-                      <Button title="Rộng +1m" size="sm" variant="secondary" onPress={() => updateSelectedObject({ width: selectedObject.width + 1 })} />
-                      <Button title="Cao +1m" size="sm" variant="secondary" onPress={() => updateSelectedObject({ height: selectedObject.height + 1 })} />
+                      <Button title="Áp dụng thông số" icon="checkmark-outline" size="sm" onPress={handleApplyObjectParams} />
+                      <Button title="Đặt lại mặc định" icon="refresh-outline" size="sm" variant="secondary" onPress={handleResetObjectParams} />
+                      <Button
+                        title="← X-0.5m"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => applyObjectGeometry({ ...selectedObject, x: Math.round((selectedObject.x - 0.5) * 10) / 10 })}
+                      />
+                      <Button
+                        title="→ X+0.5m"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => applyObjectGeometry({ ...selectedObject, x: Math.round((selectedObject.x + 0.5) * 10) / 10 })}
+                      />
+                      <Button
+                        title="↑ Y-0.5m"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => applyObjectGeometry({ ...selectedObject, y: Math.round((selectedObject.y - 0.5) * 10) / 10 })}
+                      />
+                      <Button
+                        title="↓ Y+0.5m"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => applyObjectGeometry({ ...selectedObject, y: Math.round((selectedObject.y + 0.5) * 10) / 10 })}
+                      />
+                      <Button
+                        title="Xoay -15°"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => applyObjectGeometry({ ...selectedObject, rotation_deg: ((selectedObject.rotation_deg ?? 0) - 15 + 360) % 360 })}
+                      />
+                      <Button
+                        title="Xoay +15°"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => applyObjectGeometry({ ...selectedObject, rotation_deg: ((selectedObject.rotation_deg ?? 0) + 15) % 360 })}
+                      />
+                      <Button
+                        title={selectedObject.is_active ? 'Trạng thái: Hoạt động' : 'Trạng thái: Tạm đóng'}
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => updateSelectedObject({ is_active: !selectedObject.is_active })}
+                      />
+                      <Button
+                        title={showAdvancedProps ? 'Ẩn thông số nâng cao' : 'Thông số nâng cao'}
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => setShowAdvancedProps((s) => !s)}
+                      />
+                    </View>
+                  ) : null}
+
+                  {showAdvancedProps ? (
+                    <View style={[styles.calBox, { borderColor: theme.border, backgroundColor: theme.backgroundElement }]}>
+                      <TextField
+                        label="Chiều cao trần / đối tượng (m — tùy chọn)"
+                        value={objElevText}
+                        editable={isDraft}
+                        keyboardType="decimal-pad"
+                        placeholder="VD: 3.2"
+                        onChangeText={(v) => {
+                          setObjElevText(v);
+                          setObjParamError(null);
+                        }}
+                      />
+                      {selectedObject.object_type === 'stairs' || selectedObject.object_type === 'elevator' ? (
+                        <View style={styles.grid2}>
+                          <View style={styles.flex}>
+                            <TextField
+                              label="Tầng bắt đầu → Tầng kết thúc"
+                              value={String(selectedObject.metadata?.floorRange ?? '')}
+                              editable={isDraft}
+                              placeholder="VD: B1 → T3"
+                              onChangeText={(v) => updateSelectedObject({ metadata: { ...(selectedObject.metadata ?? {}), floorRange: v } })}
+                            />
+                          </View>
+                          <View style={styles.flex}>
+                            <TextField
+                              label="Số bậc (nếu là cầu thang)"
+                              value={String(selectedObject.metadata?.stepCount ?? '')}
+                              editable={isDraft}
+                              keyboardType="number-pad"
+                              placeholder="VD: 24"
+                              onChangeText={(v) => updateSelectedObject({ metadata: { ...(selectedObject.metadata ?? {}), stepCount: v } })}
+                            />
+                          </View>
+                        </View>
+                      ) : null}
+                      <TextField
+                        label="Mô tả / Ghi chú vận hành"
+                        value={selectedObject.description}
+                        editable={isDraft}
+                        onChangeText={(v) => updateSelectedObject({ description: v })}
+                        multiline
+                      />
                     </View>
                   ) : null}
                 </Card>
@@ -1117,7 +2432,33 @@ export default function AdminIndoorMapsScreen() {
                   />
                   {isDraft ? (
                     <>
+                      <View style={styles.grid2}>
+                        <View style={styles.flex}>
+                          <TextField
+                            label={`Tọa độ X (${measureUnit})`}
+                            value={nodeXText}
+                            keyboardType="decimal-pad"
+                            onChangeText={(v) => {
+                              setNodeXText(v);
+                              setNodeParamError(null);
+                            }}
+                          />
+                        </View>
+                        <View style={styles.flex}>
+                          <TextField
+                            label={`Tọa độ Y (${measureUnit})`}
+                            value={nodeYText}
+                            keyboardType="decimal-pad"
+                            onChangeText={(v) => {
+                              setNodeYText(v);
+                              setNodeParamError(null);
+                            }}
+                          />
+                        </View>
+                      </View>
+                      {nodeParamError ? <Notice tone="danger">{nodeParamError}</Notice> : null}
                       <View style={styles.chipRow}>
+                        <Button title="Áp dụng tọa độ node" icon="checkmark-outline" size="sm" onPress={handleApplyNodeCoords} />
                         <Button
                           title={selectedNode.is_public_start ? 'Điểm xuất phát công cộng: BẬT' : 'Điểm xuất phát công cộng: TẮT'}
                           size="sm"
@@ -1170,41 +2511,83 @@ export default function AdminIndoorMapsScreen() {
               ) : null}
 
               {/* Selected Edge Inspector */}
-              {selectedEdge ? (
+              {selectedEdge && !previewMode ? (
                 <Card style={styles.card}>
                   <ThemedText type="heading">
                     Đoạn đường ({INDOOR_EDGE_LABEL[selectedEdge.edge_type]}) · {selectedEdge.distance_meters} m
                   </ThemedText>
                   <ThemedText type="caption" themeColor="textSecondary">
-                    Trạng thái: {selectedEdge.is_open ? 'Đang mở' : `Đang đóng (${selectedEdge.closed_reason})`} · Xe lăn:{' '}
+                    Trạng thái: {selectedEdge.is_open ? 'Đang mở' : `Đang đóng (${selectedEdge.closed_reason})`} · Hướng:{' '}
+                    {selectedEdge.is_bidirectional ? 'Hai chiều' : 'Một chiều'} · Xe lăn:{' '}
                     {selectedEdge.wheelchair_accessible ? 'Phù hợp' : 'Không phù hợp'}
                   </ThemedText>
                   {isDraft ? (
-                    <View style={styles.chipRow}>
-                      <Button
-                        title={selectedEdge.wheelchair_accessible ? 'Tắt hỗ trợ xe lăn' : 'Bật hỗ trợ xe lăn'}
-                        size="sm"
-                        variant="secondary"
-                        onPress={() => {
-                          pushUndo();
-                          setDraftEdges((prev) =>
-                            prev.map((e) =>
-                              e.id === selectedEdge.id ? { ...e, wheelchair_accessible: !e.wheelchair_accessible } : e,
-                            ),
-                          );
-                        }}
-                      />
-                      <Button
-                        title="Xóa đoạn đường"
-                        size="sm"
-                        variant="danger"
-                        onPress={() => {
-                          pushUndo();
-                          setDraftEdges((prev) => prev.filter((e) => e.id !== selectedEdge.id));
-                          setSelectedEdgeId(null);
-                        }}
-                      />
-                    </View>
+                    <>
+                      <View style={styles.grid2}>
+                        <View style={styles.flex}>
+                          <TextField
+                            label="Khoảng cách đoạn đường (m)"
+                            value={edgeDistText}
+                            keyboardType="decimal-pad"
+                            onChangeText={(v) => {
+                              setEdgeDistText(v);
+                              setEdgeParamError(null);
+                            }}
+                          />
+                        </View>
+                        <Button title="Áp dụng" size="sm" onPress={handleApplyEdgeDistance} />
+                      </View>
+                      {edgeParamError ? <Notice tone="danger">{edgeParamError}</Notice> : null}
+                      <View style={styles.chipRow}>
+                        <Button
+                          title={selectedEdge.is_bidirectional ? 'Đổi thành đường một chiều' : 'Đổi thành đường hai chiều'}
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => {
+                            pushUndo();
+                            setDraftEdges((prev) =>
+                              prev.map((e) => (e.id === selectedEdge.id ? { ...e, is_bidirectional: !e.is_bidirectional } : e)),
+                            );
+                          }}
+                        />
+                        <Button
+                          title={selectedEdge.wheelchair_accessible ? 'Tắt hỗ trợ xe lăn' : 'Bật hỗ trợ xe lăn'}
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => {
+                            pushUndo();
+                            setDraftEdges((prev) =>
+                              prev.map((e) =>
+                                e.id === selectedEdge.id ? { ...e, wheelchair_accessible: !e.wheelchair_accessible } : e,
+                              ),
+                            );
+                          }}
+                        />
+                        <Button
+                          title={selectedEdge.is_open ? 'Đánh dấu đường cấm/đóng' : 'Mở lại đường'}
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => {
+                            pushUndo();
+                            setDraftEdges((prev) =>
+                              prev.map((e) =>
+                                e.id === selectedEdge.id ? { ...e, is_open: !e.is_open, closed_reason: e.is_open ? 'Đường tạm đóng' : '' } : e,
+                              ),
+                            );
+                          }}
+                        />
+                        <Button
+                          title="Xóa đoạn đường"
+                          size="sm"
+                          variant="danger"
+                          onPress={() => {
+                            pushUndo();
+                            setDraftEdges((prev) => prev.filter((e) => e.id !== selectedEdge.id));
+                            setSelectedEdgeId(null);
+                          }}
+                        />
+                      </View>
+                    </>
                   ) : null}
                 </Card>
               ) : null}
@@ -1248,26 +2631,199 @@ export default function AdminIndoorMapsScreen() {
             <Button title="Thêm tòa nhà" loading={saveBuildingMut.busy} onPress={() => void handleAddBuilding()} />
           </Card>
 
+          {/* Strict 4-Step Floor Creation (Section IV: MUST belong to a valid building of the selected branch) */}
           <Card style={styles.card}>
-            <ThemedText type="heading">Thêm Tầng cho Tòa nhà đang chọn</ThemedText>
-            <View style={styles.grid2}>
-              <View style={styles.flex}>
-                <TextField label="Số tầng" value={newFloorNum} onChangeText={setNewFloorNum} keyboardType="number-pad" />
-              </View>
-              <View style={styles.flex}>
-                <TextField label="Tên tầng" value={newFloorName} onChangeText={setNewFloorName} placeholder="VD: Tầng 4" />
-              </View>
-            </View>
-            <View style={styles.grid2}>
-              <View style={styles.flex}>
-                <TextField label="Chiều rộng (m)" value={newFloorW} onChangeText={setNewFloorW} keyboardType="number-pad" />
-              </View>
-              <View style={styles.flex}>
-                <TextField label="Chiều sâu (m)" value={newFloorH} onChangeText={setNewFloorH} keyboardType="number-pad" />
-              </View>
-            </View>
-            <Button title="Thêm tầng mới" loading={saveFloorMut.busy} onPress={() => void handleAddFloor()} />
+            <ThemedText type="heading">Thêm Tầng mới (Bắt buộc gắn đúng Tòa nhà)</ThemedText>
+            {buildings.length === 0 ? (
+              <Notice tone="warning">
+                Chi nhánh hiện chưa có tòa nhà nào. Không thể tạo tầng độc lập — hãy tạo ít nhất 1 tòa nhà ở biểu mẫu phía trên trước.
+              </Notice>
+            ) : (
+              <>
+                <ThemedText type="smallBold">Bước 1 & 2: Chọn Tòa nhà thuộc chi nhánh đang quản lý *</ThemedText>
+                <View style={styles.chipRow}>
+                  {buildings.map((b) => {
+                    const picked = floorTargetBuildingId === b.id;
+                    return (
+                      <Pressable
+                        key={b.id}
+                        accessibilityRole="button"
+                        onPress={() => setFloorTargetBuildingId(b.id)}
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: picked ? theme.primary : theme.backgroundElement,
+                            borderColor: picked ? theme.primary : theme.border,
+                          },
+                        ]}>
+                        <ThemedText type="caption" style={{ color: picked ? '#FFFFFF' : theme.text, fontWeight: '700' }}>
+                          {b.name} ({b.code})
+                        </ThemedText>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                {!floorTargetBuildingId ? (
+                  <Notice tone="info">Vui lòng chọn một tòa nhà cụ thể ở trên để mở khóa biểu mẫu tạo tầng.</Notice>
+                ) : null}
+                <View style={styles.grid2}>
+                  <View style={styles.flex}>
+                    <TextField
+                      label="Mã tầng * (VD: B2, B1, G, F1, KT)"
+                      value={newFloorCode}
+                      onChangeText={setNewFloorCode}
+                      autoCapitalize="characters"
+                      editable={!!floorTargetBuildingId}
+                    />
+                  </View>
+                  <View style={styles.flex}>
+                    <TextField
+                      label="Số thứ tự tầng (âm = hầm, 0 = trệt)"
+                      value={newFloorNum}
+                      onChangeText={setNewFloorNum}
+                      keyboardType="numbers-and-punctuation"
+                      editable={!!floorTargetBuildingId}
+                    />
+                  </View>
+                </View>
+                <TextField
+                  label="Tên tầng * (VD: Tầng hầm B1, Tầng trệt, Tầng kỹ thuật)"
+                  value={newFloorName}
+                  onChangeText={setNewFloorName}
+                  placeholder="VD: Tầng 4"
+                  editable={!!floorTargetBuildingId}
+                />
+                <TextField
+                  label="Mô tả tầng"
+                  value={newFloorDesc}
+                  onChangeText={setNewFloorDesc}
+                  placeholder="VD: Khoa Nội, Phòng xét nghiệm…"
+                  editable={!!floorTargetBuildingId}
+                />
+                <View style={styles.grid2}>
+                  <View style={styles.flex}>
+                    <TextField label="Chiều rộng (m)" value={newFloorW} onChangeText={setNewFloorW} keyboardType="number-pad" editable={!!floorTargetBuildingId} />
+                  </View>
+                  <View style={styles.flex}>
+                    <TextField label="Chiều sâu (m)" value={newFloorH} onChangeText={setNewFloorH} keyboardType="number-pad" editable={!!floorTargetBuildingId} />
+                  </View>
+                </View>
+                <Button
+                  title="Thêm tầng mới"
+                  loading={saveFloorMut.busy}
+                  disabled={!floorTargetBuildingId || !newFloorCode.trim()}
+                  onPress={() => void handleAddFloor()}
+                />
+              </>
+            )}
           </Card>
+
+          {/* Floor List with Lifecycle Controls, Safe Delete & Clone Floor */}
+          {(overview?.floors ?? []).length > 0 ? (
+            <Card style={styles.card}>
+              <ThemedText type="heading">Danh sách tầng theo tòa nhà ({overview?.floors.length ?? 0} tầng)</ThemedText>
+              {(overview?.floors ?? []).map((fl) => {
+                const bld = buildings.find((b) => b.id === fl.building_id);
+                const st = resolveFloorStatus(fl);
+                const badge = ENTITY_STATUS_LABEL[st];
+                return (
+                  <View key={fl.id} style={[styles.listRow, { borderColor: theme.borderSubtle, flexDirection: 'column', alignItems: 'stretch' }]}>
+                    <View style={styles.rowBetween}>
+                      <View style={styles.flex}>
+                        <ThemedText type="smallBold">
+                          {fl.name} ({fl.code || fl.floor_number}) · {bld?.name ?? 'Không rõ tòa nhà'}
+                        </ThemedText>
+                        <ThemedText type="caption" themeColor="textSecondary">
+                          Kích thước: {fl.width_meters}m × {fl.height_meters}m · Thứ tự: {fl.sort_order} · Tỷ lệ: {fl.pixels_per_meter ?? 20} px/m
+                        </ThemedText>
+                      </View>
+                      <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
+                        <ThemedText type="caption" style={{ color: badge.color, fontWeight: '700' }}>
+                          {badge.label}
+                        </ThemedText>
+                      </View>
+                    </View>
+                    <View style={styles.chipRow}>
+                      <Button
+                        title="Sửa tầng"
+                        icon="create-outline"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => openEditFloorModal(fl)}
+                      />
+                      <Button
+                        title="Nhân bản tầng"
+                        icon="copy-outline"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => handleOpenCloneFloor(fl)}
+                      />
+                      {st === 'active' ? (
+                        <Button
+                          title="Tạm ngưng"
+                          size="sm"
+                          variant="secondary"
+                          loading={setFloorStatusMut.busy}
+                          onPress={async () => {
+                            if (!user) return;
+                            const r = await setFloorStatusMut.run(user.id, fl.id, 'inactive', 'Tạm ngưng tầng');
+                            if (r.ok) {
+                              reloadOverview();
+                              toast({ tone: 'success', title: `Đã tạm ngưng ${fl.name}` });
+                            }
+                          }}
+                        />
+                      ) : (
+                        <Button
+                          title={st === 'archived' ? 'Khôi phục' : 'Kích hoạt'}
+                          size="sm"
+                          variant="secondary"
+                          loading={setFloorStatusMut.busy}
+                          onPress={async () => {
+                            if (!user) return;
+                            const r = await setFloorStatusMut.run(user.id, fl.id, 'active', 'Kích hoạt lại tầng');
+                            if (r.ok) {
+                              reloadOverview();
+                              toast({ tone: 'success', title: `Đã kích hoạt lại ${fl.name}` });
+                            }
+                          }}
+                        />
+                      )}
+                      {st !== 'archived' ? (
+                        <Button
+                          title="Lưu trữ"
+                          size="sm"
+                          variant="secondary"
+                          loading={setFloorStatusMut.busy}
+                          onPress={async () => {
+                            if (!user) return;
+                            const r = await setFloorStatusMut.run(user.id, fl.id, 'archived', 'Lưu trữ tầng');
+                            if (r.ok) {
+                              reloadOverview();
+                              toast({ tone: 'success', title: `Đã lưu trữ ${fl.name}` });
+                            }
+                          }}
+                        />
+                      ) : null}
+                      <Button
+                        title="Xóa"
+                        size="sm"
+                        variant="danger"
+                        onPress={async () => {
+                          if (!user) return;
+                          setFloorDeleteTarget(fl);
+                          setFloorDeleteDeps(null);
+                          const dep = await checkFloorDepsMut.run(user.id, fl.id);
+                          if (dep.ok) setFloorDeleteDeps(dep.value);
+                          else setFloorDeleteTarget(null);
+                        }}
+                      />
+                    </View>
+                  </View>
+                );
+              })}
+            </Card>
+          ) : null}
 
           {currentFloor ? (
             <Card style={styles.card}>
@@ -1281,6 +2837,32 @@ export default function AdminIndoorMapsScreen() {
                 onChangeText={setRefImageUri}
                 placeholder="https://example.com/floor-plan.png"
               />
+              <Button
+                title="Tải ảnh sơ đồ từ máy lên Supabase Storage"
+                icon="cloud-upload-outline"
+                variant="secondary"
+                loading={uploadFloorplanMut.busy}
+                onPress={async () => {
+                  if (!user || !currentFloor) return;
+                  try {
+                    const base64 = await pickFloorplanImage();
+                    if (!base64) return;
+                    const up = await uploadFloorplanMut.run(user.id, selectedBranchId, currentFloor.id, base64, 'image/jpeg');
+                    if (!up.ok) {
+                      toast({ tone: 'error', ...ERROR_MESSAGE[up.code] });
+                      return;
+                    }
+                    setRefImageUri(up.value);
+                    toast({
+                      tone: 'success',
+                      title: 'Đã tải ảnh sơ đồ lên Supabase Storage',
+                      description: 'Nhấn "Lưu lớp nền tham chiếu" để áp dụng cho tầng này.',
+                    });
+                  } catch {
+                    toast({ tone: 'error', title: 'Không thể đọc ảnh từ thiết bị' });
+                  }
+                }}
+              />
               <TextField
                 label="Độ mờ lớp nền (0.1 – 1.0)"
                 value={refOpacity}
@@ -1288,6 +2870,39 @@ export default function AdminIndoorMapsScreen() {
                 keyboardType="decimal-pad"
               />
               <Button title="Lưu lớp nền tham chiếu" loading={saveFloorMut.busy} onPress={() => void handleSaveReferenceBlueprint()} />
+            </Card>
+          ) : null}
+
+          {buildings.length > 0 ? (
+            <Card style={styles.card}>
+              <ThemedText type="heading">Danh sách tòa nhà & tầng ({buildings.length} tòa · {overview?.floors.length ?? 0} tầng)</ThemedText>
+              {buildings.map((b) => (
+                <View key={b.id} style={[styles.listRow, { borderColor: theme.borderSubtle }]}>
+                  <View style={styles.flex}>
+                    <ThemedText type="smallBold">
+                      {b.name} ({b.code})
+                    </ThemedText>
+                    <ThemedText type="caption" themeColor={b.is_active ? 'success' : 'danger'}>
+                      {b.zone_name || 'Chưa gắn khu'} · {b.is_active ? 'Đang hoạt động' : 'Đã vô hiệu hóa'}
+                    </ThemedText>
+                  </View>
+                  <Button
+                    title={resolveBuildingStatus(b) === 'active' ? 'Tạm đóng' : 'Kích hoạt'}
+                    size="sm"
+                    variant={resolveBuildingStatus(b) === 'active' ? 'danger' : 'secondary'}
+                    loading={setBuildingStatusMut.busy}
+                    onPress={async () => {
+                      if (!user) return;
+                      const next = resolveBuildingStatus(b) === 'active' ? 'inactive' : 'active';
+                      const res = await setBuildingStatusMut.run(user.id, b.id, next, next === 'inactive' ? 'Tạm đóng tòa nhà' : 'Mở lại tòa nhà');
+                      if (res.ok) {
+                        reloadOverview();
+                        toast({ tone: 'success', title: next === 'inactive' ? 'Đã tạm đóng tòa nhà' : 'Đã kích hoạt lại tòa nhà' });
+                      }
+                    }}
+                  />
+                </View>
+              ))}
             </Card>
           ) : null}
         </View>
@@ -1340,6 +2955,10 @@ export default function AdminIndoorMapsScreen() {
               </ThemedText>
             ) : null}
           </Card>
+
+          {user && selectedBranchId ? (
+            <AdminLocationQrPanel adminId={user.id} branchId={selectedBranchId} bundle={loadedBundle} />
+          ) : null}
 
           <Card style={styles.card}>
             <ThemedText type="heading">Quản lý điểm quét QR định vị ({loadedBundle.qrLocations.length})</ThemedText>
@@ -1430,12 +3049,30 @@ export default function AdminIndoorMapsScreen() {
                       }}
                     />
                     {ver.status === 'archived' ? (
-                      <Button
-                        title="Khôi phục"
-                        size="sm"
-                        loading={rollbackMut.busy}
-                        onPress={() => void handleRollback(ver.id)}
-                      />
+                      <>
+                        <Button
+                          title="Tạo bản mới từ v này"
+                          size="sm"
+                          variant="secondary"
+                          loading={restoreAsNewMut.busy}
+                          onPress={async () => {
+                            if (!user) return;
+                            const r = await restoreAsNewMut.run(user.id, ver.id, { publishImmediately: false });
+                            if (r.ok) {
+                              setSelectedVersionId(r.value.bundle.version.id);
+                              setTab('editor');
+                              reloadOverview();
+                              toast({ tone: 'success', title: `Đã tạo phiên bản mới v${r.value.bundle.version.version_number} từ v${ver.version_number}` });
+                            }
+                          }}
+                        />
+                        <Button
+                          title="Xuất bản lại"
+                          size="sm"
+                          loading={rollbackMut.busy}
+                          onPress={() => void handleRollback(ver.id)}
+                        />
+                      </>
                     ) : null}
                   </View>
                 </View>
@@ -1458,6 +3095,192 @@ export default function AdminIndoorMapsScreen() {
           </Card>
         </View>
       ) : null}
+
+      {/* JSON Export / Import Modal */}
+      <Modal visible={jsonModalOpen} transparent animationType="fade" onRequestClose={() => setJsonModalOpen(false)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setJsonModalOpen(false)}>
+          <Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={() => undefined}>
+            <ThemedText type="heading">Sao lưu & Nhập bản đồ (JSON có phiên bản)</ThemedText>
+            <ThemedText type="caption" themeColor="textSecondary">
+              Sao chép dữ liệu JSON bên dưới để sao lưu, hoặc dán JSON hợp lệ để nhập vào bản nháp hiện tại (hệ thống kiểm tra cấu trúc và liên kết trước khi nhập).
+            </ThemedText>
+            <TextField label="Nội dung JSON bản đồ" value={jsonText} onChangeText={setJsonText} multiline />
+            <View style={styles.chipRow}>
+              {isDraft && loadedBundle ? (
+                <Button
+                  title="Nhập vào bản nháp"
+                  size="sm"
+                  loading={importJsonMut.busy}
+                  onPress={async () => {
+                    if (!user) return;
+                    const res = await importJsonMut.run(user.id, loadedBundle.version.id, jsonText);
+                    if (res.ok) {
+                      setJsonModalOpen(false);
+                      reloadBundle();
+                      toast({ tone: 'success', title: 'Đã nhập bản đồ từ JSON thành công' });
+                    } else {
+                      toast({ tone: 'error', title: 'Dữ liệu JSON không hợp lệ', description: 'Kiểm tra lại cấu trúc, phiên bản schema và các tầng liên kết.' });
+                    }
+                  }}
+                />
+              ) : null}
+              <Button title="Đóng" size="sm" variant="secondary" onPress={() => setJsonModalOpen(false)} />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Edit Floor Modal */}
+      <Modal visible={editFloorTarget !== null} transparent animationType="fade" onRequestClose={() => setEditFloorTarget(null)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setEditFloorTarget(null)}>
+          <Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={() => undefined}>
+            <ThemedText type="heading">Chỉnh sửa cấu hình tầng</ThemedText>
+            <View style={styles.grid2}>
+              <View style={styles.flex}>
+                <TextField label="Mã tầng *" value={editFloorCode} onChangeText={setEditFloorCode} autoCapitalize="characters" />
+              </View>
+              <View style={styles.flex}>
+                <TextField label="Số thứ tự tầng *" value={editFloorNum} onChangeText={setEditFloorNum} keyboardType="numbers-and-punctuation" />
+              </View>
+            </View>
+            <TextField label="Tên tầng *" value={editFloorName} onChangeText={setEditFloorName} />
+            <TextField label="Mô tả tầng" value={editFloorDesc} onChangeText={setEditFloorDesc} />
+            <View style={styles.grid2}>
+              <View style={styles.flex}>
+                <TextField label="Chiều dài (m) *" value={editFloorW} onChangeText={setEditFloorW} keyboardType="decimal-pad" />
+              </View>
+              <View style={styles.flex}>
+                <TextField label="Chiều rộng (m) *" value={editFloorH} onChangeText={setEditFloorH} keyboardType="decimal-pad" />
+              </View>
+            </View>
+            <View style={styles.grid2}>
+              <View style={styles.flex}>
+                <TextField label="Thứ tự hiển thị" value={editFloorSort} onChangeText={setEditFloorSort} keyboardType="numbers-and-punctuation" />
+              </View>
+              <View style={styles.flex}>
+                <TextField label="Tỷ lệ (px/m)" value={editFloorPpm} onChangeText={setEditFloorPpm} keyboardType="decimal-pad" />
+              </View>
+              <View style={styles.flex}>
+                <TextField label="Lưới (m)" value={editFloorGrid} onChangeText={setEditFloorGrid} keyboardType="decimal-pad" />
+              </View>
+            </View>
+            <View style={styles.chipRow}>
+              <Button title="Lưu thay đổi" size="sm" loading={saveFloorMut.busy} onPress={() => void handleSaveEditedFloor()} />
+              <Button title="Hủy" size="sm" variant="secondary" onPress={() => setEditFloorTarget(null)} />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Safe Floor Delete Modal */}
+      <Modal visible={floorDeleteTarget !== null} transparent animationType="fade" onRequestClose={() => setFloorDeleteTarget(null)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setFloorDeleteTarget(null)}>
+          <Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={() => undefined}>
+            <ThemedText type="heading">Kiểm tra phụ thuộc trước khi xóa tầng</ThemedText>
+            <ThemedText type="smallBold">{floorDeleteTarget?.name}</ThemedText>
+            {floorDeleteDeps ? (
+              <>
+                <ThemedText type="caption">
+                  • Phòng: {floorDeleteDeps.rooms} · Tổng đối tượng: {floorDeleteDeps.objects} · Nodes: {floorDeleteDeps.nodes} · Edges: {floorDeleteDeps.edges} · QR: {floorDeleteDeps.qrs} · Bác sĩ: {floorDeleteDeps.doctors} · Lịch hẹn: {floorDeleteDeps.appointments}
+                </ThemedText>
+                {!floorDeleteDeps.canHardDelete ? (
+                  <Notice tone="warning">Tầng đang có dữ liệu phụ thuộc — không xóa cứng. Nên Tạm ngưng, Lưu trữ hoặc Xóa mềm.</Notice>
+                ) : (
+                  <Notice tone="info">Tầng trống, đủ điều kiện xóa vĩnh viễn.</Notice>
+                )}
+                <View style={styles.chipRow}>
+                  <Button
+                    title="Xóa mềm"
+                    size="sm"
+                    variant="secondary"
+                    loading={deleteFloorMut.busy}
+                    onPress={async () => {
+                      if (!user || !floorDeleteTarget) return;
+                      const r = await deleteFloorMut.run(user.id, floorDeleteTarget.id, 'soft', 'Xóa mềm tầng');
+                      if (r.ok) {
+                        setFloorDeleteTarget(null);
+                        reloadOverview();
+                        toast({ tone: 'success', title: 'Đã xóa mềm tầng' });
+                      }
+                    }}
+                  />
+                  {floorDeleteDeps.canHardDelete ? (
+                    <Button
+                      title="Xóa vĩnh viễn"
+                      size="sm"
+                      variant="danger"
+                      loading={deleteFloorMut.busy}
+                      onPress={async () => {
+                        if (!user || !floorDeleteTarget) return;
+                        const r = await deleteFloorMut.run(user.id, floorDeleteTarget.id, 'hard', 'Xóa vĩnh viễn tầng trống');
+                        if (r.ok) {
+                          setFloorDeleteTarget(null);
+                          reloadOverview();
+                          toast({ tone: 'success', title: 'Đã xóa vĩnh viễn tầng' });
+                        }
+                      }}
+                    />
+                  ) : null}
+                  <Button title="Đóng" size="sm" variant="secondary" onPress={() => setFloorDeleteTarget(null)} />
+                </View>
+              </>
+            ) : (
+              <ThemedText type="caption" themeColor="textSecondary">Đang kiểm tra phụ thuộc…</ThemedText>
+            )}
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Clone Floor Modal */}
+      <Modal visible={cloneSourceFloor !== null} transparent animationType="fade" onRequestClose={() => setCloneSourceFloor(null)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setCloneSourceFloor(null)}>
+          <Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={() => undefined}>
+            <ThemedText type="heading">Nhân bản tầng: {cloneSourceFloor?.name}</ThemedText>
+            <Notice tone="info">
+              Sao chép cấu hình tầng, kích thước và các đối tượng vẽ trong bản nháp. KHÔNG sao chép ID, mã QR, bác sĩ phân công hay lịch hẹn.
+            </Notice>
+            <ThemedText type="smallBold">Chọn tòa nhà đích *</ThemedText>
+            <View style={styles.chipRow}>
+              {buildings.map((b) => (
+                <Pressable
+                  key={b.id}
+                  accessibilityRole="button"
+                  onPress={() => setCloneTargetBldId(b.id)}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: cloneTargetBldId === b.id ? theme.primary : theme.backgroundElement,
+                      borderColor: theme.border,
+                    },
+                  ]}>
+                  <ThemedText type="caption" style={{ color: cloneTargetBldId === b.id ? '#FFFFFF' : theme.text }}>
+                    {b.name} ({b.code})
+                  </ThemedText>
+                </Pressable>
+              ))}
+            </View>
+            <View style={styles.grid2}>
+              <View style={styles.flex}>
+                <TextField label="Mã tầng mới *" value={cloneCode} onChangeText={setCloneCode} autoCapitalize="characters" />
+              </View>
+              <View style={styles.flex}>
+                <TextField label="Số thứ tự tầng *" value={cloneNum} onChangeText={setCloneNum} keyboardType="numbers-and-punctuation" />
+              </View>
+            </View>
+            <TextField label="Tên tầng mới *" value={cloneName} onChangeText={setCloneName} />
+            <View style={styles.chipRow}>
+              <Button
+                title="Xác nhận nhân bản"
+                size="sm"
+                loading={cloneFloorMut.busy}
+                disabled={!cloneTargetBldId || !cloneCode.trim() || !cloneName.trim()}
+                onPress={() => void handleConfirmCloneFloor()}
+              />
+              <Button title="Hủy" size="sm" variant="secondary" onPress={() => setCloneSourceFloor(null)} />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </Screen>
   );
 }
@@ -1495,5 +3318,26 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
     paddingVertical: Spacing.sm,
     borderBottomWidth: 1,
+  },
+  calBox: {
+    padding: Spacing.sm,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    gap: Spacing.sm,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    padding: Spacing.lg,
+  },
+  modalCard: {
+    borderRadius: Radius.lg,
+    borderWidth: 1,
+    padding: Spacing.lg,
+    gap: Spacing.md,
+    maxWidth: 560,
+    width: '100%',
+    alignSelf: 'center',
   },
 });

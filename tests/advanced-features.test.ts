@@ -6,7 +6,9 @@ import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
 
 import {
+  adminConfirm,
   adminCreateAppointment,
+  adminDeleteSpecialty,
   adminNoShow,
   adminReschedule,
 } from '../src/core/data/admin-repository';
@@ -47,7 +49,8 @@ import {
 } from '../src/core/data/offline-repository';
 import { db, resetDb } from '../src/core/data/store';
 import { isSlotBookable } from '../src/core/domain/appointment-rules';
-import { slotLock } from '../src/core/domain/slot-rules';
+import { validateProfile } from '../src/core/domain/profile-rules';
+import { planSlots, slotLock } from '../src/core/domain/slot-rules';
 import {
   buildMapDeepLinks,
   buildTravelReminderPlan,
@@ -960,5 +963,117 @@ describe('Final Audit Regression: Cross-Layer Integrity & Concurrency', () => {
       return !!sl && sl.slot_date >= today;
     });
     assert.equal(d7Future.length, 0);
+  });
+
+  it('enforces patient RBAC on booking, deposit-hold protection on confirm, prescription/follow-up state & date validation, and follow-up reset on cancel', async () => {
+    const freeSlot = db.slots.find((s) => s.doctor_id === 'd1' && isSlotBookable(s))!;
+
+    // 1. Non-patient cannot call bookAppointment
+    await assert.rejects(
+      () => bookAppointment('u-d1', freeSlot.id, 'Doctor trying to book'),
+      (e: unknown) => e instanceof AppError && e.code === 'FORBIDDEN',
+    );
+
+    // 2. Manual confirm by admin or doctor cannot bypass deposit hold
+    const heldAppt = await bookAppointment('u-p1', freeSlot.id, 'Held booking');
+    const rawHeld = db.appointments.find((a) => a.id === heldAppt.appointment.id)!;
+    rawHeld.hold_expires_at = new Date(Date.now() + 15 * 60_000).toISOString();
+    await assert.rejects(
+      () => adminConfirm('u-admin', [rawHeld.id]),
+      (e: unknown) => e instanceof AppError && e.code === 'STATE_CHANGED',
+    );
+    await assert.rejects(
+      () => doctorAct('u-d1', rawHeld.id, 'confirm'),
+      (e: unknown) => e instanceof AppError && e.code === 'ACTION_NOT_ALLOWED',
+    );
+
+    // 3. Prescription & follow-up reject pending/cancelled appointments and impossible calendar dates
+    await assert.rejects(
+      () =>
+        doctorCreatePrescription('u-d1', {
+          appointmentId: rawHeld.id,
+          diagnosis: 'Pending appt',
+          instructions: '',
+          items: [{ medication_name: 'Med', strength: '', dosage: '1v', intake_times: ['08:00'], duration_days: 3, instructions: '' }],
+        }),
+      (e: unknown) => e instanceof AppError && e.code === 'ACTION_NOT_ALLOWED',
+    );
+    const confirmedD1 = db.appointments.find((a) => a.doctor_id === 'd1' && (a.status === 'confirmed' || a.status === 'completed'))!;
+    await assert.rejects(
+      () => doctorCreateFollowUp('u-d1', { appointmentId: confirmedD1.id, recommendedDate: '2026-02-31', reason: 'Impossible date' }),
+      (e: unknown) => e instanceof AppError && e.code === 'VALIDATION',
+    );
+    await assert.rejects(
+      () =>
+        doctorCreatePrescription('u-d1', {
+          appointmentId: confirmedD1.id,
+          diagnosis: 'Over limit',
+          instructions: '',
+          items: [{ medication_name: 'Med', strength: '', dosage: '1v', intake_times: ['08:00'], duration_days: 999, instructions: '' }],
+        }),
+      (e: unknown) => e instanceof AppError && e.code === 'VALIDATION',
+    );
+
+    // Cancelled prescription cannot be revised back to active
+    const rx = await doctorCreatePrescription('u-d1', {
+      appointmentId: confirmedD1.id,
+      diagnosis: 'Valid rx',
+      instructions: '',
+      items: [{ medication_name: 'Paracetamol', strength: '500mg', dosage: '1v', intake_times: ['08:00'], duration_days: 2, instructions: '' }],
+    });
+    await doctorUpdateOrCancelPrescription('u-d1', rx.prescription.id, 'cancel', undefined, 'Ngừng thuốc');
+    await assert.rejects(
+      () =>
+        doctorUpdateOrCancelPrescription('u-d1', rx.prescription.id, 'revise', [
+          { medication_name: 'Paracetamol', strength: '500mg', dosage: '1v', intake_times: ['08:00'], duration_days: 2, instructions: '' },
+        ]),
+      (e: unknown) => e instanceof AppError && e.code === 'STATE_CHANGED',
+    );
+
+    // 4. Cancelling a follow-up booking resets FollowUp back to pending
+    const fu = await doctorCreateFollowUp('u-d1', {
+      appointmentId: confirmedD1.id,
+      recommendedDate: addDays(clinicDate(), 7),
+      reason: 'Tái khám kiểm tra',
+    });
+    const fuSlot = db.slots.find((s) => s.doctor_id === 'd1' && isSlotBookable(s))!;
+    const bookedFu = await patientBookFollowUp(confirmedD1.patient_id, fu.id, fuSlot.id);
+    assert.equal(db.followUps.find((f) => f.id === fu.id)?.status, 'booked');
+    await cancelByPatient(confirmedD1.patient_id, bookedFu.appointment.appointment.id, 'Bận đột xuất');
+    assert.equal(db.followUps.find((f) => f.id === fu.id)?.status, 'pending');
+    assert.equal(db.followUps.find((f) => f.id === fu.id)?.booked_appointment_id, null);
+
+    // 5. Profile calendar DOB validation, planSlots duration guard, adminDeleteSpecialty NOT_FOUND
+    const dobErr = validateProfile({
+      full_name: 'Nguyễn Văn A',
+      phone: '0901234567',
+      date_of_birth: '2000-02-31',
+      gender: 'male',
+      address: '',
+    });
+    assert.equal(dobErr.date_of_birth, 'DOB_INVALID');
+    const badPlan = planSlots(
+      { from: addDays(clinicDate(), 1), to: addDays(clinicDate(), 1), weekdays: [0, 1, 2, 3, 4, 5, 6], start: '08:00', end: '10:00', duration: 0 },
+      [],
+    );
+    assert.equal(badPlan.error, 'TIME_INVALID');
+    await assert.rejects(
+      () => adminDeleteSpecialty('u-admin', 'non-existent-specialty'),
+      (e: unknown) => e instanceof AppError && e.code === 'NOT_FOUND',
+    );
+
+    // 6. OfflineSyncManager does not resurrect cleared queue after logout during processQueue
+    const storage = new MemoryStorage();
+    const mgr = new OfflineSyncManager(storage);
+    await mgr.enqueue({
+      userId: 'u-logout',
+      type: 'cancel_appointment',
+      idempotencyKey: 'k-logout',
+      payload: { appointmentId: '999' },
+    });
+    await mgr.processQueue('u-logout', async () => {
+      await mgr.clearUserData('u-logout');
+    });
+    assert.equal((await mgr.getQueue('u-logout')).length, 0);
   });
 });

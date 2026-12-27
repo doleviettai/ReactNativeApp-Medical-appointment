@@ -16,6 +16,7 @@ import type {
 import { AppError } from '../errors';
 import { clinicDate } from '../utils/format';
 import { bookAppointment, cancelByPatient, type BookingOptions } from './clinic-repository';
+import { getPublishedIndoorMap } from './indoor-repository';
 import { book } from './remote-actions';
 import { isRemote, rpcWrite, sync } from './remote';
 import { appointmentView, db, emitChange, nowIso, requireProfile, views } from './store';
@@ -51,6 +52,13 @@ export async function fetchPatientOfflineBundle(userId: string): Promise<Offline
     address: b.address,
   }));
 
+  // Pre-warm published indoor maps for active branches used by patient appointments so offline indoor nav works immediately
+  const branchIdsToCache = new Set<string>([
+    ...upcomingAppointments.map((a) => a.appointment.branch_id || a.doctor.doctor.branch_id || '').filter(Boolean),
+    ...branches.slice(0, 2).map((b) => b.id),
+  ]);
+  await Promise.allSettled([...branchIdsToCache].map((bid) => getPublishedIndoorMap(bid)));
+
   return {
     userId,
     syncedAt: nowIso(),
@@ -84,6 +92,9 @@ export async function fetchDoctorOfflineBundle(userId: string, now: Date = new D
   ).sort((a, b) => a.slot.start_time.localeCompare(b.slot.start_time));
 
   const branch = db.branches.find((b) => b.id === doctor.branch_id) ?? null;
+  if (branch?.id) {
+    await Promise.allSettled([getPublishedIndoorMap(branch.id)]);
+  }
 
   return {
     userId,
@@ -176,9 +187,12 @@ export async function executeSyncQueueItem(item: SyncQueueItem, isOnline: boolea
       const reason = String(item.payload.reason ?? '');
       const depositPaid = Boolean(item.payload.depositPaid);
       const followUpOfId = typeof item.payload.followUpOfId === 'string' ? item.payload.followUpOfId : null;
+      const rawPay = item.payload.pay;
+      const pay = rawPay === 'later' || rawPay === 'deposit' || rawPay === 'full' ? rawPay : undefined;
       await bookAppointmentIdempotent(item.user_id, slotId, reason, item.idempotency_key, {
         depositPaid,
         followUpOfId,
+        pay,
       });
       return;
     }

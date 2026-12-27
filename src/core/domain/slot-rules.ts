@@ -83,7 +83,10 @@ export function planSlots(input: SlotPlanInput, existing: readonly TimeSlot[], n
   if (!input.weekdays.length) return empty('NO_WEEKDAY');
   const start = toMinutes(input.start);
   const end = toMinutes(input.end);
-  if (!isTime(input.start) || !isTime(input.end) || end <= start) return empty('TIME_INVALID');
+  const step = input.duration + (input.gap ?? 0);
+  if (!isTime(input.start) || !isTime(input.end) || end <= start || !Number.isFinite(input.duration) || input.duration <= 0 || !Number.isFinite(step) || step <= 0) {
+    return empty('TIME_INVALID');
+  }
   if (end - start < input.duration) return empty('TOO_SHORT');
   let rest: [number, number] | null = null;
   if (input.rest) {
@@ -93,7 +96,6 @@ export function planSlots(input: SlotPlanInput, existing: readonly TimeSlot[], n
     rest = [rs, re];
   }
 
-  const step = input.duration + (input.gap ?? 0);
   const slots: PlannedSlot[] = [];
   let skippedPast = 0;
   for (let date = input.from; date <= input.to; date = addDays(date, 1)) {

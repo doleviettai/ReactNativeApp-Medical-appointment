@@ -1,15 +1,32 @@
+import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, StyleSheet, View } from 'react-native';
 
+import { env } from '@/core/config/env';
+import { resolveBranchStatus } from '@/core/data/branch-repository';
 import { isValidCoordinates, type Coordinates, type GeocodedPlace } from '@/core/domain/geo-rules';
-import type { Branch } from '@/core/domain/types';
+import { isEmail } from '@/core/domain/profile-rules';
+import type {
+  Branch,
+  BranchDependencies,
+  BranchSuspendAppointmentAction,
+  EntityLifecycleStatus,
+} from '@/core/domain/types';
+import { searchText } from '@/core/utils/format';
 import {
   useAddressSearch,
   useBranchLocationHistory,
   useBranches,
+  useCheckBranchDependencies,
+  useDeleteBranch,
+  useRestoreBranchLocation,
   useReverseGeocode,
   useSaveBranch,
+  useSetBranchStatus,
 } from '@/features/branches/hooks/use-branches';
+import { AdminGpsSettingsCard } from '@/features/branches/ui/admin-gps-settings-card';
+import { BranchBuildingsSection } from '@/features/indoor/ui/branch-buildings-section';
+import { ENTITY_STATUS_LABEL } from '@/features/indoor/ui/indoor-labels';
 import { ERROR_MESSAGE } from '@/shared/i18n/vi';
 import { useOffline } from '@/shared/offline/offline-context';
 import { requestCurrentLocation } from '@/shared/platform/location';
@@ -20,7 +37,7 @@ import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
 import { Checkbox } from '@/shared/ui/checkbox';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
-import { EmptyState, Notice } from '@/shared/ui/feedback';
+import { EmptyState, ErrorState, Notice } from '@/shared/ui/feedback';
 import { Icon } from '@/shared/ui/icon';
 import { InAppRouteMap } from '@/shared/ui/in-app-route-map';
 import { PageHeader } from '@/shared/ui/page-header';
@@ -42,24 +59,50 @@ export default function AdminBranchesScreen() {
   const { user } = useSession();
   const { isOnline } = useOffline();
 
-  const { data: branches, loading } = useBranches({ includeInactive: true });
+  const { data: branches, loading, error: branchesError, reload: reloadBranches } = useBranches({ includeInactive: true });
   const saveMut = useSaveBranch();
+  const setStatusMut = useSetBranchStatus();
+  const checkDepsMut = useCheckBranchDependencies();
+  const deleteMut = useDeleteBranch();
+  const restoreMut = useRestoreBranchLocation();
   const searchMut = useAddressSearch();
   const reverseMut = useReverseGeocode();
 
+  // Filter, search & pagination for the redesigned branch management list
+  const [statusFilter, setStatusFilter] = useState<'all' | EntityLifecycleStatus>('all');
+  const [listSearch, setListSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 6;
+
+  // Suspend & Delete modals with dependency checks
+  const [suspendTarget, setSuspendTarget] = useState<Branch | null>(null);
+  const [suspendDeps, setSuspendDeps] = useState<BranchDependencies | null>(null);
+  const [suspendReason, setSuspendReason] = useState('');
+  const [suspendAction, setSuspendAction] = useState<BranchSuspendAppointmentAction>('keep');
+  const [transferTargetBranchId, setTransferTargetBranchId] = useState('');
+
+  const [deleteTarget, setDeleteTarget] = useState<Branch | null>(null);
+  const [deleteDeps, setDeleteDeps] = useState<BranchDependencies | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+
   const [selectedId, setSelectedId] = useState<string | 'new' | null>(null);
+  const [touched, setTouched] = useState(false);
   const [draft, setDraft] = useState<{
     sourceKey: string;
+    code: string;
     name: string;
     address: string;
+    country: string;
     city: string;
     district: string;
+    description: string;
     latText: string;
     lngText: string;
     phone: string;
     emergencyPhone: string;
     operatingHours: string;
     contactEmail: string;
+    status: EntityLifecycleStatus;
     isActive: boolean;
     reason: string;
   } | null>(null);
@@ -77,7 +120,7 @@ export default function AdminBranchesScreen() {
     return branches.find((b) => b.id === selectedId) ?? branches[0] ?? null;
   }, [branches, selectedId]);
 
-  const { data: history } = useBranchLocationHistory(user?.id, selectedBranch?.id);
+  const { data: history, error: historyError, reload: reloadHistory } = useBranchLocationHistory(user?.id, selectedBranch?.id);
 
   const activeSourceKey =
     selectedId === 'new'
@@ -91,49 +134,62 @@ export default function AdminBranchesScreen() {
     if (selectedId === 'new') {
       return {
         sourceKey: 'new',
+        code: '',
         name: '',
         address: '',
+        country: 'Việt Nam',
         city: '',
         district: '',
+        description: '',
         latText: '',
         lngText: '',
         phone: '',
-        emergencyPhone: '1900 6868',
-        operatingHours: '07:30 - 17:30 (Thứ 2 - Thứ 7)',
+        emergencyPhone: env.clinicPhone,
+        operatingHours: '',
         contactEmail: '',
+        status: 'active' as EntityLifecycleStatus,
         isActive: true,
         reason: '',
       };
     }
     if (selectedBranch) {
+      const st = resolveBranchStatus(selectedBranch);
       return {
         sourceKey: activeSourceKey,
+        code: selectedBranch.code ?? '',
         name: selectedBranch.name,
         address: selectedBranch.address,
+        country: selectedBranch.country ?? 'Việt Nam',
         city: selectedBranch.city,
         district: selectedBranch.district,
+        description: selectedBranch.description ?? '',
         latText: selectedBranch.latitude !== null ? String(selectedBranch.latitude) : '',
         lngText: selectedBranch.longitude !== null ? String(selectedBranch.longitude) : '',
         phone: selectedBranch.phone,
         emergencyPhone: selectedBranch.emergency_phone,
         operatingHours: selectedBranch.operating_hours,
         contactEmail: selectedBranch.contact_email,
-        isActive: selectedBranch.is_active,
+        status: st,
+        isActive: st === 'active',
         reason: '',
       };
     }
     return {
       sourceKey: 'empty',
+      code: '',
       name: '',
       address: '',
+      country: 'Việt Nam',
       city: '',
       district: '',
+      description: '',
       latText: '',
       lngText: '',
       phone: '',
       emergencyPhone: '',
       operatingHours: '',
       contactEmail: '',
+      status: 'active' as EntityLifecycleStatus,
       isActive: true,
       reason: '',
     };
@@ -143,35 +199,144 @@ export default function AdminBranchesScreen() {
     setDraft({ ...form, ...patch, sourceKey: activeSourceKey });
   };
 
+  const code = form.code;
   const name = form.name;
   const address = form.address;
+  const country = form.country;
   const city = form.city;
   const district = form.district;
+  const description = form.description;
   const latText = form.latText;
   const lngText = form.lngText;
   const phone = form.phone;
   const emergencyPhone = form.emergencyPhone;
   const operatingHours = form.operatingHours;
   const contactEmail = form.contactEmail;
-  const isActive = form.isActive;
+  const branchStatus = form.status;
+  const isActive = form.status === 'active';
   const reason = form.reason;
 
+  const setCode = (v: string) => patchForm({ code: v });
   const setName = (v: string) => patchForm({ name: v });
   const setAddress = (v: string) => patchForm({ address: v });
+  const setCountry = (v: string) => patchForm({ country: v });
   const setCity = (v: string) => patchForm({ city: v });
   const setDistrict = (v: string) => patchForm({ district: v });
+  const setDescription = (v: string) => patchForm({ description: v });
   const setLatText = (v: string) => patchForm({ latText: v });
   const setLngText = (v: string) => patchForm({ lngText: v });
   const setPhone = (v: string) => patchForm({ phone: v });
   const setEmergencyPhone = (v: string) => patchForm({ emergencyPhone: v });
   const setOperatingHours = (v: string) => patchForm({ operatingHours: v });
   const setContactEmail = (v: string) => patchForm({ contactEmail: v });
-  const setIsActive = (v: boolean) => patchForm({ isActive: v });
+  const setBranchStatus = (st: EntityLifecycleStatus) => patchForm({ status: st, isActive: st === 'active' });
+  const setIsActive = (v: boolean) => patchForm({ status: v ? 'active' : 'inactive', isActive: v });
   const setReason = (v: string) => patchForm({ reason: v });
+
+  const filteredBranches = useMemo(() => {
+    const q = searchText(listSearch);
+    return (branches ?? []).filter((b) => {
+      const st = resolveBranchStatus(b);
+      if (st === 'deleted') return false;
+      if (statusFilter !== 'all' && st !== statusFilter) return false;
+      if (q && !searchText(`${b.name} ${b.code ?? ''} ${b.address} ${b.district} ${b.city}`).includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [branches, statusFilter, listSearch]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredBranches.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedBranches = useMemo(
+    () => filteredBranches.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filteredBranches, safePage],
+  );
+
+  const openSuspendModal = async (b: Branch) => {
+    if (!user) return;
+    setSuspendTarget(b);
+    setSuspendDeps(null);
+    setSuspendReason('');
+    setSuspendAction('keep');
+    const otherActive = (branches ?? []).find((x) => x.id !== b.id && resolveBranchStatus(x) === 'active');
+    setTransferTargetBranchId(otherActive?.id ?? '');
+    const res = await checkDepsMut.run(user.id, b.id);
+    if (res.ok) setSuspendDeps(res.value);
+    else {
+      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+      setSuspendTarget(null);
+    }
+  };
+
+  const handleConfirmSuspend = async () => {
+    if (!user || !suspendTarget) return;
+    const res = await setStatusMut.run(user.id, suspendTarget.id, 'inactive', {
+      reason: suspendReason.trim() || 'Tạm ngưng chi nhánh',
+      appointmentAction: suspendAction,
+      targetBranchId: suspendAction === 'transfer' ? transferTargetBranchId : null,
+    });
+    if (!res.ok) {
+      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+      return;
+    }
+    toast({
+      tone: 'success',
+      title: `Đã tạm ngưng chi nhánh "${suspendTarget.name}"`,
+      description:
+        res.value.affectedAppointments > 0
+          ? `Đã xử lý ${res.value.affectedAppointments} lịch hẹn tương lai theo phương án đã chọn.`
+          : 'Không có lịch hẹn tương lai bị ảnh hưởng.',
+    });
+    setSuspendTarget(null);
+    reloadBranches();
+  };
+
+  const handleQuickStatusChange = async (b: Branch, nextStatus: EntityLifecycleStatus, reasonText: string) => {
+    if (!user) return;
+    const res = await setStatusMut.run(user.id, b.id, nextStatus, { reason: reasonText, appointmentAction: 'keep' });
+    if (!res.ok) {
+      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+      return;
+    }
+    reloadBranches();
+    toast({ tone: 'success', title: `Đã chuyển "${b.name}" sang ${ENTITY_STATUS_LABEL[nextStatus].label}` });
+  };
+
+  const openDeleteModal = async (b: Branch) => {
+    if (!user) return;
+    setDeleteTarget(b);
+    setDeleteDeps(null);
+    setDeleteReason('');
+    const res = await checkDepsMut.run(user.id, b.id);
+    if (res.ok) setDeleteDeps(res.value);
+    else {
+      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+      setDeleteTarget(null);
+    }
+  };
+
+  const handleConfirmDelete = async (mode: 'hard' | 'soft') => {
+    if (!user || !deleteTarget) return;
+    const res = await deleteMut.run(user.id, deleteTarget.id, mode, deleteReason);
+    if (!res.ok) {
+      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+      return;
+    }
+    toast({
+      tone: 'success',
+      title: mode === 'hard' ? 'Đã xóa vĩnh viễn chi nhánh trống' : 'Đã xóa mềm chi nhánh',
+      description: 'Lịch sử khám và dữ liệu liên quan vẫn được bảo toàn.',
+    });
+    if (selectedBranch?.id === deleteTarget.id) setSelectedId(null);
+    setDeleteTarget(null);
+    reloadBranches();
+  };
 
   const loadBranchIntoForm = (branch: Branch) => {
     setSelectedId(branch.id);
     setDraft(null);
+    setTouched(false);
     setSearchResults([]);
     setSearchError(null);
     setFocusSeq((s) => s + 1);
@@ -180,6 +345,7 @@ export default function AdminBranchesScreen() {
   const startCreateNew = () => {
     setSelectedId('new');
     setDraft(null);
+    setTouched(false);
     setSearchResults([]);
     setSearchError(null);
     setFocusSeq((s) => s + 1);
@@ -187,12 +353,48 @@ export default function AdminBranchesScreen() {
 
   const focusKey = `${activeSourceKey}#${focusSeq}`;
 
-  const parsedCoords: Coordinates | null = useMemo(() => {
-    const lat = Number(latText.trim());
-    const lng = Number(lngText.trim());
-    if (!latText.trim() || !lngText.trim()) return null;
-    return isValidCoordinates(lat, lng) ? { latitude: lat, longitude: lng } : null;
+  const parseCoordNumber = (raw: string): number | null => {
+    const cleaned = raw.trim().replace(',', '.');
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : Number.NaN;
+  };
+
+  const coordValidation = useMemo(() => {
+    const lat = parseCoordNumber(latText);
+    const lng = parseCoordNumber(lngText);
+    let latError: string | undefined;
+    let lngError: string | undefined;
+
+    if (lat === null) latError = 'Vui lòng nhập vĩ độ (Latitude).';
+    else if (Number.isNaN(lat)) latError = 'Vĩ độ phải là số hợp lệ (VD: 16.054407).';
+    else if (lat < -90 || lat > 90) latError = 'Vĩ độ phải nằm trong khoảng -90 đến 90.';
+
+    if (lng === null) lngError = 'Vui lòng nhập kinh độ (Longitude).';
+    else if (Number.isNaN(lng)) lngError = 'Kinh độ phải là số hợp lệ (VD: 108.202167).';
+    else if (lng < -180 || lng > 180) lngError = 'Kinh độ phải nằm trong khoảng -180 đến 180.';
+
+    if (!latError && !lngError && lat !== null && lng !== null && !isValidCoordinates(lat, lng)) {
+      latError = 'Tọa độ (0, 0) không hợp lệ.';
+      lngError = 'Tọa độ (0, 0) không hợp lệ.';
+    }
+
+    const coords: Coordinates | null =
+      !latError && !lngError && lat !== null && lng !== null ? { latitude: lat, longitude: lng } : null;
+    return { coords, latError, lngError };
   }, [latText, lngText]);
+
+  const parsedCoords: Coordinates | null = coordValidation.coords;
+
+  const duplicateCodeError = useMemo(() => {
+    const normalized = code.trim().toUpperCase();
+    if (!normalized || !branches) return undefined;
+    const currentId = selectedId === 'new' ? undefined : selectedBranch?.id;
+    const exists = branches.some((b) => b.id !== currentId && (b.code ?? '').trim().toUpperCase() === normalized);
+    return exists ? `Mã cơ sở "${normalized}" đã tồn tại ở chi nhánh khác.` : undefined;
+  }, [code, branches, selectedId, selectedBranch?.id]);
+
+  const emailError = contactEmail.trim() && !isEmail(contactEmail.trim()) ? 'Email chi nhánh không đúng định dạng.' : undefined;
 
   const handlePinChange = (coords: Coordinates) => {
     patchForm({ latText: String(coords.latitude), lngText: String(coords.longitude) });
@@ -303,6 +505,7 @@ export default function AdminBranchesScreen() {
   };
 
   const validateBeforeConfirm = () => {
+    setTouched(true);
     if (!user || user.role !== 'admin') {
       toast({ tone: 'error', ...ERROR_MESSAGE.FORBIDDEN });
       return;
@@ -311,11 +514,19 @@ export default function AdminBranchesScreen() {
       toast({ tone: 'error', title: 'Thiếu thông tin bắt buộc', description: 'Vui lòng nhập tên chi nhánh và địa chỉ phòng khám.' });
       return;
     }
+    if (duplicateCodeError) {
+      toast({ tone: 'error', title: 'Trùng mã cơ sở', description: duplicateCodeError });
+      return;
+    }
+    if (emailError) {
+      toast({ tone: 'error', title: 'Email không hợp lệ', description: emailError });
+      return;
+    }
     if (!parsedCoords) {
       toast({
         tone: 'error',
         title: 'Tọa độ không hợp lệ',
-        description: 'Vui lòng chọn vị trí trên bản đồ hoặc nhập vĩ độ (-90..90), kinh độ (-180..180) hợp lệ.',
+        description: coordValidation.latError || coordValidation.lngError || 'Vui lòng chọn vị trí trên bản đồ hoặc nhập vĩ độ (-90..90), kinh độ (-180..180) hợp lệ.',
       });
       return;
     }
@@ -323,25 +534,39 @@ export default function AdminBranchesScreen() {
   };
 
   const handleConfirmSave = async () => {
-    if (!user || !parsedCoords) return;
+    if (!user || !parsedCoords || saveMut.busy) return;
     setConfirmOpen(false);
     const res = await saveMut.run(user.id, {
       id: selectedId === 'new' ? undefined : (selectedBranch?.id ?? undefined),
+      code,
       name,
       address,
+      country,
       city,
       district,
+      description,
       latitude: parsedCoords.latitude,
       longitude: parsedCoords.longitude,
       phone,
       emergency_phone: emergencyPhone,
       operating_hours: operatingHours,
       contact_email: contactEmail,
-      is_active: isActive,
+      status: branchStatus,
+      is_active: branchStatus === 'active',
+      expected_location_version: selectedId === 'new' ? undefined : selectedBranch?.location_version,
       reason,
     });
 
     if (!res.ok) {
+      if (res.code === 'CONFLICT') {
+        toast({
+          tone: 'error',
+          title: 'Xung đột phiên bản chi nhánh',
+          description: 'Quản trị viên khác vừa cập nhật chi nhánh này. Hãy tải lại trước khi lưu để không ghi đè dữ liệu mới.',
+        });
+        reloadBranches();
+        return;
+      }
       toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
       return;
     }
@@ -374,22 +599,72 @@ export default function AdminBranchesScreen() {
         action={<Button title="Thêm chi nhánh" icon="add-circle-outline" size="sm" onPress={startCreateNew} />}
       />
 
-      {/* Branch Selector List */}
+      {/* Branch Management Table / Card List with Filters, Search & Pagination */}
       <Card style={styles.gap}>
-        <ThemedText type="heading">Danh sách chi nhánh ({branches?.length ?? 0})</ThemedText>
-        {loading && !branches ? (
+        <View style={styles.rowBetween}>
+          <ThemedText type="heading">Quản lý chi nhánh ({filteredBranches.length} / {branches?.length ?? 0})</ThemedText>
+        </View>
+
+        <TextField
+          icon="search-outline"
+          label="Tìm chi nhánh theo tên, mã, địa chỉ, quận/thành phố"
+          value={listSearch}
+          onChangeText={(v) => {
+            setListSearch(v);
+            setPage(1);
+          }}
+          placeholder="VD: Quận 1, DN-01, Nguyễn Trãi…"
+        />
+
+        <View style={styles.wrap}>
+          {(
+            [
+              ['all', 'Tất cả'],
+              ['active', 'Đang hoạt động'],
+              ['inactive', 'Tạm ngưng'],
+              ['draft', 'Bản nháp'],
+              ['archived', 'Đã lưu trữ'],
+            ] as ['all' | EntityLifecycleStatus, string][]
+          ).map(([id, label]) => (
+            <Pressable
+              key={id}
+              accessibilityRole="button"
+              onPress={() => {
+                setStatusFilter(id);
+                setPage(1);
+              }}
+              style={[
+                styles.filterChip,
+                {
+                  backgroundColor: statusFilter === id ? theme.primary : theme.backgroundElement,
+                  borderColor: statusFilter === id ? theme.primary : theme.border,
+                },
+              ]}>
+              <ThemedText type="caption" style={{ color: statusFilter === id ? '#FFFFFF' : theme.text, fontWeight: '700' }}>
+                {label}
+              </ThemedText>
+            </Pressable>
+          ))}
+        </View>
+
+        {branchesError ? (
+          <ErrorState
+            description="Không tải được danh sách chi nhánh từ Supabase. Kiểm tra kết nối mạng, cấu hình biến môi trường hoặc quyền RLS rồi thử lại."
+            onRetry={reloadBranches}
+          />
+        ) : loading && !branches ? (
           <ActivityIndicator color={theme.primary} />
-        ) : (branches ?? []).length === 0 ? (
-          <EmptyState icon="business-outline" title="Chưa có chi nhánh nào" description="Nhấn Thêm chi nhánh để khởi tạo." />
+        ) : pagedBranches.length === 0 ? (
+          <EmptyState icon="business-outline" title="Không có chi nhánh phù hợp" description="Thử đổi bộ lọc hoặc nhấn Thêm chi nhánh." />
         ) : (
           <View style={styles.branchList}>
-            {(branches ?? []).map((b) => {
+            {pagedBranches.map((b) => {
               const active = selectedId !== 'new' && selectedBranch?.id === b.id;
+              const st = resolveBranchStatus(b);
+              const badge = ENTITY_STATUS_LABEL[st];
               return (
-                <Pressable
+                <View
                   key={b.id}
-                  accessibilityRole="button"
-                  onPress={() => loadBranchIntoForm(b)}
                   style={[
                     styles.branchItem,
                     {
@@ -397,29 +672,83 @@ export default function AdminBranchesScreen() {
                       backgroundColor: active ? theme.primarySoft : theme.surface,
                     },
                   ]}>
-                  <View style={styles.flex}>
-                    <View style={styles.rowBetween}>
-                      <ThemedText type="smallBold">{b.name}</ThemedText>
-                      <ThemedText type="caption" themeColor={b.is_active ? 'primary' : 'textTertiary'}>
-                        v{b.location_version} · {b.is_active ? 'Đang hoạt động' : 'Tạm ngưng'}
+                  <View style={styles.rowBetween}>
+                    <View style={styles.flex}>
+                      <ThemedText type="smallBold">
+                        {b.name} {b.code ? `(${b.code})` : ''}
+                      </ThemedText>
+                      <ThemedText type="caption" themeColor="textSecondary">
+                        {b.address}
                       </ThemedText>
                     </View>
-                    <ThemedText type="caption" themeColor="textSecondary">
-                      {b.address}
-                    </ThemedText>
-                    <ThemedText type="caption" themeColor="textTertiary">
-                      {[b.district, b.city].filter(Boolean).join(', ')} · Tọa độ:{' '}
-                      {b.latitude !== null && b.longitude !== null
-                        ? `${b.latitude.toFixed(6)}, ${b.longitude.toFixed(6)}`
-                        : 'Chưa thiết lập'}
-                    </ThemedText>
+                    <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
+                      <ThemedText type="caption" style={{ color: badge.color, fontWeight: '700' }}>
+                        {badge.label} · v{b.location_version}
+                      </ThemedText>
+                    </View>
                   </View>
-                </Pressable>
+                  <ThemedText type="caption" themeColor="textTertiary">
+                    GPS:{' '}
+                    {b.latitude !== null && b.longitude !== null
+                      ? `${b.latitude.toFixed(6)}, ${b.longitude.toFixed(6)}`
+                      : 'Chưa thiết lập'}{' '}
+                    · Cập nhật: {fmtDateTime(b.updated_at)}
+                  </ThemedText>
+                  <View style={styles.wrap}>
+                    <Button title="Xem / Sửa" size="sm" variant={active ? 'primary' : 'secondary'} onPress={() => loadBranchIntoForm(b)} />
+                    <Button
+                      title="Bản đồ nội viện"
+                      size="sm"
+                      variant="secondary"
+                      icon="map-outline"
+                      onPress={() => router.push('/admin/indoor-maps')}
+                    />
+                    {st === 'active' ? (
+                      <Button title="Tạm ngưng" size="sm" variant="secondary" onPress={() => void openSuspendModal(b)} />
+                    ) : (
+                      <Button
+                        title={st === 'archived' ? 'Khôi phục' : 'Kích hoạt'}
+                        size="sm"
+                        variant="secondary"
+                        loading={setStatusMut.busy}
+                        onPress={() => void handleQuickStatusChange(b, 'active', 'Kích hoạt lại chi nhánh')}
+                      />
+                    )}
+                    {st !== 'archived' ? (
+                      <Button
+                        title="Lưu trữ"
+                        size="sm"
+                        variant="secondary"
+                        loading={setStatusMut.busy}
+                        onPress={() => void handleQuickStatusChange(b, 'archived', 'Lưu trữ chi nhánh')}
+                      />
+                    ) : null}
+                    <Button title="Xóa" size="sm" variant="danger" onPress={() => void openDeleteModal(b)} />
+                  </View>
+                </View>
               );
             })}
+            {totalPages > 1 ? (
+              <View style={styles.rowBetween}>
+                <Button title="Trang trước" size="sm" variant="secondary" disabled={safePage <= 1} onPress={() => setPage(safePage - 1)} />
+                <ThemedText type="caption" themeColor="textSecondary">
+                  Trang {safePage} / {totalPages}
+                </ThemedText>
+                <Button title="Trang sau" size="sm" variant="secondary" disabled={safePage >= totalPages} onPress={() => setPage(safePage + 1)} />
+              </View>
+            ) : null}
           </View>
         )}
       </Card>
+
+      {/* Nested Building Management inside Selected Branch Detail (Section III.4) */}
+      {selectedBranch && selectedId !== 'new' ? (
+        <BranchBuildingsSection
+          adminId={user.id}
+          branchId={selectedBranch.id}
+          branchName={selectedBranch.name}
+        />
+      ) : null}
 
       {/* Search Address & Interactive Pin Map */}
       <Card style={styles.gap}>
@@ -526,14 +855,37 @@ export default function AdminBranchesScreen() {
       {/* Branch Details & Coordinates Form */}
       <Card style={styles.gap}>
         <ThemedText type="heading">Thông tin chi nhánh & Tọa độ chính xác</ThemedText>
-        <TextField label="Tên phòng khám / chi nhánh *" value={name} onChangeText={setName} placeholder="VD: ClinicCare Đà Nẵng" />
+        <View style={styles.twoCol}>
+          <View style={styles.flex}>
+            <TextField
+              label="Tên phòng khám / chi nhánh *"
+              value={name}
+              onChangeText={setName}
+              placeholder="VD: ClinicCare Đà Nẵng"
+              error={touched && !name.trim() ? 'Nhập tên phòng khám / chi nhánh.' : undefined}
+            />
+          </View>
+          <View style={{ width: 130 }}>
+            <TextField
+              label="Mã cơ sở"
+              value={code}
+              onChangeText={setCode}
+              placeholder="VD: DN-01"
+              autoCapitalize="characters"
+              error={touched ? duplicateCodeError : undefined}
+            />
+          </View>
+        </View>
         <TextField
           label="Địa chỉ chi tiết *"
           value={address}
           onChangeText={setAddress}
           placeholder="Số nhà, tên đường, phường/xã, quận/huyện, tỉnh/thành phố"
           multiline
+          error={touched && !address.trim() ? 'Nhập địa chỉ chi tiết của phòng khám.' : undefined}
         />
+        <TextField label="Quốc gia" value={country} onChangeText={setCountry} placeholder="Việt Nam" />
+        <TextField label="Mô tả cơ sở" value={description} onChangeText={setDescription} placeholder="Mô tả chuyên khoa trọng điểm, tiện ích…" multiline />
         <View style={styles.twoCol}>
           <View style={styles.flex}>
             <TextField label="Tỉnh / Thành phố" value={city} onChangeText={setCity} placeholder="VD: Đà Nẵng" />
@@ -550,6 +902,7 @@ export default function AdminBranchesScreen() {
               onChangeText={setLatText}
               placeholder="16.054407"
               keyboardType="numeric"
+              error={touched ? coordValidation.latError : undefined}
             />
           </View>
           <View style={styles.flex}>
@@ -559,6 +912,7 @@ export default function AdminBranchesScreen() {
               onChangeText={setLngText}
               placeholder="108.202167"
               keyboardType="numeric"
+              error={touched ? coordValidation.lngError : undefined}
             />
           </View>
         </View>
@@ -589,6 +943,7 @@ export default function AdminBranchesScreen() {
           placeholder="danang@cliniccare.vn"
           keyboardType="email-address"
           autoCapitalize="none"
+          error={touched ? emailError : undefined}
         />
         <TextField
           label="Lý do thay đổi vị trí (lưu vào lịch sử kiểm toán)"
@@ -596,24 +951,65 @@ export default function AdminBranchesScreen() {
           onChangeText={setReason}
           placeholder="VD: Chuyển trụ sở sang Đà Nẵng"
         />
+        <ThemedText type="smallBold">Trạng thái vòng đời chi nhánh</ThemedText>
+        <View style={styles.wrap}>
+          {(['draft', 'active', 'inactive', 'archived'] as EntityLifecycleStatus[]).map((st) => (
+            <Pressable
+              key={st}
+              accessibilityRole="button"
+              onPress={() => setBranchStatus(st)}
+              style={[
+                styles.filterChip,
+                {
+                  backgroundColor: branchStatus === st ? theme.primary : theme.backgroundElement,
+                  borderColor: branchStatus === st ? theme.primary : theme.border,
+                },
+              ]}>
+              <ThemedText type="caption" style={{ color: branchStatus === st ? '#FFFFFF' : theme.text, fontWeight: '700' }}>
+                {ENTITY_STATUS_LABEL[st].label}
+              </ThemedText>
+            </Pressable>
+          ))}
+        </View>
         <Checkbox
           checked={isActive}
           onChange={setIsActive}
-          label="Chi nhánh đang hoạt động (hiển thị với Bệnh nhân và Bác sĩ)"
+          label="Chi nhánh đang hoạt động (cho phép đặt lịch, QR và bản đồ nội viện công khai)"
         />
 
-        <Button
-          title={selectedId === 'new' ? 'Lưu chi nhánh mới' : 'Lưu & Đồng bộ vị trí toàn hệ thống'}
-          icon="save-outline"
-          loading={saveMut.busy}
-          onPress={validateBeforeConfirm}
-        />
+        <View style={styles.wrap}>
+          <Button
+            title={selectedId === 'new' ? 'Lưu chi nhánh mới' : 'Lưu & Đồng bộ vị trí toàn hệ thống'}
+            icon="save-outline"
+            loading={saveMut.busy}
+            onPress={validateBeforeConfirm}
+          />
+          {draft ? (
+            <Button
+              title="Hủy thay đổi"
+              variant="secondary"
+              onPress={() => {
+                setDraft(null);
+                setFocusSeq((s) => s + 1);
+                toast({ tone: 'info', title: 'Đã hủy các thay đổi chưa lưu' });
+              }}
+            />
+          ) : null}
+        </View>
       </Card>
+
+      {/* Admin GPS Business Settings */}
+      <AdminGpsSettingsCard adminId={user.id} />
 
       {/* Immutable Audit History */}
       <Card style={styles.gap}>
         <ThemedText type="heading">Lịch sử thay đổi vị trí ({history?.length ?? 0})</ThemedText>
-        {(history ?? []).length === 0 ? (
+        {historyError ? (
+          <ErrorState
+            description="Không tải được lịch sử thay đổi vị trí từ Supabase. Thử tải lại sau khi kiểm tra kết nối."
+            onRetry={reloadHistory}
+          />
+        ) : (history ?? []).length === 0 ? (
           <ThemedText type="small" themeColor="textSecondary">
             Chưa có thay đổi vị trí nào được ghi nhận cho chi nhánh này.
           </ThemedText>
@@ -644,6 +1040,28 @@ export default function AdminBranchesScreen() {
                     Lý do: {h.reason}
                   </ThemedText>
                 ) : null}
+                <View style={styles.wrap}>
+                  <Button
+                    title={`Khôi phục về v${h.new_version}`}
+                    icon="refresh-outline"
+                    size="sm"
+                    variant="secondary"
+                    loading={restoreMut.busy}
+                    onPress={async () => {
+                      const res = await restoreMut.run(user.id, h.id, `Khôi phục vị trí từ phiên bản v${h.new_version}`);
+                      if (!res.ok) {
+                        toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+                        return;
+                      }
+                      loadBranchIntoForm(res.value);
+                      toast({
+                        tone: 'success',
+                        title: `Đã khôi phục vị trí v${h.new_version}`,
+                        description: `Phiên bản mới v${res.value.location_version} đã đồng bộ toàn hệ thống.`,
+                      });
+                    }}
+                  />
+                </View>
               </View>
             ))}
           </View>
@@ -662,6 +1080,160 @@ export default function AdminBranchesScreen() {
         onClose={() => setConfirmOpen(false)}
         onConfirm={handleConfirmSave}
       />
+
+      {/* Safe Suspend Branch Modal (handles future appointments without auto-cancelling) */}
+      <Modal visible={suspendTarget !== null} transparent animationType="fade" onRequestClose={() => setSuspendTarget(null)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setSuspendTarget(null)}>
+          <Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={() => undefined}>
+            <ThemedText type="heading">Tạm ngưng chi nhánh: {suspendTarget?.name}</ThemedText>
+            <TextField
+              label="Lý do tạm ngưng"
+              value={suspendReason}
+              onChangeText={setSuspendReason}
+              placeholder="VD: Bảo trì hệ thống điện / cải tạo cơ sở"
+            />
+            {suspendDeps ? (
+              suspendDeps.futureAppointments > 0 ? (
+                <>
+                  <Notice tone="warning">
+                    Chi nhánh đang có {suspendDeps.futureAppointments} lịch hẹn tương lai. Hệ thống KHÔNG tự động hủy lịch bệnh nhân — vui lòng chọn phương án xử lý:
+                  </Notice>
+                  <View style={styles.wrap}>
+                    {(
+                      [
+                        ['keep', 'Giữ lịch hiện tại'],
+                        ['notify', 'Thông báo bệnh nhân'],
+                        ['transfer', 'Chuyển sang chi nhánh khác'],
+                        ['cancel', 'Hủy lịch có xác nhận'],
+                      ] as [BranchSuspendAppointmentAction, string][]
+                    ).map(([id, label]) => (
+                      <Pressable
+                        key={id}
+                        accessibilityRole="button"
+                        onPress={() => setSuspendAction(id)}
+                        style={[
+                          styles.filterChip,
+                          {
+                            backgroundColor: suspendAction === id ? theme.primary : theme.backgroundElement,
+                            borderColor: suspendAction === id ? theme.primary : theme.border,
+                          },
+                        ]}>
+                        <ThemedText type="caption" style={{ color: suspendAction === id ? '#FFFFFF' : theme.text, fontWeight: '700' }}>
+                          {label}
+                        </ThemedText>
+                      </Pressable>
+                    ))}
+                  </View>
+                  {suspendAction === 'transfer' ? (
+                    <View style={styles.gap}>
+                      <ThemedText type="caption" themeColor="textSecondary">Chọn chi nhánh đích đang hoạt động:</ThemedText>
+                      <View style={styles.wrap}>
+                        {(branches ?? [])
+                          .filter((x) => x.id !== suspendTarget?.id && resolveBranchStatus(x) === 'active')
+                          .map((x) => (
+                            <Pressable
+                              key={x.id}
+                              accessibilityRole="button"
+                              onPress={() => setTransferTargetBranchId(x.id)}
+                              style={[
+                                styles.filterChip,
+                                {
+                                  backgroundColor: transferTargetBranchId === x.id ? theme.primary : theme.backgroundElement,
+                                  borderColor: theme.border,
+                                },
+                              ]}>
+                              <ThemedText type="caption" style={{ color: transferTargetBranchId === x.id ? '#FFFFFF' : theme.text }}>
+                                {x.name}
+                              </ThemedText>
+                            </Pressable>
+                          ))}
+                      </View>
+                    </View>
+                  ) : null}
+                </>
+              ) : (
+                <Notice tone="info">Chi nhánh không có lịch hẹn tương lai. Dữ liệu lịch sử vẫn được giữ nguyên khi tạm ngưng.</Notice>
+              )
+            ) : (
+              <ThemedText type="caption" themeColor="textSecondary">Đang kiểm tra lịch hẹn tương lai…</ThemedText>
+            )}
+            <View style={styles.wrap}>
+              <Button
+                title="Xác nhận tạm ngưng"
+                size="sm"
+                variant="danger"
+                loading={setStatusMut.busy}
+                disabled={!suspendDeps || (suspendAction === 'transfer' && !transferTargetBranchId)}
+                onPress={() => void handleConfirmSuspend()}
+              />
+              <Button title="Hủy" size="sm" variant="secondary" onPress={() => setSuspendTarget(null)} />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Safe Delete Branch Modal (Dependency Check Guard) */}
+      <Modal visible={deleteTarget !== null} transparent animationType="fade" onRequestClose={() => setDeleteTarget(null)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setDeleteTarget(null)}>
+          <Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={() => undefined}>
+            <ThemedText type="heading">Kiểm tra phụ thuộc trước khi xóa</ThemedText>
+            <ThemedText type="smallBold">{deleteTarget?.name}</ThemedText>
+            {deleteDeps ? (
+              <>
+                <View style={[styles.depBox, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
+                  <ThemedText type="caption">• Tòa nhà: {deleteDeps.buildings} · Tầng: {deleteDeps.floors} · Phòng: {deleteDeps.rooms}</ThemedText>
+                  <ThemedText type="caption">• Bác sĩ phân công: {deleteDeps.doctors}</ThemedText>
+                  <ThemedText type="caption">• Lịch hẹn: {deleteDeps.appointments} (tương lai: {deleteDeps.futureAppointments})</ThemedText>
+                  <ThemedText type="caption">• Hồ sơ khám / đơn thuốc: {deleteDeps.prescriptions}</ThemedText>
+                  <ThemedText type="caption">• Mã QR đang hoạt động: {deleteDeps.qrs} · Bản đồ xuất bản: {deleteDeps.publishedMaps}</ThemedText>
+                </View>
+                {!deleteDeps.canHardDelete ? (
+                  <Notice tone="warning">
+                    Chi nhánh đang có dữ liệu phụ thuộc — KHÔNG cho phép xóa cứng. Đề xuất Tạm ngưng hoặc Lưu trữ để bảo toàn lịch sử.
+                  </Notice>
+                ) : (
+                  <Notice tone="info">Chi nhánh chưa có dữ liệu phụ thuộc, đủ điều kiện xóa vĩnh viễn.</Notice>
+                )}
+                <TextField label="Lý do xóa" value={deleteReason} onChangeText={setDeleteReason} placeholder="Nhập lý do kiểm toán…" />
+                <View style={styles.wrap}>
+                  {deleteTarget ? (
+                    <Button
+                      title="Lưu trữ thay vì xóa"
+                      size="sm"
+                      variant="secondary"
+                      onPress={async () => {
+                        await handleQuickStatusChange(deleteTarget, 'archived', 'Lưu trữ thay vì xóa');
+                        setDeleteTarget(null);
+                      }}
+                    />
+                  ) : null}
+                  {deleteDeps.canSoftDelete ? (
+                    <Button
+                      title="Xóa mềm (giữ lịch sử)"
+                      size="sm"
+                      variant="secondary"
+                      loading={deleteMut.busy}
+                      onPress={() => void handleConfirmDelete('soft')}
+                    />
+                  ) : null}
+                  {deleteDeps.canHardDelete ? (
+                    <Button
+                      title="Xóa vĩnh viễn"
+                      size="sm"
+                      variant="danger"
+                      loading={deleteMut.busy}
+                      onPress={() => void handleConfirmDelete('hard')}
+                    />
+                  ) : null}
+                  <Button title="Đóng" size="sm" variant="secondary" onPress={() => setDeleteTarget(null)} />
+                </View>
+              </>
+            ) : (
+              <ThemedText type="caption" themeColor="textSecondary">Đang kiểm tra dữ liệu phụ thuộc…</ThemedText>
+            )}
+          </Pressable>
+        </Pressable>
+      </Modal>
     </Screen>
   );
 }
@@ -707,5 +1279,37 @@ const styles = StyleSheet.create({
     borderRadius: Radius.sm,
     borderWidth: 1,
     gap: 3,
+  },
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+  },
+  statusBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: Radius.full,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    padding: Spacing.lg,
+  },
+  modalCard: {
+    borderRadius: Radius.lg,
+    borderWidth: 1,
+    padding: Spacing.lg,
+    gap: Spacing.md,
+    maxWidth: 540,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  depBox: {
+    padding: Spacing.sm,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    gap: 4,
   },
 });

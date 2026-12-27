@@ -39,9 +39,19 @@ export interface FloorPlan2DProps {
   /** Admin editor mode enables node/edge visualization, selection, and tap-to-place. */
   editorMode?: boolean;
   selectedObjectId?: string | null;
+  selectedObjectIds?: ReadonlySet<string>;
   selectedNodeId?: string | null;
   selectedEdgeId?: string | null;
   connectFromNodeId?: string | null;
+  /** Grid & measurement display options */
+  gridSizeMeters?: number;
+  showGrid?: boolean;
+  showRuler?: boolean;
+  snapEnabled?: boolean;
+  /** 2-point blueprint calibration mode */
+  calibrationMode?: boolean;
+  calibrationPoints?: readonly { xPx: number; yPx: number }[];
+  onCalibrationTap?: (xPx: number, yPx: number) => void;
   onSelectObject?: (obj: IndoorMapObject) => void;
   onSelectNode?: (node: IndoorNavNode) => void;
   onSelectEdge?: (edge: IndoorNavEdge) => void;
@@ -70,9 +80,17 @@ export function FloorPlan2D({
   destinationRoomId = null,
   editorMode = false,
   selectedObjectId = null,
+  selectedObjectIds,
   selectedNodeId = null,
   selectedEdgeId = null,
   connectFromNodeId = null,
+  gridSizeMeters,
+  showGrid = true,
+  showRuler = false,
+  snapEnabled = true,
+  calibrationMode = false,
+  calibrationPoints = [],
+  onCalibrationTap,
   onSelectObject,
   onSelectNode,
   onSelectEdge,
@@ -194,11 +212,20 @@ export function FloorPlan2D({
     const d = dragRef.current;
     dragRef.current = null;
     if (!d || d.moved) return;
+    if (calibrationMode && onCalibrationTap) {
+      const localX = Math.round((e.nativeEvent.locationX - offsetX) * 10) / 10;
+      const localY = Math.round((e.nativeEvent.locationY - offsetY) * 10) / 10;
+      onCalibrationTap(localX, localY);
+      return;
+    }
     if (editorMode && onCanvasTap) {
       const localX = e.nativeEvent.locationX;
       const localY = e.nativeEvent.locationY;
-      const mx = Math.round(((localX - offsetX) / pxPerMeter) * 2) / 2;
-      const my = Math.round(((localY - offsetY) / pxPerMeter) * 2) / 2;
+      const step = snapEnabled ? Math.max(0.25, gridSizeMeters ?? floor.grid_size_meters ?? 0.5) : 0.1;
+      const rawX = (localX - offsetX) / pxPerMeter;
+      const rawY = (localY - offsetY) / pxPerMeter;
+      const mx = Math.round(Math.round(rawX / step) * step * 100) / 100;
+      const my = Math.round(Math.round(rawY / step) * step * 100) / 100;
       if (mx >= 0 && mx <= floor.width_meters && my >= 0 && my <= floor.height_meters) {
         onCanvasTap(mx, my);
       }
@@ -228,10 +255,10 @@ export function FloorPlan2D({
 
   const accent = floorAccentColor(floor.floor_number);
 
-  // Layer order: corridors first, then rooms/amenities, then walls/restricted
+  // Layer order: corridors/outdoor walkways first, then rooms/amenities, then walls/restricted
   const sortedObjects = useMemo(() => {
     const order = (t: IndoorMapObject['object_type']) =>
-      t === 'corridor' ? 0 : t === 'waiting_area' ? 1 : t === 'wall' ? 3 : 2;
+      t === 'corridor' || t === 'outdoor_walkway' ? 0 : t === 'waiting_area' ? 1 : t === 'wall' ? 3 : 2;
     return [...floorObjects].sort((a, b) => order(a.object_type) - order(b.object_type));
   }, [floorObjects]);
 
@@ -274,25 +301,77 @@ export function FloorPlan2D({
             />
           ) : null}
 
-          {/* Subtle Meter Grid (every 5 meters) */}
-          {Array.from({ length: Math.floor(floor.width_meters / 5) + 1 }, (_, i) => i * 5).map((m) => (
+          {/* Configurable Meter Grid */}
+          {showGrid ? (() => {
+            const gStep = Math.max(1, gridSizeMeters ?? floor.grid_size_meters ?? 5);
+            const displayStep = gStep < 2 && floor.width_meters > 30 ? 2 : gStep;
+            return (
+              <>
+                {Array.from({ length: Math.floor(floor.width_meters / displayStep) + 1 }, (_, i) => i * displayStep).map((m) => (
+                  <View
+                    key={`gx-${m}`}
+                    pointerEvents="none"
+                    style={[
+                      styles.gridV,
+                      { left: m * pxPerMeter, backgroundColor: theme.borderSubtle },
+                    ]}
+                  />
+                ))}
+                {Array.from({ length: Math.floor(floor.height_meters / displayStep) + 1 }, (_, i) => i * displayStep).map((m) => (
+                  <View
+                    key={`gy-${m}`}
+                    pointerEvents="none"
+                    style={[
+                      styles.gridH,
+                      { top: m * pxPerMeter, backgroundColor: theme.borderSubtle },
+                    ]}
+                  />
+                ))}
+              </>
+            );
+          })() : null}
+
+          {/* Optional Meter Ruler Labels */}
+          {showRuler ? (
+            <>
+              {Array.from({ length: Math.floor(floor.width_meters / 5) + 1 }, (_, i) => i * 5).map((m) => (
+                <ThemedText
+                  key={`rx-${m}`}
+                  type="caption"
+                  style={{ position: 'absolute', left: m * pxPerMeter + 2, top: 2, fontSize: 8, color: theme.textTertiary }}>
+                  {m}m
+                </ThemedText>
+              ))}
+              {Array.from({ length: Math.floor(floor.height_meters / 5) + 1 }, (_, i) => i * 5).map((m) => (
+                m > 0 ? (
+                  <ThemedText
+                    key={`ry-${m}`}
+                    type="caption"
+                    style={{ position: 'absolute', left: 2, top: m * pxPerMeter + 2, fontSize: 8, color: theme.textTertiary }}>
+                    {m}m
+                  </ThemedText>
+                ) : null
+              ))}
+            </>
+          ) : null}
+
+          {/* 2-Point Calibration Markers */}
+          {calibrationPoints.map((pt, idx) => (
             <View
-              key={`gx-${m}`}
+              key={`cal-${idx}`}
               pointerEvents="none"
-              style={[
-                styles.gridV,
-                { left: m * pxPerMeter, backgroundColor: theme.borderSubtle },
-              ]}
-            />
-          ))}
-          {Array.from({ length: Math.floor(floor.height_meters / 5) + 1 }, (_, i) => i * 5).map((m) => (
-            <View
-              key={`gy-${m}`}
-              pointerEvents="none"
-              style={[
-                styles.gridH,
-                { top: m * pxPerMeter, backgroundColor: theme.borderSubtle },
-              ]}
+              style={{
+                position: 'absolute',
+                left: pt.xPx - 7,
+                top: pt.yPx - 7,
+                width: 14,
+                height: 14,
+                borderRadius: 7,
+                backgroundColor: '#EF4444',
+                borderWidth: 2,
+                borderColor: '#FFFFFF',
+                zIndex: 40,
+              }}
             />
           ))}
 
@@ -300,13 +379,16 @@ export function FloorPlan2D({
           {sortedObjects.map((obj) => {
             const meta = INDOOR_OBJECT_META[obj.object_type];
             const isDest = destinationRoomId === obj.id;
-            const isSelected = selectedObjectId === obj.id;
+            const isSelected = selectedObjectId === obj.id || (selectedObjectIds?.has(obj.id) ?? false);
             const left = obj.x * pxPerMeter;
             const top = obj.y * pxPerMeter;
             const w = Math.max(8, obj.width * pxPerMeter);
             const h = Math.max(6, obj.height * pxPerMeter);
             const isWall = obj.object_type === 'wall';
-            const isCorridor = obj.object_type === 'corridor';
+            const isCorridor = obj.object_type === 'corridor' || obj.object_type === 'outdoor_walkway';
+            const rot = obj.rotation_deg ?? 0;
+            const fillBg = isDest ? '#DBEAFE' : obj.color?.trim() ? obj.color.trim() : meta.fill;
+            const objOpacity = !obj.is_active ? 0.38 : !obj.is_visible ? 0.45 : 1;
 
             return (
               <Pressable
@@ -321,12 +403,19 @@ export function FloorPlan2D({
                     top,
                     width: w,
                     height: h,
-                    backgroundColor: isDest ? '#DBEAFE' : meta.fill,
+                    backgroundColor: fillBg,
                     borderColor: isSelected ? '#F59E0B' : isDest ? '#1D4ED8' : meta.border,
                     borderWidth: isSelected || isDest ? 2.5 : isCorridor ? 1 : 1.5,
-                    opacity: obj.is_active ? 1 : 0.45,
+                    borderStyle: !obj.is_visible && editorMode ? 'dashed' : 'solid',
+                    opacity: objOpacity,
+                    transform: rot !== 0 ? [{ rotate: `${rot}deg` }] : undefined,
                   },
                 ]}>
+                {editorMode && obj.is_locked && w >= 18 && h >= 16 ? (
+                  <View pointerEvents="none" style={{ position: 'absolute', top: 2, right: 2 }}>
+                    <Icon name="lock-closed" size={9} rawColor="#92400E" />
+                  </View>
+                ) : null}
                 {!isWall && !isCorridor && w >= 24 && h >= 20 ? (
                   <View style={styles.objContent}>
                     {w >= 34 && h >= 28 ? (
