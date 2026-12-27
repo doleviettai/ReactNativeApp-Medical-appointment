@@ -4,7 +4,7 @@ import { StyleSheet, View } from 'react-native';
 
 import { useSession } from '@/shared/session/session';
 import { useAdminSnapshot } from '@/features/admin/hooks/use-admin';
-import { refundsToPay, transfersToCheck } from '@/features/billing/model/billing';
+import { cashierTodo } from '@/features/billing/model/billing';
 import { Spacing } from '@/shared/theme/theme';
 import { Card } from '@/shared/ui/card';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
@@ -47,7 +47,7 @@ export default function AdminMoreScreen() {
           icon="wallet-outline"
           label="Thu ngân"
           hint="Thu tiền, kiểm tra chuyển khoản và hoàn tiền"
-          badge={data ? transfersToCheck(data).length + refundsToPay(data).length : undefined}
+          badge={data ? cashierTodo(data) : undefined}
           onPress={() => router.push('/admin/cashier')}
         />
         <MenuRow

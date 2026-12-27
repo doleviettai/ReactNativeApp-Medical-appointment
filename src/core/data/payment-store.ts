@@ -3,7 +3,7 @@
  * `app_close_money`, `app_charge_services` and `app_release_expired_holds`. With Supabase nothing here
  * runs. Callers emit the change.
  */
-import { feeOf, feePaid, isFeePayment, isHeld, isReported, refundsOnCancel, sum } from '../domain/payment-rules';
+import { feeOf, feePaid, HOLD_GRACE_MINUTES, isFeePayment, isHeld, isReported, refundsOnCancel, sum } from '../domain/payment-rules';
 import type { Appointment, NotificationCategory, Payment, PaymentMethod, RefundReason, Role } from '../domain/types';
 import { AppError } from '../errors';
 import { fmtVND } from '../utils/format';
@@ -149,10 +149,10 @@ export function chargeServices(a: Appointment) {
   for (const o of free) o.payment_id = owed.includes(o) ? charge.id : null;
 }
 
-/** Gives back slots whose 15 minutes passed without money. */
+/** Gives back slots whose 15 minutes (and the short grace after them) passed without money. */
 export function releaseExpiredHolds(now: Date = new Date()) {
   for (const a of db.appointments) {
-    if (!isHeld(a) || Date.parse(a.hold_expires_at!) > now.getTime()) continue;
+    if (!isHeld(a) || Date.parse(a.hold_expires_at!) + HOLD_GRACE_MINUTES * 60_000 > now.getTime()) continue;
     if (db.payments.some((p) => p.appointment_id === a.id && isReported(p))) continue;
     a.status = 'cancelled';
     a.cancel_reason = 'Hết thời gian giữ chỗ chờ thanh toán';

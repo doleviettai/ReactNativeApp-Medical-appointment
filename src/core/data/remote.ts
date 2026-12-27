@@ -41,7 +41,7 @@ function clearDb() {
   db.passwords = {};
   db.idempotencyKeys = {};
   db.noShowPolicy = { ...db.noShowPolicy, enabled: false };
-  db.paymentSettings = { bank_bin: '', bank_name: '', account_number: '', account_name: '' };
+  db.paymentSettings = { bank_bin: '', bank_name: '', account_number: '', account_name: '', auto_confirm: false, gateway_last_at: null };
 }
 
 /** Switches every repository from demo data to Supabase. Call once, before the first query. */
@@ -113,6 +113,8 @@ interface Query {
   eq?: Record<string, string>;
   gte?: Record<string, string>;
   in?: { column: string; values: readonly string[] };
+  /** Table of a newer setup file: a database that does not have it yet gives an empty list. */
+  optional?: boolean;
 }
 
 /**
@@ -142,6 +144,7 @@ async function fetchRows<T>(table: string, text: readonly string[], q: Query = {
       .order(q.order ?? 'id', { ascending: !q.descending })
       .range(from, from + size - 1)
       .retry(!unreachable);
+    if (error && q.optional && error.code === 'PGRST205') return [];
     if (error) throw readError(error, status);
     unreachable = false;
     rows.push(...(data as Row[]).map((row) => normalize<T>(row, text)));
@@ -162,7 +165,7 @@ type Apply = () => void;
 export type RemoteTable =
   | 'profiles' | 'specialties' | 'branches' | 'branchHistory' | 'doctors' | 'slots' | 'appointments' | 'events'
   | 'absences' | 'batches' | 'prescriptions' | 'reminders' | 'followUps' | 'payments' | 'policy' | 'flags' | 'notifications'
-  | 'medicalServices' | 'serviceOrders' | 'paymentSettings'
+  | 'medicalServices' | 'serviceOrders' | 'paymentSettings' | 'bankTransactions'
   | `slots:${string}` | `doctorSlots:${string}` | `indoor:${string}` | `indoorVersion:${string}`;
 
 /** Each loader fetches rows and returns the step that stores them, so a superseded response is dropped. */
@@ -292,8 +295,13 @@ const LOADERS: Record<Exclude<RemoteTable, `${string}:${string}`>, () => Promise
   paymentSettings: async () => {
     const [row] = await fetchRows<MockDb['paymentSettings']>('payment_settings', []);
     return () => {
-      if (row) db.paymentSettings = row;
+      if (row) db.paymentSettings = { ...row, auto_confirm: row.auto_confirm ?? false, gateway_last_at: row.gateway_last_at ?? null };
     };
+  },
+  // Only what still needs an administrator; matched money already shows on its charge.
+  bankTransactions: async () => {
+    const rows = await fetchRows<MockDb['bankTransactions'][number]>('bank_transactions', [], { eq: { status: 'review' }, optional: true });
+    return () => (db.bankTransactions = rows.map((t) => ({ ...t, amount: Number(t.amount) })));
   },
   policy: async () => {
     const [row] = await fetchRows<MockDb['noShowPolicy']>('no_show_policies', ['updated_by']);
@@ -470,11 +478,17 @@ export function startRemoteSession(user: { id: string; role: Role }) {
     channel = channel.on('postgres_changes', { event: '*', schema: 'public', table }, onChange);
   }
   channel.subscribe();
-  // Separate channel: on a database without the map tables only this subscription fails, not the ones above.
+  // Separate channels: on a database without the map or bank tables only that subscription fails, not the ones above.
   client
     .channel(`indoor:${user.id}`)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_map_versions' }, onChange)
     .subscribe();
+  if (user.role === 'admin') {
+    client
+      .channel(`bank:${user.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'bank_transactions' }, onChange)
+      .subscribe();
+  }
 }
 
 /** Removes everything the previous account could see from memory. */

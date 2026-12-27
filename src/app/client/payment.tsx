@@ -1,12 +1,11 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect } from 'react';
-import { RefreshControl, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, RefreshControl, StyleSheet, View } from 'react-native';
 
 import { isDemoPayment, type PatientBilling } from '@/core/data/payment-repository';
 import { isHeld, isReported, onlinePaymentOn } from '@/core/domain/payment-rules';
 import type { AppointmentView, Payment } from '@/core/domain/types';
 import { fmtDate, fmtVND, timeLabel } from '@/core/utils/format';
-import { useBillingAction, useNow, usePatientBilling } from '@/features/billing/hooks/use-billing';
+import { useBillingAction, useChargeWatch, useNow, usePatientBilling } from '@/features/billing/hooks/use-billing';
 import { TransferPanel } from '@/features/billing/ui/transfer-panel';
 import { ERROR_MESSAGE, PAYMENT_TYPE_LABEL } from '@/shared/i18n/vi';
 import { Spacing } from '@/shared/theme/theme';
@@ -21,7 +20,7 @@ import { useToast } from '@/shared/ui/toast';
 
 const openAppointments = () => router.navigate('/client/appointments');
 
-/** Bank transfer for one charge (`?id=` payment). Only the clinic can mark it as received. */
+/** Bank transfer for one charge (`?id=` payment). Only the clinic, or SePay on its behalf, can mark it as received. */
 export default function PaymentScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { data, loading, error, reload } = usePatientBilling();
@@ -41,7 +40,7 @@ export default function PaymentScreen() {
   }
   return (
     <Screen scroll narrow refreshControl={<RefreshControl refreshing={loading} onRefresh={reload} />}>
-      <PaymentBody key={`${payment.id}-${payment.status}`} payment={payment} view={view} settings={data.settings} reload={reload} />
+      <PaymentBody key={`${payment.id}-${payment.status}`} payment={payment} view={view} settings={data.settings} />
     </Screen>
   );
 }
@@ -50,12 +49,10 @@ function PaymentBody({
   payment: p,
   view,
   settings,
-  reload,
 }: {
   payment: Payment;
   view: AppointmentView;
   settings: PatientBilling['settings'];
-  reload: () => void;
 }) {
   const theme = useTheme();
   const toast = useToast();
@@ -69,11 +66,9 @@ function PaymentBody({
   const now = useNow(held);
   const left = Math.max(0, Math.ceil((deadline - now) / 1000));
   const expired = held && left === 0;
-
-  // The server closes the booking after the deadline; reading again shows it.
-  useEffect(() => {
-    if (expired) reload();
-  }, [expired, reload]);
+  const auto = settings.auto_confirm;
+  // Also shows when the server gives the slot back, a little after the deadline.
+  useChargeWatch(p);
 
   async function run(action: Promise<{ ok: true; value: unknown } | { ok: false; code: keyof typeof ERROR_MESSAGE }>, title: string) {
     const result = await action;
@@ -82,8 +77,9 @@ function PaymentBody({
   }
   const reportButton = (
     <Button
-      title="Tôi đã chuyển khoản"
-      icon="checkmark-circle-outline"
+      title={auto ? 'Đã chuyển, chưa thấy xác nhận' : 'Tôi đã chuyển khoản'}
+      icon={auto ? 'help-circle-outline' : 'checkmark-circle-outline'}
+      variant={auto ? 'secondary' : 'primary'}
       size="lg"
       loading={report.busy}
       onPress={() => run(report.run(p.id), 'Đã báo cho phòng khám kiểm tra')}
@@ -109,7 +105,7 @@ function PaymentBody({
       <ThemedText type="title" themeColor="primary">
         {fmtVND(p.amount)}
       </ThemedText>
-      <ThemedText type="small" themeColor="textSecondary">
+      <ThemedText type="small" themeColor="textSecondary" style={styles.center}>
         {doctor.profile.full_name} · {timeLabel(slot.start_time)} ngày {fmtDate(slot.slot_date)}
       </ThemedText>
     </Card>
@@ -187,7 +183,7 @@ function PaymentBody({
   return (
     <>
       {summary}
-      {held ? (
+      {held && !expired ? (
         <View style={[styles.countdown, { backgroundColor: theme.warningSoft }]} accessibilityLiveRegion="none">
           <ThemedText type="small" themeColor="warningText">
             Giữ chỗ còn
@@ -197,9 +193,31 @@ function PaymentBody({
           </ThemedText>
         </View>
       ) : null}
-      {onlinePaymentOn(settings) ? (
+      {expired ? (
         <>
-          <ThemedText>Quét mã bằng ứng dụng ngân hàng, hoặc chép thông tin bên dưới. Chuyển xong, bấm “Tôi đã chuyển khoản”.</ThemedText>
+          <Notice tone="danger" title="Đã hết giờ, đừng chuyển tiền nữa">
+            {auto
+              ? 'Nếu bạn vừa chuyển, vui lòng chờ ở màn hình này. App tự cập nhật khi tiền về.'
+              : 'Nếu bạn đã chuyển, hãy bấm “Tôi đã chuyển khoản” để phòng khám kiểm tra.'}
+          </Notice>
+          {reportButton}
+          {simulateButton}
+        </>
+      ) : onlinePaymentOn(settings) ? (
+        <>
+          <ThemedText>
+            {auto
+              ? 'Quét mã bằng ứng dụng ngân hàng để thanh toán. App tự xác nhận sau khi bạn chuyển tiền.'
+              : 'Quét mã bằng ứng dụng ngân hàng, hoặc chép thông tin bên dưới. Chuyển xong, bấm “Tôi đã chuyển khoản”.'}
+          </ThemedText>
+          {auto ? (
+            <View style={styles.waiting} accessibilityLiveRegion="polite">
+              <ActivityIndicator size="small" color={theme.primary} />
+              <ThemedText type="smallBold" themeColor="primary">
+                Đang chờ tiền về…
+              </ThemedText>
+            </View>
+          ) : null}
           <TransferPanel payment={p} settings={settings} demo={demo} />
           {reportButton}
           {simulateButton}
@@ -230,5 +248,6 @@ const styles = StyleSheet.create({
     borderRadius: Spacing.md,
     padding: Spacing.md,
   },
+  waiting: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: Spacing.sm },
   tabular: { fontVariant: ['tabular-nums'] },
 });

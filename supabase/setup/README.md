@@ -34,8 +34,9 @@ dừng, không thay đổi gì.
    - **Tài khoản nhận tiền**: chọn ngân hàng, nhập số tài khoản và tên chủ tài khoản. Khi để trống, bệnh nhân
      chỉ trả tiền tại quầy. Sau khi lưu, hãy quét thử mã QR bằng ứng dụng ngân hàng và kiểm tra tên người nhận.
    - **Bảng giá dịch vụ**: thêm siêu âm, xét nghiệm… Bác sĩ chỉ chỉ định được dịch vụ có trong bảng này.
-   - **Thu ngân**: ứng dụng chưa nối cổng thanh toán, nên quản trị viên đối chiếu sao kê ngân hàng rồi xác nhận
-     từng khoản chuyển khoản. Tiền hoàn cũng được chuyển bên ngoài ứng dụng rồi ghi nhận tại đây.
+   - **Thu ngân**: quản trị viên đối chiếu sao kê ngân hàng rồi xác nhận từng khoản chuyển khoản. Tiền hoàn được
+     chuyển bên ngoài ứng dụng rồi ghi nhận tại đây.
+   - Muốn app tự xác nhận khi tiền về, làm theo [SEPAY.md](SEPAY.md).
 
 7. Để bệnh nhân tìm được phòng trong bệnh viện, mở **Quản lý > Bản đồ nội viện (2D/3D)**. Chi nhánh mới chưa có bản đồ:
    - Tạo tòa nhà và tầng (nhập đúng chiều dài, chiều rộng theo mét), rồi tạo bản nháp.

@@ -12,6 +12,7 @@ import type {
   AppointmentEvent,
   AppointmentStatus,
   AuditLog,
+  BankTransaction,
   Branch,
   BranchLocationHistory,
   Doctor,
@@ -52,6 +53,7 @@ export interface MockDb {
   medicalServices: MedicalService[];
   serviceOrders: ServiceOrder[];
   paymentSettings: PaymentSettings;
+  bankTransactions: BankTransaction[];
   noShowPolicy: NoShowPolicy;
   patientRiskFlags: PatientRiskFlag[];
   patientRiskFlagHistory: PatientRiskFlagHistory[];
@@ -697,7 +699,35 @@ export function createMockDb(now: Date = new Date()): MockDb {
     medicalServices,
     serviceOrders,
     // Not a real account: the demo shows its own QR code instead of a bank one.
-    paymentSettings: { bank_bin: '000000', bank_name: 'Ngân hàng mẫu', account_number: '0123456789', account_name: 'PHONG KHAM CLINICCARE' },
+    paymentSettings: {
+      bank_bin: '000000',
+      bank_name: 'Ngân hàng mẫu',
+      account_number: '0123456789',
+      account_name: 'PHONG KHAM CLINICCARE',
+      auto_confirm: true,
+      gateway_last_at: stamp(1),
+    },
+    // One transfer the app could not match by itself, so the cashier screen has something to show.
+    bankTransactions: [
+      {
+        id: '1',
+        provider: 'sepay_test',
+        provider_tx_id: 'demo-1',
+        bank_name: 'Ngân hàng mẫu',
+        account_number: '0123456789',
+        reference_code: 'SB0000000001',
+        content: 'NGUYEN VAN BINH chuyen tien kham',
+        amount: 300_000,
+        transacted_at: stamp(1),
+        payment_id: null,
+        status: 'review',
+        reason: 'no_code',
+        note: '',
+        resolved_by: null,
+        resolved_at: null,
+        created_at: stamp(1),
+      },
+    ],
     noShowPolicy,
     patientRiskFlags: [],
     patientRiskFlagHistory: [],

@@ -43,5 +43,9 @@ example
 /ios
 /android
 
+# Supabase CLI và khóa bí mật của Edge Function
+supabase/.temp/
+supabase/functions/.env
+
 # SQL có mật khẩu thật, chỉ để trên máy
 *.local.sql

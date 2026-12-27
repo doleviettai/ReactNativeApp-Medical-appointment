@@ -1,7 +1,7 @@
 /** Pure selectors for the patient's payments, the cashier screen and the booking choice. */
 import { slotInstant } from '@/core/domain/appointment-rules';
 import { feeLeft, feePaid, isFeePayment, isReported, sum } from '@/core/domain/payment-rules';
-import type { AppointmentView, PayChoice, Payment, PaymentMethod, ServiceOrder } from '@/core/domain/types';
+import type { AppointmentView, BankTransaction, PayChoice, Payment, PaymentMethod, ServiceOrder } from '@/core/domain/types';
 import { clinicDate } from '@/core/utils/format';
 
 // ---------- booking ----------
@@ -69,6 +69,7 @@ export const sortPayments = (payments: readonly Payment[]) =>
 export interface CashierSource {
   appointments: readonly AppointmentView[];
   payments: readonly Payment[];
+  bankTransactions: readonly BankTransaction[];
 }
 
 export interface DueItem {
@@ -111,9 +112,62 @@ function withViews({ appointments }: CashierSource, payments: readonly Payment[]
   });
 }
 
-/** Transfers reported by patients, the longest waiting first. */
-export const transfersToCheck = (source: CashierSource) =>
-  withViews(source, source.payments.filter(isReported)).sort((a, b) => a.payment.reported_at!.localeCompare(b.payment.reported_at!));
+const needsReview = (t: BankTransaction) => t.status === 'review';
+
+/** Transfers to look for in the bank statement, the longest waiting first. Money that already arrived is in `bankReviews`. */
+export function transfersToCheck(source: CashierSource): PaymentItem[] {
+  const arrived = new Set(source.bankTransactions.filter(needsReview).map((t) => t.payment_id));
+  return withViews(source, source.payments.filter((p) => isReported(p) && !arrived.has(p.id))).sort((a, b) =>
+    a.payment.reported_at!.localeCompare(b.payment.reported_at!),
+  );
+}
+
+export interface BankReview {
+  transaction: BankTransaction;
+  /** The charge its content points at, if any. */
+  item: PaymentItem | null;
+}
+
+/** Money that arrived but the app could not match, the oldest first. */
+export const bankReviews = (source: CashierSource): BankReview[] =>
+  source.bankTransactions
+    .filter(needsReview)
+    .sort((a, b) => a.transacted_at.localeCompare(b.transacted_at))
+    .map((transaction) => ({
+      transaction,
+      item: withViews(source, source.payments.filter((p) => p.id === transaction.payment_id))[0] ?? null,
+    }));
+
+/** Unpaid charges the money could belong to, the most likely first: named in the content, same amount, still open, newest. */
+export function chargesFor(source: CashierSource, t: BankTransaction): PaymentItem[] {
+  const rank = (p: Payment) => (p.id === t.payment_id ? 0 : 4) + (p.amount === t.amount ? 0 : 2) + (p.status === 'pending' ? 0 : 1);
+  return withViews(source, source.payments.filter((p) => p.status === 'pending' || p.status === 'failed')).sort(
+    (a, b) => rank(a.payment) - rank(b.payment) || b.payment.created_at.localeCompare(a.payment.created_at),
+  );
+}
+
+export interface AcceptOutcome {
+  /** A service must be paid in full, so this money cannot be counted for it. */
+  blocked: boolean;
+  closed: boolean;
+  refund: number;
+  /** Still to pay afterwards. */
+  missing: number;
+}
+
+/** What counting `received` for this charge leads to (same rules as `adminResolveBankTransaction`). */
+export function acceptOutcome({ payment: p, view }: PaymentItem, received: number, payments: readonly Payment[]): AcceptOutcome {
+  const service = p.payment_type === 'service';
+  const closed = view.appointment.status === 'cancelled' || view.appointment.status === 'no_show';
+  const owed = service ? p.amount : feeLeft(view, payments);
+  const missing = Math.max(0, owed - received);
+  const blocked = service && missing > 0;
+  if (closed && !blocked) return { blocked, closed, refund: received, missing: 0 };
+  return { blocked, closed, refund: Math.max(0, received - owed), missing };
+}
+
+/** Number on the cashier badge: money to look at, plus refunds. */
+export const cashierTodo = (source: CashierSource) => bankReviews(source).length + transfersToCheck(source).length + refundsToPay(source).length;
 
 export const refundsToPay = (source: CashierSource) =>
   withViews(source, source.payments.filter(owesRefund)).sort((a, b) => a.payment.id.localeCompare(b.payment.id, 'en', { numeric: true }));

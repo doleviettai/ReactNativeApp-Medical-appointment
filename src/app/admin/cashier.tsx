@@ -3,16 +3,17 @@ import { useState, type ReactNode } from 'react';
 import { FlatList, RefreshControl, StyleSheet, View } from 'react-native';
 
 import { transferContent } from '@/core/domain/payment-rules';
-import type { AppointmentView, Payment } from '@/core/domain/types';
+import type { AppointmentView, BankTransaction, Payment } from '@/core/domain/types';
 import { addDays, clinicDate, fmtClock, fmtDate, fmtDateTime, fmtVND, searchText, timeLabel } from '@/core/utils/format';
 import { useAdminSnapshot } from '@/features/admin/hooks/use-admin';
-import { cashbook, dueItems, refundsToPay, transfersToCheck } from '@/features/billing/model/billing';
+import { bankReviews, cashbook, dueItems, refundsToPay, transfersToCheck } from '@/features/billing/model/billing';
+import { AcceptBankDialog, DismissBankDialog } from '@/features/billing/ui/bank-transaction-dialog';
 import { CollectDialog, RefundDialog, TransferDialog, type CollectTarget } from '@/features/billing/ui/money-dialogs';
-import { PAYMENT_METHOD_LABEL, PAYMENT_TYPE_LABEL, REFUND_REASON_LABEL } from '@/shared/i18n/vi';
+import { BANK_REVIEW_LABEL, PAYMENT_METHOD_LABEL, PAYMENT_TYPE_LABEL, REFUND_REASON_LABEL } from '@/shared/i18n/vi';
 import { Spacing } from '@/shared/theme/theme';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
-import { FilterChip } from '@/shared/ui/chip';
+import { Chip, FilterChip } from '@/shared/ui/chip';
 import { EmptyState } from '@/shared/ui/feedback';
 import { Divider } from '@/shared/ui/misc';
 import { PageHeader } from '@/shared/ui/page-header';
@@ -24,11 +25,16 @@ type Tab = 'due' | 'transfers' | 'refunds' | 'book';
 type Dialog =
   | { kind: 'collect'; target: CollectTarget }
   | { kind: 'transfer'; payment: Payment; view: AppointmentView; found: boolean }
+  | { kind: 'bank'; transaction: BankTransaction; accept: boolean }
   | { kind: 'refund'; payment: Payment; view: AppointmentView };
 
 interface Row {
   key: string;
-  view: AppointmentView;
+  /** Missing for money that arrived without a usable payment code. */
+  view?: AppointmentView;
+  title?: string;
+  /** Short warning tags above the title. */
+  tags?: string[];
   amount: number;
   lines: string[];
   /** Extra text the search box looks at. */
@@ -38,7 +44,7 @@ interface Row {
 
 const EMPTY: Record<Tab, { title: string; description: string }> = {
   due: { title: 'Không còn khoản nào cần thu', description: 'Gồm bệnh nhân hôm nay đã đến và dịch vụ chưa trả tiền. Lịch ngày khác thu ở chi tiết lịch hẹn.' },
-  transfers: { title: 'Không có chuyển khoản cần kiểm tra', description: 'Khi bệnh nhân bấm “Tôi đã chuyển khoản”, khoản tiền hiện ở đây.' },
+  transfers: { title: 'Không có chuyển khoản cần kiểm tra', description: 'Gồm tiền về app không tự khớp được, và khoản bệnh nhân báo đã chuyển.' },
   refunds: { title: 'Không có khoản nào cần hoàn', description: 'Khoản cần hoàn tự hiện khi lịch bị hủy hoặc dịch vụ không thực hiện.' },
   book: { title: 'Chưa có giao dịch trong ngày này', description: 'Chọn ngày khác để xem.' },
 };
@@ -55,9 +61,10 @@ export default function CashierScreen() {
   if (!data) return <ScreenFallback error={error} onRetry={reload} />;
   const due = dueItems(data);
   const transfers = transfersToCheck(data);
+  const arrived = bankReviews(data);
   const refunds = refundsToPay(data);
   const book = cashbook(data, day);
-  const tab = picked ?? (transfers.length ? 'transfers' : 'due');
+  const tab = picked ?? (transfers.length || arrived.length ? 'transfers' : 'due');
   const today = clinicDate();
 
   const rowsOf: Record<Tab, () => Row[]> = {
@@ -98,8 +105,27 @@ export default function CashierScreen() {
             ]
           : []),
       ]),
-    transfers: () =>
-      transfers.map(({ payment, view }) => ({
+    transfers: () => [
+      ...arrived.map(({ transaction: t, item }): Row => ({
+        key: `bank-${t.id}`,
+        view: item?.view,
+        title: 'Chưa rõ người chuyển',
+        tags: [...(t.reason ? [BANK_REVIEW_LABEL[t.reason]] : []), ...(t.provider === 'sepay_test' ? ['Giao dịch thử'] : [])],
+        amount: t.amount,
+        code: `${t.content} ${t.reference_code}`,
+        lines: [
+          `Đã về ${[t.bank_name, t.account_number].filter(Boolean).join(' · ')} lúc ${fmtDateTime(t.transacted_at)}`,
+          `Nội dung: ${t.content || 'không có'}`,
+          ...(item ? [`Cần thu: ${PAYMENT_TYPE_LABEL[item.payment.payment_type]} ${fmtVND(item.payment.amount)}`] : []),
+        ],
+        actions: (
+          <>
+            <Button title="Đã xử lý" size="sm" variant="secondary" onPress={() => setDialog({ kind: 'bank', transaction: t, accept: false })} />
+            <Button title="Ghi nhận cho khoản thu" size="sm" variant="success" icon="checkmark" onPress={() => setDialog({ kind: 'bank', transaction: t, accept: true })} />
+          </>
+        ),
+      })),
+      ...transfers.map(({ payment, view }): Row => ({
         key: payment.id,
         view,
         amount: payment.amount,
@@ -115,6 +141,7 @@ export default function CashierScreen() {
           </>
         ),
       })),
+    ],
     refunds: () =>
       refunds.map(({ payment, view }) => ({
         key: payment.id,
@@ -136,7 +163,7 @@ export default function CashierScreen() {
   };
   const q = searchText(query);
   const rows = rowsOf[tab]().filter(
-    (r) => !q || searchText(`${r.view.patient.full_name} ${r.view.patient.phone} #${r.view.appointment.id} ${r.code ?? ''}`).includes(q),
+    (r) => !q || searchText(`${r.view ? `${r.view.patient.full_name} ${r.view.patient.phone} #${r.view.appointment.id}` : ''} ${r.code ?? ''}`).includes(q),
   );
 
   return (
@@ -153,7 +180,7 @@ export default function CashierScreen() {
             <PageHeader titleInBar title="Thu ngân" subtitle="Thu tiền tại quầy, kiểm tra chuyển khoản và hoàn tiền" />
             <View style={styles.tabs}>
               <FilterChip label="Cần thu" count={due.length} selected={tab === 'due'} onPress={() => setPicked('due')} />
-              <FilterChip label="Chuyển khoản" count={transfers.length} selected={tab === 'transfers'} onPress={() => setPicked('transfers')} />
+              <FilterChip label="Chuyển khoản" count={arrived.length + transfers.length} selected={tab === 'transfers'} onPress={() => setPicked('transfers')} />
               <FilterChip label="Cần hoàn" count={refunds.length} selected={tab === 'refunds'} onPress={() => setPicked('refunds')} />
               <FilterChip label="Sổ thu" selected={tab === 'book'} onPress={() => setPicked('book')} />
             </View>
@@ -189,6 +216,8 @@ export default function CashierScreen() {
       />
       {dialog?.kind === 'collect' ? <CollectDialog target={dialog.target} onClose={() => setDialog(null)} /> : null}
       {dialog?.kind === 'transfer' ? <TransferDialog {...dialog} onClose={() => setDialog(null)} /> : null}
+      {dialog?.kind === 'bank' && dialog.accept ? <AcceptBankDialog transaction={dialog.transaction} source={data} onClose={() => setDialog(null)} /> : null}
+      {dialog?.kind === 'bank' && !dialog.accept ? <DismissBankDialog transaction={dialog.transaction} onClose={() => setDialog(null)} /> : null}
       {dialog?.kind === 'refund' ? <RefundDialog payment={dialog.payment} view={dialog.view} onClose={() => setDialog(null)} /> : null}
     </Screen>
   );
@@ -207,26 +236,35 @@ function Total({ label, amount, strong }: { label: string; amount: number; stron
   );
 }
 
-function MoneyRow({ row: { view, amount, lines, actions } }: { row: Row }) {
-  const { appointment: a, patient, slot } = view;
+function MoneyRow({ row: { view, title, tags, amount, lines, actions } }: { row: Row }) {
+  const name = view ? view.patient.full_name || 'Chưa cập nhật họ tên' : title;
   return (
     <Card
       style={styles.card}
-      onPress={() => router.push({ pathname: '/admin/appointment/[id]', params: { id: a.id } })}
-      accessibilityLabel={`${patient.full_name}, ${fmtVND(amount)}, lịch hẹn ${a.id}`}
+      onPress={view ? () => router.push({ pathname: '/admin/appointment/[id]', params: { id: view.appointment.id } }) : undefined}
+      accessibilityLabel={`${name}, ${fmtVND(amount)}${view ? `, lịch hẹn ${view.appointment.id}` : ''}`}
       footer={actions ? <View style={styles.actions}>{actions}</View> : undefined}>
+      {tags?.length ? (
+        <View style={styles.tabs}>
+          {tags.map((tag) => (
+            <Chip key={tag} label={tag} tone="warning" />
+          ))}
+        </View>
+      ) : null}
       <View style={styles.between}>
         <ThemedText type="heading" style={styles.flex}>
-          {patient.full_name || 'Chưa cập nhật họ tên'}
+          {name}
         </ThemedText>
         <ThemedText type="heading" themeColor={amount < 0 ? 'danger' : 'primary'} style={styles.tabular}>
           {fmtVND(amount)}
         </ThemedText>
       </View>
-      <ThemedText type="small" themeColor="textSecondary">
-        Lịch #{a.id} · {timeLabel(slot.start_time)} {fmtDate(slot.slot_date)}
-        {patient.phone ? ` · ${patient.phone}` : ''}
-      </ThemedText>
+      {view ? (
+        <ThemedText type="small" themeColor="textSecondary">
+          Lịch #{view.appointment.id} · {timeLabel(view.slot.start_time)} {fmtDate(view.slot.slot_date)}
+          {view.patient.phone ? ` · ${view.patient.phone}` : ''}
+        </ThemedText>
+      ) : null}
       {lines.map((line) => (
         <ThemedText key={line} type="small">
           {line}

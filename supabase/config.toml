@@ -1,0 +1,5 @@
+# Cấu hình cho Supabase CLI. Dự án chỉ dùng file này để đưa Edge Function lên máy chủ.
+
+# SePay không có tài khoản Supabase nên không gửi được JWT. Hàm tự kiểm tra chữ ký HMAC của SePay.
+[functions.sepay-webhook]
+verify_jwt = false

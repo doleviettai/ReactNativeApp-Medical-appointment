@@ -3,11 +3,12 @@
  * Supabase first; writes call the server functions of section 8e. Without Supabase settings the same
  * rules run on the demo data (`payment-store`).
  *
- * No payment gateway is connected yet: with Supabase an administrator checks the bank statement and
- * confirms each transfer; the demo data has a "money received" button instead.
+ * SePay reports money that arrives to the server (supabase/functions/sepay-webhook), which confirms the
+ * charge by itself. An administrator handles what did not match, or confirms by hand when SePay is not
+ * connected. The demo data has a "money received" button instead.
  */
 import { feeLeft, isReported, onlinePaymentOn, openFeeCharge } from '../domain/payment-rules';
-import type { AppointmentView, MedicalService, Payment, PaymentMethod, PaymentSettings, ServiceOrder } from '../domain/types';
+import type { AppointmentView, BankAccount, MedicalService, Payment, PaymentMethod, PaymentSettings, ServiceOrder } from '../domain/types';
 import { AppError } from '../errors';
 import {
   addPayment,
@@ -17,9 +18,10 @@ import {
   nextOrderId,
   notify,
   notifyAdmins,
+  releaseExpiredHolds,
   settlePayment,
 } from './payment-store';
-import { isRemote, rpcWrite, sync } from './remote';
+import { isRemote, refreshRemote, releaseHolds, remoteClient, rpcWrite, sync } from './remote';
 import { appointmentView, db, delay, emitChange, logEvent, nowIso, releaseSlot, requireAdmin, requireProfile, uid, views, writeAuditLog } from './store';
 import { fmtVND } from '../utils/format';
 
@@ -106,11 +108,29 @@ export async function reportTransfer(userId: string, paymentId: string): Promise
   emitChange();
 }
 
+/**
+ * Looks at one open charge again and reloads the screens only when it changed. Covers what realtime misses
+ * while the bank app is in front. A failed check is ignored: the next one tries again.
+ */
+export async function checkCharge(p: Pick<Payment, 'id' | 'status' | 'amount' | 'reported_at'>): Promise<void> {
+  const changed = (now: Pick<Payment, 'status' | 'amount' | 'reported_at'> | null | undefined) =>
+    !now || now.status !== p.status || Number(now.amount) !== p.amount || !!now.reported_at !== !!p.reported_at;
+  if (!isRemote()) {
+    releaseExpiredHolds();
+    if (changed(db.payments.find((x) => x.id === p.id))) emitChange();
+    return;
+  }
+  await releaseHolds();
+  const { data, error } = await remoteClient().from('payments').select('status,amount,reported_at').eq('id', p.id).maybeSingle().retry(false);
+  if (!error && changed(data)) refreshRemote();
+}
+
 /** Demo only: plays the bank's part so the whole flow can be tried without money. */
 export async function simulateReceived(userId: string, paymentId: string): Promise<void> {
   if (isRemote()) throw new AppError('FORBIDDEN');
   await delay(600);
   settlePayment(ownPayment(userId, paymentId), 'bank_transfer');
+  db.paymentSettings.gateway_last_at = nowIso();
   emitChange();
 }
 
@@ -282,6 +302,52 @@ export async function adminRejectTransfer(adminId: string, paymentId: string, no
   emitChange();
 }
 
+/**
+ * Money that arrived but did not match a charge by itself.
+ * `paymentId`: count it for this charge, with the amount that really arrived (too much → to refund; too little for
+ * the fee → the rest is collected at the desk; a service must be paid in full).
+ * `note`: it was dealt with outside the app, and how.
+ */
+export async function adminResolveBankTransaction(
+  adminId: string,
+  transactionId: string,
+  answer: { paymentId: string } | { note: string },
+): Promise<void> {
+  if ('note' in answer && !answer.note.trim()) throw new AppError('REASON_REQUIRED');
+  if (isRemote()) {
+    return rpcWrite('app_admin_resolve_bank_transaction', {
+      p_id: Number(transactionId),
+      ...('note' in answer
+        ? { p_action: 'dismiss', p_payment_id: null, p_note: answer.note.trim() }
+        : { p_action: 'accept', p_payment_id: Number(answer.paymentId), p_note: '' }),
+    });
+  }
+  await delay(300);
+  requireAdmin(adminId);
+  const t = db.bankTransactions.find((x) => x.id === transactionId);
+  if (!t) throw new AppError('NOT_FOUND');
+  if (t.status !== 'review') throw new AppError('STATE_CHANGED');
+  const resolved = { resolved_by: adminId, resolved_at: nowIso() };
+  if ('note' in answer) {
+    Object.assign(t, { ...resolved, status: 'dismissed', note: answer.note.trim() });
+    writeAuditLog({ actorId: adminId, actorRole: 'admin', action: 'dismiss_bank_transaction', entityType: 'bank_transaction', entityId: t.id, afterData: { amount: t.amount, reason: t.reason }, reason: answer.note });
+    emitChange();
+    return;
+  }
+  const p = anyPayment(answer.paymentId);
+  if (p.status !== 'pending' && p.status !== 'failed') throw new AppError('STATE_CHANGED');
+  if (p.payment_type === 'service' && t.amount < p.amount) throw new AppError('VALIDATION');
+  const over = t.amount - p.amount;
+  p.amount = t.amount;
+  settlePayment(p, 'bank_transfer');
+  if (p.payment_type === 'service' && over > 0) {
+    Object.assign(p, { refund_due: Math.min(p.amount, (p.refund_due ?? 0) + over), refund_reason: p.refund_reason || 'overpaid' });
+  }
+  Object.assign(t, { ...resolved, status: 'matched', payment_id: p.id });
+  audit(adminId, 'receive_payment', p.id, { amount: t.amount, method: 'bank_transfer', type: p.payment_type, bank_transaction: t.id });
+  emitChange();
+}
+
 /** Takes the unpaid part of the consultation fee at the desk. */
 export async function adminCollectFee(adminId: string, appointmentId: string, method: PaymentMethod): Promise<void> {
   if (isRemote()) {
@@ -368,9 +434,9 @@ export async function adminSaveService(adminId: string, input: MedicalServiceInp
 }
 
 /** An empty account number switches online payment off. */
-export async function adminSavePaymentSettings(adminId: string, input: PaymentSettings): Promise<void> {
+export async function adminSavePaymentSettings(adminId: string, input: BankAccount): Promise<void> {
   const account = input.account_number.replace(/\s/g, '').toUpperCase();
-  const next: PaymentSettings = account
+  const next: BankAccount = account
     ? { bank_bin: input.bank_bin, bank_name: input.bank_name.trim(), account_number: account, account_name: input.account_name.trim() }
     : { bank_bin: '', bank_name: '', account_number: '', account_name: '' };
   if (account && (!/^\d{6}$/.test(next.bank_bin) || !/^[A-Z0-9]{4,19}$/.test(account) || next.account_name.length < 2 || next.account_name.length > 60)) {
@@ -387,6 +453,23 @@ export async function adminSavePaymentSettings(adminId: string, input: PaymentSe
   await delay(300);
   requireAdmin(adminId);
   writeAuditLog({ actorId: adminId, actorRole: 'admin', action: 'update_payment_settings', entityType: 'payment_settings', entityId: 'default', beforeData: { ...db.paymentSettings }, afterData: { ...next } });
-  db.paymentSettings = next;
+  // SePay may still be watching the old account, so automatic confirmation starts again from "not connected".
+  const { bank_bin, account_number, auto_confirm, gateway_last_at } = db.paymentSettings;
+  const same = bank_bin === next.bank_bin && account_number === next.account_number;
+  db.paymentSettings = { ...next, auto_confirm: same && auto_confirm, gateway_last_at: same ? gateway_last_at : null };
+  emitChange();
+}
+
+/** Only changes what patients read; money reported by SePay is always recorded. Needs one message from SePay first. */
+export async function adminSetAutoConfirm(adminId: string, on: boolean): Promise<void> {
+  if (isRemote()) return rpcWrite('app_admin_set_auto_confirm', { p_on: on });
+  await delay(300);
+  requireAdmin(adminId);
+  const settings = db.paymentSettings;
+  if (on && !onlinePaymentOn(settings)) throw new AppError('ONLINE_PAYMENT_OFF');
+  if (on && !settings.gateway_last_at) throw new AppError('ACTION_NOT_ALLOWED');
+  if (settings.auto_confirm === on) return;
+  writeAuditLog({ actorId: adminId, actorRole: 'admin', action: 'update_payment_settings', entityType: 'payment_settings', entityId: 'default', beforeData: { auto_confirm: !on }, afterData: { auto_confirm: on } });
+  db.paymentSettings = { ...settings, auto_confirm: on };
   emitChange();
 }

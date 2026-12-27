@@ -114,6 +114,7 @@ Làm theo [supabase/setup/README.md](supabase/setup/README.md). Tóm tắt thứ
 2. Điền `.env.local` như trên và chạy lại app.
 3. Đăng ký một tài khoản trong app, sửa email trong `03_first_admin.sql` rồi chạy file đó để có quản trị viên đầu tiên.
 4. Cài **Site URL**, **Redirect URLs** và **SMTP** để email xác nhận đăng ký và quên mật khẩu hoạt động.
+5. Nếu muốn app tự xác nhận khi bệnh nhân chuyển khoản, nối SePay theo [supabase/setup/SEPAY.md](supabase/setup/SEPAY.md). Không bắt buộc.
 
 ### Các biến trong `.env.local`
 
@@ -169,7 +170,7 @@ Chỉ dùng được khi chưa nối Supabase. Màn đăng nhập có nút đi�
 |------|----------|
 | `npm run typecheck` | Kiểm tra kiểu TypeScript |
 | `npm run lint` | ESLint, chặn code kiểu web (HTML tag, `window`, `react-dom`, CSS, …) |
-| `npm test` | Test nghiệp vụ (vắng mặt, vị trí, bản đồ nội viện, GPS) |
+| `npm test` | Test nghiệp vụ (vắng mặt, vị trí, bản đồ nội viện, GPS, thông báo từ SePay) |
 | `npx expo export --platform ios --platform android --platform web` | Đóng gói (bundle) thử cho cả 3 nền tảng |
 | `npx expo install <tên-thư-viện>` | Thêm thư viện với phiên bản khớp SDK. Không dùng `npm install <tên-thư-viện>` cho thư viện native |
 
@@ -187,6 +188,7 @@ src/features/<tên>/      model (logic thuần TS) · hooks · ui
 src/core/                Logic dùng chung, không phụ thuộc nền tảng (env, dữ liệu, quy tắc nghiệp vụ, …)
 src/shared/              Theme (kể cả cỡ chữ), session đăng nhập, UI primitives (Screen, ThemedText, …)
 supabase/setup/          SQL và hướng dẫn cài cơ sở dữ liệu
+supabase/functions/      Hàm chạy trên Supabase (nhận thông báo tiền về từ SePay)
 supabase/dev/            Dữ liệu mẫu, chỉ dùng cho project thử nghiệm
 tests/                   Test nghiệp vụ
 ```

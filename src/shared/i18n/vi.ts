@@ -8,6 +8,7 @@ import type { OrderStage } from '@/core/domain/payment-rules';
 import type { SlotLock, SlotPlanError } from '@/core/domain/slot-rules';
 import type {
   AppointmentStatus,
+  BankReviewReason,
   EventAction,
   Gender,
   PaymentMethod,
@@ -115,6 +116,15 @@ export const REFUND_REASON_LABEL: Record<RefundReason, string> = {
   service_not_done: 'Dịch vụ không thực hiện',
   overpaid: 'Trả thừa',
   other: 'Lý do khác',
+};
+
+/** Why the app could not match money that arrived. */
+export const BANK_REVIEW_LABEL: Record<BankReviewReason, string> = {
+  no_code: 'Không có mã thanh toán',
+  not_found: 'Mã thanh toán không tồn tại',
+  wrong_amount: 'Sai số tiền',
+  already_paid: 'Khoản này đã trả trước đó',
+  other_account: 'Vào tài khoản khác',
 };
 
 export const ORDER_STAGE_META: Record<OrderStage, { label: string; tone: StatusTone }> = {

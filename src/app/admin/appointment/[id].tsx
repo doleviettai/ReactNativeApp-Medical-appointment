@@ -142,7 +142,7 @@ export default function AdminAppointmentDetailScreen() {
         {!closed && money.left > 0 ? <DetailRow label="Còn thiếu" value={fmtVND(money.left)} tone="danger" /> : null}
         {payments.length ? <PaymentList payments={payments} onRefund={setRefunding} /> : null}
         {money.feeReported ? (
-          <Notice tone="info" title="Bệnh nhân báo đã chuyển khoản">
+          <Notice tone="info" title="Có chuyển khoản chờ kiểm tra">
             {`Kiểm tra ${fmtVND(money.feeReported.amount)} ở mục Thu ngân.`}
           </Notice>
         ) : !closed && money.left > 0 ? (
