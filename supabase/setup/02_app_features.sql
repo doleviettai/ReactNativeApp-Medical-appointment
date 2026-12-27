@@ -162,6 +162,8 @@ create table if not exists public.prescriptions (
   version        integer not null default 1,
   created_at     timestamptz not null default now(),
   updated_at     timestamptz not null default now()
+
+  
 );
 create index if not exists idx_rx_patient on public.prescriptions(patient_id, created_at desc);
 create index if not exists idx_rx_appointment on public.prescriptions(appointment_id);
