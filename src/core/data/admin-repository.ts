@@ -12,6 +12,7 @@ import type {
   AppointmentEvent,
   AppointmentStatus,
   AppointmentView,
+  BankTransaction,
   DoctorCard,
   DoctorInput,
   PatientRecordInput,
@@ -55,11 +56,12 @@ export interface AdminSnapshot {
   events: AppointmentEvent[];
   payments: Payment[];
   orders: ServiceOrder[];
+  bankTransactions: BankTransaction[];
 }
 
 /** Whole-clinic snapshot the admin screens derive everything from (web: StoreProvider readAll). */
 export async function getAdminSnapshot(adminId: string): Promise<AdminSnapshot> {
-  await sync(['profiles', 'specialties', 'doctors', 'appointments', 'slots', 'events', 'payments', 'serviceOrders'], 300);
+  await sync(['profiles', 'specialties', 'doctors', 'appointments', 'slots', 'events', 'payments', 'serviceOrders', 'bankTransactions'], 300);
   requireAdmin(adminId);
   return {
     profiles: db.profiles.map((p) => ({ ...p })),
@@ -70,6 +72,7 @@ export async function getAdminSnapshot(adminId: string): Promise<AdminSnapshot> 
     events: db.events.map((e) => ({ ...e })),
     payments: db.payments.map((p) => ({ ...p })),
     orders: db.serviceOrders.map((o) => ({ ...o })),
+    bankTransactions: db.bankTransactions.map((t) => ({ ...t })),
   };
 }
 

@@ -2,7 +2,7 @@ import { Tabs } from 'expo-router';
 
 import { needsConfirmation } from '@/core/domain/payment-rules';
 import { useAdminSnapshot } from '@/features/admin/hooks/use-admin';
-import { refundsToPay, transfersToCheck } from '@/features/billing/model/billing';
+import { cashierTodo } from '@/features/billing/model/billing';
 import { NotificationBell } from '@/features/notifications/ui/notification-bell';
 import { useTabBarOptions } from '@/shared/hooks/use-tab-bar-options';
 import { Icon, type IconName } from '@/shared/ui/icon';
@@ -23,7 +23,7 @@ export default function AdminTabs() {
   const options = useTabBarOptions();
   const { data } = useAdminSnapshot();
   const pending = data?.appointments.filter(needsConfirmation).length ?? 0;
-  const money = data ? transfersToCheck(data).length + refundsToPay(data).length : 0;
+  const money = data ? cashierTodo(data) : 0;
   const badge: Record<string, number> = { appointments: pending, more: money };
   return (
     <Tabs screenOptions={{ ...options, headerRight: () => <NotificationBell href="/admin/notifications" /> }}>

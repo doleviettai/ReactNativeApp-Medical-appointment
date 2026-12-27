@@ -221,7 +221,7 @@ create index if not exists idx_follow_ups_patient on public.follow_ups(patient_i
 -- 5. THANH TOÁN, CHÍNH SÁCH VẮNG MẶT, THÔNG BÁO, NHẬT KÝ
 -- ---------------------------------------------------------------------
 -- Một dòng payments là một khoản cần thu. App không ghi thẳng vào đây: bệnh nhân chỉ báo "đã chuyển khoản",
--- còn "đã nhận tiền" do quản trị viên xác nhận (sau này là cổng thanh toán) qua app_settle_payment.
+-- còn "đã nhận tiền" do quản trị viên xác nhận, hoặc SePay báo về (app_bank_transaction), đều qua app_settle_payment.
 create table if not exists public.payments (
   id              bigint generated always as identity primary key,
   appointment_id  bigint not null references public.appointments(id) on delete restrict,
@@ -295,6 +295,32 @@ create table if not exists public.payment_settings (
   updated_by     uuid references public.profiles(id) on delete set null,
   updated_at     timestamptz not null default now()
 );
+-- Tự động xác nhận qua SePay: công tắc, và lần cuối SePay gọi tới đúng chữ ký.
+alter table public.payment_settings add column if not exists auto_confirm boolean not null default false;
+alter table public.payment_settings add column if not exists gateway_last_at timestamptz;
+
+-- Tiền vào tài khoản phòng khám do SePay báo (hàm sepay-webhook). 'sepay_test' là giao dịch giả của chế độ thử.
+-- matched: đã ghi nhận cho một khoản thu; review: chờ quản trị viên xử lý; dismissed: đã xử lý bên ngoài app.
+create table if not exists public.bank_transactions (
+  id             bigint generated always as identity primary key,
+  provider       text not null check (provider in ('sepay','sepay_test')),
+  provider_tx_id text not null check (length(provider_tx_id) between 1 and 64),
+  bank_name      text not null default '',
+  account_number text not null default '',
+  reference_code text not null default '',
+  content        text not null default '',
+  amount         numeric(12,0) not null check (amount > 0),
+  transacted_at  timestamptz not null default now(),
+  payment_id     bigint references public.payments(id) on delete set null,
+  status         text not null default 'review' check (status in ('matched','review','dismissed')),
+  reason         text not null default '' check (reason in ('','no_code','not_found','wrong_amount','already_paid','other_account')),
+  note           text not null default '',
+  resolved_by    uuid references public.profiles(id) on delete set null,
+  resolved_at    timestamptz,
+  created_at     timestamptz not null default now(),
+  unique (provider, provider_tx_id)
+);
+create index if not exists idx_bank_transactions_payment on public.bank_transactions(payment_id);
 
 create table if not exists public.no_show_policies (
   id                         text primary key default 'default' check (id = 'default'),
@@ -373,7 +399,7 @@ begin
   foreach t in array array['branches','branch_location_history','doctor_absences','reschedule_batches',
     'reschedule_batch_items','prescriptions','prescription_items','medication_reminders','follow_ups','payments',
     'no_show_policies','patient_risk_flags','patient_risk_flag_history','notifications','audit_logs','idempotency_keys',
-    'medical_services','service_orders','payment_settings'] loop
+    'medical_services','service_orders','payment_settings','bank_transactions'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from anon, authenticated', t);
     execute format('drop policy if exists app_read on public.%I', t);
@@ -411,6 +437,8 @@ create policy app_read on public.service_orders for select to authenticated
 -- Bệnh nhân cần số tài khoản để chuyển khoản.
 create policy app_read on public.payment_settings for select to authenticated
   using (public.has_required_aal());
+create policy app_read on public.bank_transactions for select to authenticated
+  using (public.has_required_aal() and public.is_admin());
 create policy app_read on public.no_show_policies for select to authenticated
   using (public.has_required_aal() and public.is_admin());
 create policy app_read on public.patient_risk_flags for select to authenticated
@@ -1260,6 +1288,11 @@ language sql stable security definer set search_path='' as $$
   select greatest(0, coalesce(p_appointment.fee_vnd,0) - public.app_fee_paid(p_appointment.id));
 $$;
 
+-- Nội dung chuyển khoản của một khoản thu, giống transferContent trong app: CC000125.
+create or replace function public.app_transfer_code(p_payment_id bigint) returns text language sql immutable set search_path='' as $$
+  select 'CC'||lpad(p_payment_id::text,greatest(6,length(p_payment_id::text)),'0');
+$$;
+
 create or replace function public.app_online_payment_on() returns boolean language sql stable security definer set search_path='' as $$
   select exists (select 1 from public.payment_settings where bank_bin<>'' and account_number<>'');
 $$;
@@ -1272,7 +1305,7 @@ language sql security definer set search_path='' as $$
 $$;
 
 -- Ghi nhận ĐÃ NHẬN TIỀN cho một khoản thu. Đây là chỗ duy nhất biến tiền thành "đã trả" và tự xác nhận lịch;
--- cổng thanh toán sau này cũng gọi hàm này. Gọi lại với khoản đã thu thì không làm gì.
+-- SePay (app_bank_transaction) cũng gọi hàm này. Gọi lại với khoản đã thu thì không làm gì.
 create or replace function public.app_settle_payment(p_payment_id bigint, p_method text) returns void
 language plpgsql security definer set search_path='' as $$
 declare p public.payments; a public.appointments; s public.time_slots; doc_user uuid; doc_name text; who text; at_text text; over numeric; was_pending boolean;
@@ -1373,14 +1406,15 @@ drop trigger if exists app_close_money on public.appointments;
 create trigger app_close_money after update of status on public.appointments
 for each row execute function public.app_close_money();
 
--- Trả lại các khung giờ giữ quá 15 phút mà chưa có tiền. App gọi hàm này trước khi đọc khung giờ và trước khi đặt lịch.
+-- Trả lại các khung giờ giữ quá 15 phút mà chưa có tiền, chờ thêm 2 phút cho khoản chuyển ở phút cuối.
+-- App gọi hàm này trước khi đọc khung giờ và trước khi đặt lịch.
 create or replace function public.app_release_expired_holds() returns integer
 language plpgsql security definer set search_path='' as $$
 declare r record; n integer := 0;
   claims text := coalesce(current_setting('request.jwt.claims',true),''); sub text := coalesce(current_setting('request.jwt.claim.sub',true),'');
 begin
   if auth.uid() is null or not public.has_required_aal() then perform public.app_fail('FORBIDDEN'); end if;
-  for r in select a.id,a.patient_id from public.appointments a where a.status='pending' and a.hold_expires_at<=now()
+  for r in select a.id,a.patient_id from public.appointments a where a.status='pending' and a.hold_expires_at<=now()-interval '2 minutes'
              and not exists (select 1 from public.payments p where p.appointment_id=a.id and p.status='pending' and p.reported_at is not null)
            order by a.id for update skip locked loop
     -- Việc của hệ thống, không phải của người đang mở app: tạm bỏ danh tính để nhật ký không ghi tên họ.
@@ -1427,7 +1461,7 @@ begin
   if not public.app_online_payment_on() then perform public.app_fail('ONLINE_PAYMENT_OFF'); end if;
   update public.payments set status='pending',reported_at=now() where id=p.id;
   select full_name into who from public.profiles where id=me;
-  perform public.app_notify_admins('payment','Cần kiểm tra chuyển khoản',who||' báo đã chuyển '||public.app_vnd(p.amount)||', nội dung CC'||p.id||'.',
+  perform public.app_notify_admins('payment','Cần kiểm tra chuyển khoản',who||' báo đã chuyển '||public.app_vnd(p.amount)||', nội dung '||public.app_transfer_code(p.id)||'.',
     '/admin/cashier','transfer-'||p.id||'-'||to_char(now(),'YYYYMMDDHH24MI'));
 exception when unique_violation then raise exception 'STATE_CHANGED' using errcode='P0001';
 end $$;
@@ -1469,7 +1503,7 @@ begin
   if p.status<>'pending' or p.reported_at is null then perform public.app_fail('STATE_CHANGED'); end if;
   update public.payments set reported_at=null,status=case when a.status in ('cancelled','no_show') then 'failed' else 'pending' end where id=p.id;
   perform public.app_notify(a.patient_id,'payment','Phòng khám chưa nhận được tiền',
-    'Khoản '||public.app_vnd(p.amount)||' (nội dung CC'||p.id||') chưa về tài khoản. '||trim(p_note),'/client/payments','rejected-'||p.id||'-'||to_char(now(),'YYYYMMDDHH24MI'));
+    'Khoản '||public.app_vnd(p.amount)||' (nội dung '||public.app_transfer_code(p.id)||') chưa về tài khoản. '||trim(p_note),'/client/payments','rejected-'||p.id||'-'||to_char(now(),'YYYYMMDDHH24MI'));
   perform public.app_audit('admin','reject_transfer','payment',p.id::text,null,jsonb_build_object('amount',p.amount),p_note);
   if a.status='pending' and a.hold_expires_at is not null then
     must_deposit := exists (select 1 from public.no_show_policies where enabled)
@@ -1565,11 +1599,140 @@ begin
   select * into old_s from public.payment_settings where id='default' for update;
   insert into public.payment_settings(id,bank_bin,bank_name,account_number,account_name,updated_by) values ('default',bin,bank,num,holder,auth.uid())
   on conflict (id) do update set bank_bin=excluded.bank_bin,bank_name=excluded.bank_name,account_number=excluded.account_number,account_name=excluded.account_name,
+    -- Đổi tài khoản: SePay có thể vẫn theo dõi tài khoản cũ, nên phải nối và bật lại.
+    auto_confirm=payment_settings.auto_confirm and payment_settings.account_number=excluded.account_number and payment_settings.bank_bin=excluded.bank_bin,
+    gateway_last_at=case when payment_settings.account_number=excluded.account_number and payment_settings.bank_bin=excluded.bank_bin then payment_settings.gateway_last_at end,
     updated_by=excluded.updated_by,updated_at=now() returning * into s;
   select full_name into who from public.profiles where id=auth.uid();
   perform public.app_audit('admin','update_payment_settings','payment_settings','default',to_jsonb(old_s),to_jsonb(s));
   perform public.app_notify_admins('payment','Tài khoản nhận tiền đã thay đổi',coalesce(who,'Một quản trị viên')||case when num='' then ' đã tắt thanh toán trực tuyến.' else ' đã đổi sang '||bank||' · '||num||'.' end,
     '/admin/payment-settings','payment-settings-'||extract(epoch from now())::bigint);
+end $$;
+
+-- Tự động xác nhận chỉ đổi lời hướng dẫn cho bệnh nhân; tiền SePay báo về luôn được ghi nhận. Bật khi đã từng nhận tín hiệu.
+create or replace function public.app_admin_set_auto_confirm(p_on boolean) returns void
+language plpgsql security definer set search_path='' as $$
+declare s public.payment_settings;
+begin
+  perform public.app_require_admin();
+  if p_on is null then perform public.app_fail('VALIDATION'); end if;
+  select * into s from public.payment_settings where id='default' for update;
+  if p_on and coalesce(s.account_number,'')='' then perform public.app_fail('ONLINE_PAYMENT_OFF'); end if;
+  if p_on and s.gateway_last_at is null then perform public.app_fail('ACTION_NOT_ALLOWED'); end if;
+  if s.auto_confirm=p_on then return; end if;
+  update public.payment_settings set auto_confirm=p_on,updated_by=auth.uid(),updated_at=now() where id='default';
+  perform public.app_audit('admin','update_payment_settings','payment_settings','default',jsonb_build_object('auto_confirm',s.auto_confirm),jsonb_build_object('auto_confirm',p_on));
+end $$;
+
+-- SePay báo có tiền vào. Chỉ hàm sepay-webhook gọi được (service_role), sau khi đã kiểm chữ ký.
+-- Trả về: matched | review | duplicate | ignored. Lỗi thì không ghi gì, để SePay gửi lại.
+create or replace function public.app_bank_transaction(p_provider text, p_tx jsonb) returns text
+language plpgsql security definer set search_path='' as $$
+declare s public.payment_settings; p public.payments; tx_id text := left(trim(p_tx->>'id'),64); amt numeric; words text; ids bigint[];
+  acct text := upper(replace(coalesce(p_tx->>'account',''),' ','')); sub_acct text := upper(replace(coalesce(p_tx->>'sub_account',''),' ',''));
+  at_time timestamptz := now(); ours boolean; why text := ''; rid bigint;
+begin
+  if p_provider is null or p_provider not in ('sepay','sepay_test') or coalesce(tx_id,'')='' or coalesce(p_tx->>'amount','') !~ '^[0-9]{1,12}$' then
+    perform public.app_fail('VALIDATION');
+  end if;
+  amt := (p_tx->>'amount')::numeric;
+  if amt=0 then perform public.app_fail('VALIDATION'); end if;
+  -- Khóa dòng cài đặt: các lần gọi cùng lúc lần lượt đi qua đây, nên không có hai lần ghi cùng một giao dịch.
+  update public.payment_settings set gateway_last_at=now() where id='default' returning * into s;
+  if exists (select 1 from public.bank_transactions where provider=p_provider and provider_tx_id=tx_id) then return 'duplicate'; end if;
+  if p_tx->>'time' ~ '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$' then
+    begin at_time := (p_tx->>'time')::timestamp at time zone 'Asia/Ho_Chi_Minh'; exception when others then at_time := now(); end;
+  end if;
+
+  -- Mã trong nội dung: CC000125 ở bất kỳ đâu (ngân hàng hay dán thêm chữ), hoặc kiểu cũ CC125 đứng riêng.
+  words := upper(coalesce(p_tx->>'content','')||' '||coalesce(p_tx->>'code',''));
+  select array_agg(distinct m[1]::bigint) into ids from (
+    select regexp_matches(words,'CC([0-9]{6,12})(?![0-9])','g') m
+    union all select regexp_matches(words,'(?:^|[^A-Z0-9])CC([1-9][0-9]{0,4})(?![0-9])','g')) found;
+  select * into p from public.payments where id=any(ids)
+  order by (status in ('pending','failed') and amount=amt) desc,(status in ('pending','failed')) desc,id desc limit 1;
+  if p.id is not null then
+    -- Cùng thứ tự khóa với app_settle_payment, rồi đọc lại vì có thể vừa đổi.
+    perform 1 from public.appointments where id=p.appointment_id for update;
+    select * into p from public.payments where id=p.id for update;
+  end if;
+
+  -- Tài khoản khác của chủ phòng khám: không lưu, trừ khi rõ ràng là tiền trả cho một khoản đang chờ.
+  ours := s.account_number<>'' and s.account_number in (acct,sub_acct);
+  if not ours and (p.id is null or p.status not in ('pending','failed')) then return 'ignored'; end if;
+
+  if not ours then why := 'other_account';
+  elsif ids is null then why := 'no_code';
+  elsif p.id is null then why := 'not_found';
+  elsif p.status in ('pending','failed') then
+    if p.amount<>amt then why := 'wrong_amount'; end if;
+  -- Quản trị viên đã đối chiếu sao kê và bấm nhận trước khi SePay báo: vẫn là khoản tiền đó.
+  elsif not (p.status='paid' and p.method='bank_transfer' and p.amount=amt
+             and not exists (select 1 from public.bank_transactions b where b.payment_id=p.id)) then why := 'already_paid';
+  end if;
+
+  insert into public.bank_transactions(provider,provider_tx_id,bank_name,account_number,reference_code,content,amount,transacted_at,payment_id,status,reason)
+  values (p_provider,tx_id,left(coalesce(p_tx->>'bank',''),60),left(coalesce(nullif(sub_acct,''),acct),40),left(coalesce(p_tx->>'reference',''),100),
+    left(coalesce(p_tx->>'content',''),500),amt,at_time,p.id,case when why='' then 'matched' else 'review' end,why) returning id into rid;
+
+  if why='' then
+    if p.status<>'paid' then
+      perform public.app_settle_payment(p.id,'bank_transfer');
+      perform public.app_audit('system','receive_payment','payment',p.id::text,null,
+        jsonb_build_object('amount',amt,'method','bank_transfer','type',p.payment_type,'provider',p_provider,'bank_transaction',rid));
+    end if;
+    return 'matched';
+  end if;
+  if why in ('wrong_amount','other_account') and p.status='pending' then
+    -- Tiền đã đi: giữ chỗ và báo "đang kiểm tra" cho tới khi quản trị viên xử lý.
+    update public.payments set reported_at=coalesce(reported_at,now()) where id=p.id;
+    perform public.app_notify(p.patient_id,'payment','Phòng khám đang kiểm tra khoản chuyển của bạn',
+      case when why='wrong_amount' then 'Đã nhận '||public.app_vnd(amt)||', khác số cần trả '||public.app_vnd(p.amount)||'.' else 'Tiền không vào đúng tài khoản nhận tiền hiện tại.' end
+      ||' Phòng khám sẽ báo lại cho bạn.','/client/payments','bank-'||rid);
+  end if;
+  perform public.app_notify_admins('payment','Có khoản chuyển cần xử lý','Nhận '||public.app_vnd(amt)||', '||case why
+      when 'no_code' then 'không có mã thanh toán.' when 'not_found' then 'mã thanh toán không tồn tại.'
+      when 'wrong_amount' then 'khác số cần trả '||public.app_vnd(p.amount)||'.' when 'already_paid' then 'nhưng khoản này đã được trả trước đó.'
+      else 'vào tài khoản khác với tài khoản trong app.' end,'/admin/cashier','bank-'||rid);
+  return 'review';
+end $$;
+
+-- Quản trị viên xử lý giao dịch app không tự khớp được:
+--   accept: ghi nhận cho một khoản thu theo số tiền thực nhận (thừa thì vào "Cần hoàn", thiếu thì thu phần còn lại tại quầy);
+--   dismiss: đã xử lý bên ngoài app (chuyển trả, tiền không phải của bệnh nhân), bắt buộc ghi chú.
+create or replace function public.app_admin_resolve_bank_transaction(p_id bigint, p_action text, p_payment_id bigint default null, p_note text default '') returns void
+language plpgsql security definer set search_path='' as $$
+declare b public.bank_transactions; p public.payments; asked numeric;
+begin
+  perform public.app_require_admin();
+  if p_action is null or p_action not in ('accept','dismiss') or length(coalesce(p_note,''))>500 then perform public.app_fail('VALIDATION'); end if;
+  select * into b from public.bank_transactions where id=p_id for update;
+  if not found then perform public.app_fail('NOT_FOUND'); end if;
+  if b.status<>'review' then perform public.app_fail('STATE_CHANGED'); end if;
+
+  if p_action='dismiss' then
+    if nullif(trim(p_note),'') is null then perform public.app_fail('REASON_REQUIRED'); end if;
+    update public.bank_transactions set status='dismissed',note=trim(p_note),resolved_by=auth.uid(),resolved_at=now() where id=b.id;
+    perform public.app_audit('admin','dismiss_bank_transaction','bank_transaction',b.id::text,null,jsonb_build_object('amount',b.amount,'reason',b.reason),p_note);
+    return;
+  end if;
+
+  select * into p from public.payments where id=coalesce(p_payment_id,b.payment_id);
+  if not found then perform public.app_fail('NOT_FOUND'); end if;
+  perform 1 from public.appointments where id=p.appointment_id for update;
+  select * into p from public.payments where id=p.id for update;
+  if not found or p.status not in ('pending','failed') then perform public.app_fail('STATE_CHANGED'); end if;
+  -- Dịch vụ phải trả đủ mới được làm, không có trả một phần.
+  if p.payment_type='service' and b.amount<p.amount then perform public.app_fail('VALIDATION'); end if;
+  asked := p.amount;
+  if b.amount<>asked then update public.payments set amount=b.amount where id=p.id; end if;
+  perform public.app_settle_payment(p.id,'bank_transfer');
+  if p.payment_type='service' and b.amount>asked then
+    update public.payments set refund_due=least(amount,refund_due+b.amount-asked),refund_reason=case when refund_reason='' then 'overpaid' else refund_reason end where id=p.id;
+  end if;
+  update public.bank_transactions set status='matched',payment_id=p.id,note=coalesce(trim(p_note),''),resolved_by=auth.uid(),resolved_at=now() where id=b.id;
+  perform public.app_audit('admin','receive_payment','payment',p.id::text,jsonb_build_object('amount',asked),
+    jsonb_build_object('amount',b.amount,'method','bank_transfer','type',p.payment_type,'bank_transaction',b.id),p_note);
 end $$;
 
 -- Bác sĩ chỉ định dịch vụ trong ca khám. Bệnh nhân chọn đồng ý hoặc không từng mục, chưa đồng ý thì chưa tính tiền.
@@ -2080,20 +2243,22 @@ begin
       'app_admin_update_no_show_policy','app_admin_set_deposit_flag','app_admin_set_walkin_email',
       'app_reschedule_my_appointment','app_my_queue','app_check_in','app_set_priority','app_await_results',
       'app_release_expired_holds','app_pay_fee','app_report_transfer','app_set_refund_account','app_admin_receive_payment','app_admin_reject_transfer',
-      'app_admin_collect_fee','app_admin_refund','app_admin_save_service','app_admin_save_payment_settings','app_order_services','app_decide_services','app_finish_service',
+      'app_admin_collect_fee','app_admin_refund','app_admin_save_service','app_admin_save_payment_settings','app_admin_set_auto_confirm','app_admin_resolve_bank_transaction','app_order_services','app_decide_services','app_finish_service',
       'app_admin_save_indoor_building','app_admin_save_indoor_floor','app_admin_create_indoor_draft','app_admin_save_indoor_draft','app_admin_publish_indoor_map',
       'app_admin_set_indoor_edge','app_admin_create_indoor_qr','app_indoor_qr_is_old') then
       execute format('grant execute on function %s to authenticated', f.sig);
     end if;
   end loop;
 end $$;
+-- Chỉ hàm sepay-webhook (chạy trên máy chủ Supabase) báo được tiền vào.
+grant execute on function public.app_bank_transaction(text,jsonb) to service_role;
 
 -- Cập nhật tức thời trên các máy (vẫn tuân theo RLS ở trên).
 do $$
 declare t text;
 begin
   if exists (select 1 from pg_publication where pubname='supabase_realtime') then
-    foreach t in array array['appointments','notifications','branches','payments','service_orders','indoor_map_versions'] loop
+    foreach t in array array['appointments','notifications','branches','payments','service_orders','indoor_map_versions','bank_transactions'] loop
       if not exists (select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename=t) then
         execute format('alter publication supabase_realtime add table public.%I', t);
       end if;

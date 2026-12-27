@@ -7,10 +7,12 @@
  */
 import { clinicDate } from '../utils/format';
 import { mustReselect, slotInstant } from './appointment-rules';
-import type { Appointment, AppointmentView, Payment, PayChoice, PaymentSettings, ServiceOrder, TimeSlot } from './types';
+import type { Appointment, AppointmentView, BankAccount, Payment, PayChoice, ServiceOrder, TimeSlot } from './types';
 
 /** A prepaid booking keeps its slot this long without money. */
 export const HOLD_MINUTES = 15;
+/** The slot is given back this much later, because money sent in the last minute needs time to arrive. */
+export const HOLD_GRACE_MINUTES = 2;
 /** Cancelling at least this long before the visit gives everything back. */
 export const FREE_CANCEL_HOURS = 24;
 
@@ -64,10 +66,13 @@ export function orderStage(o: ServiceOrder): OrderStage {
   return o.status;
 }
 
-/** Text the patient types in the transfer, used to match the bank statement. */
-export const transferContent = (paymentId: string) => `CC${paymentId.replace(/\D/g, '')}`;
+/**
+ * Text the patient types in the transfer, used to match the bank statement: `CC000125`. At least six
+ * digits, as in SePay's payment code settings; the server reads it in `app_bank_transaction`.
+ */
+export const transferContent = (paymentId: string) => `CC${paymentId.replace(/\D/g, '').padStart(6, '0')}`;
 
-export const onlinePaymentOn = (s: PaymentSettings) => !!s.account_number;
+export const onlinePaymentOn = (s: Pick<BankAccount, 'account_number'>) => !!s.account_number;
 
 const within = (iso: string | null, from: string, to: string) => {
   if (!iso) return false;

@@ -15,7 +15,7 @@ begin;
 truncate table
   public.notifications, public.audit_logs, public.idempotency_keys,
   public.patient_risk_flag_history, public.patient_risk_flags, public.no_show_policies,
-  public.service_orders, public.payments, public.medical_services, public.payment_settings,
+  public.service_orders, public.bank_transactions, public.payments, public.medical_services, public.payment_settings,
   public.medication_reminders, public.prescription_items, public.prescriptions, public.follow_ups,
   public.reschedule_batch_items, public.reschedule_batches, public.doctor_absences,
   public.appointment_events, public.appointments, public.time_slots, public.doctors, public.specialties,

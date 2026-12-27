@@ -420,11 +420,42 @@ export interface ServiceOrder {
 }
 
 /** Bank account that receives transfers. An empty account number switches online payment off. */
-export interface PaymentSettings {
+export interface BankAccount {
   bank_bin: string;
   bank_name: string;
   account_number: string;
   account_name: string;
+}
+
+export interface PaymentSettings extends BankAccount {
+  /** Patients are told that the app confirms transfers by itself (SePay reports them). */
+  auto_confirm: boolean;
+  /** Last signed message from SePay for this account; null = never connected. */
+  gateway_last_at: string | null;
+}
+
+/** Why money that arrived could not be matched to a charge ('' = matched). */
+export type BankReviewReason = 'no_code' | 'not_found' | 'wrong_amount' | 'already_paid' | 'other_account';
+
+/** Money that arrived in the clinic's bank account, reported by SePay. Administrators only. */
+export interface BankTransaction {
+  id: string;
+  /** `sepay_test`: a pretend transaction from SePay's test mode. */
+  provider: 'sepay' | 'sepay_test';
+  provider_tx_id: string;
+  bank_name: string;
+  account_number: string;
+  reference_code: string;
+  content: string;
+  amount: number;
+  transacted_at: string;
+  payment_id: string | null;
+  status: 'matched' | 'review' | 'dismissed';
+  reason: BankReviewReason | '';
+  note: string;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  created_at: string;
 }
 
 export interface NoShowPolicy {
@@ -511,6 +542,7 @@ export type AuditAction =
   | 'update_branch'
   | 'receive_payment'
   | 'reject_transfer'
+  | 'dismiss_bank_transaction'
   | 'refund_payment'
   | 'save_service'
   | 'update_payment_settings'

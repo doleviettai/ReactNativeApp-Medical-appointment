@@ -68,7 +68,7 @@ export function TransferPanel({ payment, settings, demo }: { payment: Payment; s
       <Line label="Số tiền" value={fmtVND(payment.amount)} onCopy={() => copy('số tiền', String(payment.amount))} />
       <Line label="Nội dung" value={content} onCopy={() => copy('nội dung', content)} />
       <ThemedText type="small" themeColor="textSecondary">
-        Giữ nguyên nội dung chuyển khoản để phòng khám tìm thấy khoản tiền của bạn.
+        Giữ nguyên số tiền và nội dung để phòng khám nhận ra khoản tiền của bạn.
       </ThemedText>
     </Card>
   );

@@ -19,6 +19,7 @@
   ],
   "exclude": [
     "tests/**",
+    "supabase/functions/**",
     ".test-dist/**"
   ]
 }

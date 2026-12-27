@@ -2,7 +2,7 @@ import { Stack } from 'expo-router';
 
 import { needsConfirmation } from '@/core/domain/payment-rules';
 import { useAdminSnapshot } from '@/features/admin/hooks/use-admin';
-import { refundsToPay, transfersToCheck } from '@/features/billing/model/billing';
+import { cashierTodo } from '@/features/billing/model/billing';
 import { useUnreadCount } from '@/features/notifications/hooks/use-notifications';
 import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
 import { useTheme } from '@/shared/theme/use-theme';
@@ -19,7 +19,7 @@ export default function AdminLayout() {
   const unread = useUnreadCount();
   const { data } = useAdminSnapshot();
   const pending = data?.appointments.filter(needsConfirmation).length ?? 0;
-  const money = data ? transfersToCheck(data).length + refundsToPay(data).length : 0;
+  const money = data ? cashierTodo(data) : 0;
 
   const sidebarItems: SidebarNavItem[] = [
     { href: '/admin', match: '/admin', exact: true, label: 'Tổng quan', icon: 'grid-outline' },
