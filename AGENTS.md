@@ -30,7 +30,7 @@ src/shared/session/       app-wide auth session (useSession); features read the 
 ```
 
 Imports only point downward: `app → features/ui → features/hooks → features/model → core`, plus `→ shared`. `model` and `core` never import UI.
-Path alias: `@/` = `src/`. Reference feature: `src/features/appointments/`.
+Path alias: `@/` = `src/`. Reference feature: `src/features/billing/`.
 
 ## React Web → React Native migration rules (always apply)
 
