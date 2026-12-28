@@ -432,6 +432,8 @@ export interface PaymentSettings extends BankAccount {
   auto_confirm: boolean;
   /** Last signed message from SePay for this account; null = never connected. */
   gateway_last_at: string | null;
+  /** That message was pretend money from SePay's test mode, which confirms real bookings all the same. */
+  gateway_test: boolean;
 }
 
 /** Why money that arrived could not be matched to a charge ('' = matched). */

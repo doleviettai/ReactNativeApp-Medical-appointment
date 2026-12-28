@@ -157,11 +157,19 @@ function AutoConfirmCard({ settings, reload }: { settings: PaymentSettings; relo
         />
       </View>
       {connected ? (
-        <ThemedText type="small">Nhận tín hiệu gần nhất lúc {fmtDateTime(settings.gateway_last_at)}</ThemedText>
+        <>
+          <ThemedText type="small">Nhận tín hiệu gần nhất lúc {fmtDateTime(settings.gateway_last_at)}</ThemedText>
+          {settings.gateway_test ? (
+            <Notice tone="warning" title="Đang dùng tiền giả của SePay">
+              Giao dịch thử vẫn xác nhận lịch hẹn thật. Trước khi nhận bệnh nhân, hãy xóa khóa thử trong Supabase và nối tài khoản thật.
+            </Notice>
+          ) : null}
+        </>
       ) : (
         <>
           <Notice tone="info" title="Chưa nhận được tín hiệu từ SePay">
-            Kết nối SePay với tài khoản này, gửi thử một giao dịch rồi bấm “Kiểm tra lại”.
+            Kết nối SePay với tài khoản này, gửi thử một giao dịch rồi bấm “Kiểm tra lại”. Nếu đã gửi, hãy xem số tài khoản ở trên có giống
+            trên SePay không.
           </Notice>
           <Button title="Kiểm tra lại" icon="refresh" variant="secondary" onPress={reload} fullWidth />
         </>

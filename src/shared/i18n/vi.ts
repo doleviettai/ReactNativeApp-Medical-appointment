@@ -232,6 +232,14 @@ export const ERROR_MESSAGE: Record<AppErrorCode, { title: string; description: s
     title: 'Có chuyển khoản đang chờ kiểm tra',
     description: 'Bệnh nhân đã báo chuyển khoản. Hãy kiểm tra ở mục Thu ngân trước khi thu tiền.',
   },
+  BANK_SYNC_OFF: {
+    title: 'Chưa tra cứu được SePay',
+    description: 'Khóa API của SePay chưa được cài hoặc không đúng. Người quản lý hệ thống cần kiểm tra lại.',
+  },
+  BANK_SYNC_FAILED: {
+    title: 'Không lấy được giao dịch từ SePay',
+    description: 'Vui lòng thử lại sau vài phút. Trong lúc chờ, hãy đối chiếu sao kê ngân hàng.',
+  },
   OFFLINE_NOT_ALLOWED: {
     title: 'Cần kết nối Internet',
     description: 'Thao tác này bắt buộc phải được hệ thống máy chủ xác thực trực tuyến.',

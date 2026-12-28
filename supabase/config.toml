@@ -3,3 +3,7 @@
 # SePay không có tài khoản Supabase nên không gửi được JWT. Hàm tự kiểm tra chữ ký HMAC của SePay.
 [functions.sepay-webhook]
 verify_jwt = false
+
+# App gọi hàm này bằng tài khoản quản trị viên. Quyền được kiểm tra trong cơ sở dữ liệu (app_admin_bank_sync_start).
+[functions.sepay-sync]
+verify_jwt = false

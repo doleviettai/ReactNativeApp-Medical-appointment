@@ -706,6 +706,7 @@ export function createMockDb(now: Date = new Date()): MockDb {
       account_name: 'PHONG KHAM CLINICCARE',
       auto_confirm: true,
       gateway_last_at: stamp(1),
+      gateway_test: false,
     },
     // One transfer the app could not match by itself, so the cashier screen has something to show.
     bankTransactions: [

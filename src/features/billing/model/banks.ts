@@ -21,6 +21,7 @@ export const BANKS: { bin: string; name: string }[] = [
   { bin: '970428', name: 'Nam A Bank' },
   { bin: '970425', name: 'ABBANK' },
   { bin: '970429', name: 'SCB' },
+  { bin: '970452', name: 'KienlongBank' },
   { bin: '963388', name: 'Timo' },
   { bin: '546034', name: 'CAKE' },
 ];

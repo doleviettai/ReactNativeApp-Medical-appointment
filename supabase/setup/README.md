@@ -74,10 +74,12 @@ Expo Go không nhận liên kết `medicalappointment://`. Muốn thử liên k�
 
 ## Dữ liệu thử nghiệm
 
-Ba file trong `supabase/dev` chỉ dùng cho project thử nghiệm, không phải bước cài đặt:
+Các file SQL trong `supabase/dev` không phải bước cài đặt. Ba file đầu chỉ dùng cho project thử nghiệm:
 
 - `reset_data.sql` xóa **toàn bộ** dữ liệu và tài khoản, chỉ giữ quản trị viên. Không hoàn tác được.
 - `sample_data.sql` thêm bác sĩ, bệnh nhân, khung giờ và lịch hẹn mẫu. Đặt mật khẩu ở đầu file trước khi chạy và không
   lưu mật khẩu đó vào git.
 - `sample_indoor_map.sql` thêm bản đồ bệnh viện mẫu cho chi nhánh `b1`, khớp với phòng của các bác sĩ mẫu. Chạy sau
   `sample_data.sql`.
+- `test_payments.sql` kiểm tra luồng thu tiền rồi tự hoàn tác, chạy được trên mọi project. File luôn kết thúc bằng một thông báo lỗi màu đỏ;
+  kết quả đúng là dòng `KẾT QUẢ: ĐẠT 30/30`.
