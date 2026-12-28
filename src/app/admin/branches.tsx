@@ -35,7 +35,6 @@ import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
-import { Checkbox } from '@/shared/ui/checkbox';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { EmptyState, ErrorState, Notice } from '@/shared/ui/feedback';
 import { Icon } from '@/shared/ui/icon';
@@ -214,7 +213,6 @@ export default function AdminBranchesScreen() {
   const operatingHours = form.operatingHours;
   const contactEmail = form.contactEmail;
   const branchStatus = form.status;
-  const isActive = form.status === 'active';
   const reason = form.reason;
 
   const setCode = (v: string) => patchForm({ code: v });
@@ -231,7 +229,6 @@ export default function AdminBranchesScreen() {
   const setOperatingHours = (v: string) => patchForm({ operatingHours: v });
   const setContactEmail = (v: string) => patchForm({ contactEmail: v });
   const setBranchStatus = (st: EntityLifecycleStatus) => patchForm({ status: st, isActive: st === 'active' });
-  const setIsActive = (v: boolean) => patchForm({ status: v ? 'active' : 'inactive', isActive: v });
   const setReason = (v: string) => patchForm({ reason: v });
 
   const filteredBranches = useMemo(() => {

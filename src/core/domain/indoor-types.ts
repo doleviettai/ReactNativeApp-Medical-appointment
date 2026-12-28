@@ -226,6 +226,8 @@ export interface IndoorMapObject {
 
 export interface IndoorNavNode {
   id: string;
+  /** Stable physical anchor across cloned map versions. */
+  anchor_key?: string;
   map_version_id: string;
   branch_id: string;
   building_id: string;

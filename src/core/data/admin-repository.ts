@@ -4,6 +4,8 @@
  *
  * With Supabase, RLS and the admin_* functions check the role again on the server.
  */
+import { adminSaveDoctorLocationAssignment, getPublishedIndoorMap } from './indoor-repository';
+import { validateDoctorLocationHierarchy } from '../domain/doctor-assignment-rules';
 import { isSlotCoveredByAbsence } from '../domain/absence-rules';
 import { isActive, isSlotPast, slotInstant } from '../domain/appointment-rules';
 import { slotLock } from '../domain/slot-rules';
@@ -295,6 +297,20 @@ export async function adminSaveDoctor(adminId: string, input: DoctorInput, docto
   await delay(400);
   requireAdmin(adminId);
   if (!db.specialties.some((s) => s.id === input.specialty_id)) throw new AppError('VALIDATION');
+  const hasLocation = Boolean(input.building_id || input.floor_id || input.room_object_id);
+  if (hasLocation) {
+    const location = validateDoctorLocationHierarchy({
+      branchId: input.branch_id ?? '', buildingId: input.building_id ?? '',
+      floorId: input.floor_id ?? '', roomObjectId: input.room_object_id ?? '',
+    }, await getPublishedIndoorMap(input.branch_id ?? ''));
+    if (!location.ok || location.room.code !== input.room.trim()) throw new AppError('VALIDATION');
+  }
+  if (input.full_name.trim().length < 2 || input.full_name.trim().length > 100 ||
+      (input.phone.trim() && !/^0\d{9}$/.test(input.phone.trim())) ||
+      !Number.isInteger(input.years_experience) || input.years_experience < 0 || input.years_experience > 60 ||
+      !Number.isSafeInteger(input.consultation_fee) || input.consultation_fee < 1000 || input.consultation_fee > 999999999999) {
+    throw new AppError('VALIDATION');
+  }
   let doctor = doctorId ? db.doctors.find((d) => d.id === doctorId) : undefined;
   if (doctorId && !doctor) throw new AppError('NOT_FOUND');
   const account = doctor
@@ -325,11 +341,11 @@ export async function adminSaveDoctor(adminId: string, input: DoctorInput, docto
   Object.assign(account, { full_name: input.full_name.trim(), phone: input.phone.trim(), updated_at: nowIso() });
   Object.assign(doctor, {
     specialty_id: input.specialty_id,
-    branch_id: input.branch_id ?? doctor.branch_id,
-    building_id: input.building_id !== undefined ? input.building_id : doctor.building_id ?? null,
-    floor_id: input.floor_id !== undefined ? input.floor_id : doctor.floor_id ?? null,
-    room_object_id: input.room_object_id !== undefined ? input.room_object_id : doctor.room_object_id ?? null,
-    room: input.room.trim(),
+    branch_id: hasLocation ? doctor.branch_id : input.branch_id ?? doctor.branch_id,
+    building_id: hasLocation ? doctor.building_id : input.building_id ?? doctor.building_id ?? null,
+    floor_id: hasLocation ? doctor.floor_id : input.floor_id ?? doctor.floor_id ?? null,
+    room_object_id: hasLocation ? doctor.room_object_id : input.room_object_id ?? doctor.room_object_id ?? null,
+    room: hasLocation ? doctor.room : input.room.trim(),
     years_experience: input.years_experience,
     consultation_fee: input.consultation_fee,
     bio: input.bio.trim(),
@@ -337,6 +353,15 @@ export async function adminSaveDoctor(adminId: string, input: DoctorInput, docto
   });
   if (prevRoom !== doctor.room || prevBranch !== doctor.branch_id || prevActive !== doctor.is_active) {
     autoRevokeDoctorRoomQrs(doctor.id);
+  }
+  if (hasLocation) {
+    const primary = db.doctorLocationAssignments.find((a) => a.doctor_id === doctor.id && a.is_primary && a.status === 'active');
+    await adminSaveDoctorLocationAssignment(adminId, {
+      id: primary?.id, doctor_id: doctor.id, branch_id: input.branch_id!,
+      building_id: input.building_id!, floor_id: input.floor_id!, room_object_id: input.room_object_id!,
+      schedule_note: input.location_schedule_note ?? primary?.schedule_note ?? '',
+      is_primary: true, replace_primary: true, status: 'active',
+    });
   }
   emitChange();
   return doctor.id;

@@ -394,6 +394,7 @@ END $$;
 
 -- 6. RESTORE STRICT SERVER-SIDE VALIDATION IN app_admin_publish_indoor_map
 -- If validation fails, transaction rolls back and old published version stays untouched.
+DROP FUNCTION IF EXISTS public.app_admin_publish_indoor_map(TEXT,TIMESTAMPTZ);
 CREATE OR REPLACE FUNCTION public.app_admin_publish_indoor_map(
   p_version_id TEXT,
   p_expected_updated_at TIMESTAMPTZ DEFAULT NULL
@@ -709,6 +710,7 @@ BEGIN
 END $$;
 
 -- 9. FIX app_admin_set_branch_status: free time_slots on cancel, support notify, return affected count
+DROP FUNCTION IF EXISTS public.app_admin_set_branch_status(TEXT,TEXT,TEXT,TEXT,TEXT);
 CREATE OR REPLACE FUNCTION public.app_admin_set_branch_status(
   p_branch_id TEXT,
   p_status TEXT,

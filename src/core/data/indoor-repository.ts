@@ -47,6 +47,7 @@ import {
 } from '../domain/indoor-types';
 import type { DoctorLocationAssignment, EntityLifecycleStatus } from '../domain/types';
 import { autoRevokeDoctorRoomQrs } from './location-qr-repository';
+import { assertIndoorDraftStructure } from '../domain/indoor-editor-rules';
 import { validateIndoorMapBundle } from '../domain/indoor-validation';
 import { AppError } from '../errors';
 import { clinicDate, searchText } from '../utils/format';
@@ -1041,7 +1042,7 @@ export async function adminSaveFloor(
 
   if (
     !name ||
-    !Number.isFinite(input.floor_number) ||
+    !Number.isInteger(input.floor_number) ||
     !Number.isFinite(input.width_meters) ||
     input.width_meters <= 0 ||
     !Number.isFinite(input.height_meters) ||
@@ -1052,6 +1053,9 @@ export async function adminSaveFloor(
     throw new AppError('VALIDATION');
   }
 
+  if (input.id && (db.indoor.objects.some((o) => o.floor_id === input.id &&
+    (o.building_id !== input.building_id || o.branch_id !== input.branch_id || o.x + o.width > input.width_meters + 0.05 || o.y + o.height > input.height_meters + 0.05)) ||
+    db.indoor.nodes.some((n) => n.floor_id === input.id && (n.x > input.width_meters || n.y > input.height_meters)))) throw new AppError('VALIDATION');
   if (isRemote()) {
     return rpcWrite<IndoorFloor>('app_admin_save_indoor_floor', {
       p_floor: { ...input, code, name, status: nextStatus, is_active: nextStatus === 'active' },
@@ -1479,6 +1483,7 @@ export async function adminCreateDraftMap(
       db.indoor.nodes.push({
         ...n,
         id: nodeIdMap.get(n.id)!,
+        anchor_key: n.anchor_key ?? n.id,
         map_version_id: newVerId,
         room_id: n.room_id ? (objIdMap.get(n.room_id) ?? null) : null,
       });
@@ -1535,6 +1540,12 @@ export async function adminSaveDraftContents(
   },
 ): Promise<IndoorMapBundle> {
   const markSaved = payload.markSaved !== false;
+  const initial = isRemote() ? await requireVersionBundle(versionId) : null;
+  if (initial) {
+    const next = { ...initial, objects: payload.objects, nodes: payload.nodes, edges: payload.edges };
+    assertIndoorDraftStructure(next);
+    if (initial.version.status === 'published' && !validateIndoorMapBundle(next).isValid) throw new AppError('VALIDATION');
+  }
   if (isRemote()) {
     const baseArgs = {
       p_version_id: versionId,
@@ -1558,19 +1569,29 @@ export async function adminSaveDraftContents(
         throw error;
       }
     }
-    return requireVersionBundle(versionId);
+    const saved = await requireVersionBundle(versionId);
+    const same = <T extends { id: string }>(actual: T[], expected: T[], fields: readonly (keyof T)[]) =>
+      actual.length === expected.length && expected.every((item) => { const row = actual.find((a) => a.id === item.id); return row && fields.every((field) => JSON.stringify(row[field] ?? null) === JSON.stringify(item[field] ?? null)); });
+    if (!same(saved.objects, payload.objects, ['name', 'code', 'object_type', 'x', 'y', 'width', 'height', 'entry_node_id', 'is_active']) ||
+        !same(saved.nodes, payload.nodes, ['x', 'y', 'room_id', 'node_type', 'is_active']) ||
+        !same(saved.edges, payload.edges, ['from_node_id', 'to_node_id', 'distance_meters', 'is_open'])) throw new AppError('CONFLICT');
+    return saved;
   }
   await delay(60);
   const admin = requireAdmin(adminId);
   const ver = db.indoor.mapVersions.find((v) => v.id === versionId);
   if (!ver) throw new AppError('NOT_FOUND');
-  if (ver.status !== 'draft' && ver.status !== 'saved') throw new AppError('INDOOR_VERSION_LOCKED');
+  if (!['draft', 'saved', 'published'].includes(ver.status)) throw new AppError('INDOOR_VERSION_LOCKED');
+  const next = { ...assembleBundle(ver.branch_id, ver), objects: payload.objects, nodes: payload.nodes, edges: payload.edges };
+  assertIndoorDraftStructure(next);
+  if (ver.status === 'published' && !validateIndoorMapBundle(next).isValid) throw new AppError('VALIDATION');
+  if (ver.status === 'published' && db.doctorLocationAssignments.some((a) => a.branch_id === ver.branch_id && a.status === 'active' && !payload.objects.some((o) => o.id === a.room_object_id && o.is_active && o.is_visible && !o.is_restricted))) throw new AppError('IN_USE');
   if (payload.expectedUpdatedAt && payload.expectedUpdatedAt !== ver.updated_at) throw new AppError('CONFLICT');
 
   const ts = nowIso();
   if (payload.title !== undefined) ver.title = payload.title.trim() || ver.title;
   if (payload.notes !== undefined) ver.notes = payload.notes.trim();
-  if (markSaved) {
+  if (markSaved && ver.status !== 'published') {
     ver.status = 'saved';
     ver.saved_at = ts;
     ver.saved_by = adminId;
@@ -1596,6 +1617,13 @@ export async function adminSaveDraftContents(
   for (const e of payload.edges) {
     db.indoor.edges.push({ ...e, map_version_id: versionId, branch_id: ver.branch_id });
   }
+  const remainingNodes = new Set(payload.nodes.map((n) => n.id));
+  db.indoor.qrLocations = db.indoor.qrLocations.filter((q) => q.map_version_id !== versionId || remainingNodes.has(q.node_id));
+  for (const q of db.locationQrCodes) {
+    if (q.map_version_id === versionId && q.status === 'active' && q.node_id && !remainingNodes.has(q.node_id)) {
+      q.status = 'revoked'; q.revoked_at = ts; q.updated_at = ts; q.revoke_reason = 'Map anchor removed';
+    }
+  }
   if (payload.qrLocations) {
     db.indoor.qrLocations = db.indoor.qrLocations.filter((q) => q.map_version_id !== versionId);
     for (const q of payload.qrLocations) {
@@ -1603,6 +1631,7 @@ export async function adminSaveDraftContents(
     }
   }
 
+  if (ver.status === 'published') rebindPublishedLocations(assembleBundle(ver.branch_id, ver));
   recordHistory(ver.branch_id, versionId, 'save_draft', adminId, admin.full_name, `Lưu bản nháp v${ver.version_number}`);
   await persistAndEmit();
   return assembleBundle(ver.branch_id, ver);
@@ -1620,6 +1649,38 @@ export async function adminValidateMapVersion(
   if (!ver) throw new AppError('NOT_FOUND');
   const bundle = assembleBundle(ver.branch_id, ver);
   return validateIndoorMapBundle(bundle);
+}
+
+function rebindPublishedLocations(bundle: IndoorMapBundle): void {
+  for (const assignment of db.doctorLocationAssignments) {
+    if (assignment.branch_id !== bundle.branchId || assignment.status !== 'active') continue;
+    const room = bundle.objects.find((o) => o.id === assignment.room_object_id) ?? bundle.objects.find((o) =>
+      o.floor_id === assignment.floor_id && o.building_id === assignment.building_id && o.code === assignment.room_code && o.is_active && o.is_visible && !o.is_restricted);
+    if (!room) throw new AppError('IN_USE');
+    assignment.room_object_id = room.id; assignment.room_code = room.code; assignment.room_name = room.name;
+    if (assignment.is_primary) {
+      const doctor = db.doctors.find((d) => d.id === assignment.doctor_id);
+      if (doctor) Object.assign(doctor, { room_object_id: room.id, room: room.code, building_id: room.building_id, floor_id: room.floor_id });
+    }
+  }
+  for (const q of db.locationQrCodes) {
+    if (q.branch_id !== bundle.branchId || q.status !== 'active') continue;
+    const room = q.room_object_id || q.room_code ? bundle.objects.find((o) => o.id === q.room_object_id) ?? bundle.objects.find((o) =>
+      o.code === q.room_code && o.floor_id === q.floor_id && o.building_id === q.building_id && o.is_active && o.is_visible && !o.is_restricted) : null;
+    const oldNode = db.indoor.nodes.find((n) => n.id === q.node_id && (!q.map_version_id || n.map_version_id === q.map_version_id));
+    const node = room?.entry_node_id ? bundle.nodes.find((n) => n.id === room.entry_node_id && n.is_active) : bundle.nodes.find((n) =>
+      n.is_active && (n.id === q.node_id || (oldNode && (n.anchor_key ?? n.id) === (oldNode.anchor_key ?? oldNode.id))));
+    if ((q.node_id || q.room_object_id || ['room', 'indoor_location', 'doctor_room', 'reception'].includes(q.qr_type)) && !node) {
+      q.status = 'revoked'; q.revoked_at = nowIso(); q.revoke_reason = 'Map anchor removed';
+    } else {
+      q.map_version_id = bundle.version.id; q.node_id = node?.id ?? null;
+      if (room) Object.assign(q, { room_object_id: room.id, room_code: room.code, building_id: room.building_id, floor_id: room.floor_id });
+    }
+    q.updated_at = nowIso();
+  }
+  for (const doctor of db.doctors) {
+    if (db.doctorLocationAssignments.some((a) => a.doctor_id === doctor.id)) syncDoctorMapObjects(doctor.id);
+  }
 }
 
 /**
@@ -1645,6 +1706,7 @@ export async function adminPublishMapVersion(
     return { published: false, report, version: { ...ver } };
   }
 
+  rebindPublishedLocations(bundle);
   const ts = nowIso();
   // Archive previous published versions for this branch ONLY
   for (const existing of db.indoor.mapVersions) {
@@ -1861,11 +1923,13 @@ export async function adminDeleteMapVersion(
   adminId: string,
   versionId: string,
   reason = '',
+  options: { revokeQrs?: boolean } = {},
 ): Promise<{ deleted: true; id: string }> {
   if (isRemote()) {
     return rpcWrite<{ deleted: true; id: string }>('app_admin_delete_indoor_version', {
       p_version_id: versionId,
       p_reason: reason.trim(),
+      p_revoke_qrs: options.revokeQrs ?? false,
     });
   }
   await delay(60);
@@ -1878,8 +1942,19 @@ export async function adminDeleteMapVersion(
   const hasActiveQr = db.locationQrCodes.some(
     (q) => q.map_version_id === versionId && q.status === 'active',
   );
-  if (hasActiveQr) throw new AppError('IN_USE');
+  if (hasActiveQr && !options.revokeQrs) throw new AppError('IN_USE');
+  for (const q of db.locationQrCodes) {
+    if (q.map_version_id !== versionId) continue;
+    if (q.status === 'active') { q.status = 'revoked'; q.revoked_at = nowIso(); q.updated_at = q.revoked_at; q.revoke_reason = reason.trim() || 'Map version deleted'; }
+    q.map_version_id = null; q.node_id = null; q.room_object_id = null;
+  }
+  for (const v of db.indoor.mapVersions) if (v.parent_version_id === versionId) v.parent_version_id = null;
+  for (const h of db.indoor.changeHistory) if (h.map_version_id === versionId) h.map_version_id = null;
 
+  const removedRoomIds = new Set(db.indoor.objects.filter((o) => o.map_version_id === versionId).map((o) => o.id));
+  const removedAssignments = db.doctorLocationAssignments.filter((a) => removedRoomIds.has(a.room_object_id));
+  for (const assignment of removedAssignments) await adminDeleteDoctorLocationAssignment(adminId, assignment.id, reason);
+  for (const doctor of db.doctors) if (doctor.room_object_id && removedRoomIds.has(doctor.room_object_id)) Object.assign(doctor, { room_object_id: null, building_id: null, floor_id: null, room: '' });
   db.indoor.mapVersions.splice(idx, 1);
   db.indoor.objects = db.indoor.objects.filter((o) => o.map_version_id !== versionId);
   db.indoor.nodes = db.indoor.nodes.filter((n) => n.map_version_id !== versionId);
@@ -2172,7 +2247,8 @@ export async function adminSaveDoctorLocationAssignment(
   adminId: string,
   input: SaveDoctorLocationAssignmentInput,
 ): Promise<DoctorLocationAssignment> {
-  const isPrimary = Boolean(input.is_primary);
+  const isPrimary = Boolean(input.is_primary) || (!isRemote() && (input.status ?? 'active') === 'active' &&
+    !db.doctorLocationAssignments.some((a) => a.doctor_id === input.doctor_id && a.id !== input.id && a.is_primary && a.status === 'active'));
   const replacePrimary = input.replace_primary ?? isPrimary;
   if (isRemote()) {
     return rpcWrite<DoctorLocationAssignment>('app_admin_save_doctor_assignment', {
@@ -2287,6 +2363,15 @@ export async function adminSaveDoctorLocationAssignment(
     }
   }
 
+  if (saved.is_primary && saved.status !== 'active') {
+    const fallback = db.doctorLocationAssignments.find((a) => a.doctor_id === doctor.id && a.id !== saved.id && a.status === 'active');
+    saved.is_primary = false;
+    if (fallback) {
+      fallback.is_primary = true;
+      Object.assign(doctor, { branch_id: fallback.branch_id, building_id: fallback.building_id, floor_id: fallback.floor_id, room_object_id: fallback.room_object_id, room: fallback.room_code });
+    } else Object.assign(doctor, { building_id: null, floor_id: null, room_object_id: null, room: '' });
+    autoRevokeDoctorRoomQrs(doctor.id);
+  }
   // Bidirectional sync on indoor_map_objects.doctor_ids (removes doctor from any old room!)
   syncDoctorMapObjects(doctor.id);
 

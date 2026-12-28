@@ -53,11 +53,9 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-<<<<<<< HEAD
-    "test": "tsc -p tsconfig.test.json && node --test .test-dist/tests/advanced-features.test.js .test-dist/tests/clinic-location.test.js .test-dist/tests/indoor-navigation.test.js .test-dist/tests/gps-geolocation.test.js .test-dist/tests/sepay-webhook.test.js .test-dist/tests/dynamic-gps-qr.test.js .test-dist/tests/branch-building-floor-map.test.js .test-dist/tests/master-gps-indoor-offline-audit.test.js .test-dist/tests/danang-indoor-map.test.js .test-dist/tests/real-world-flows-and-qr.test.js .test-dist/tests/doctor-location-sync-and-three-roles.test.js .test-dist/tests/indoor-rbac-qr-and-version-lifecycle.test.js"
-=======
-
->>>>>>> 08bb565afeb30c1fbe1d9c0c734764ca4870022e
+    "test": "tsc -p tsconfig.test.json && node --test .test-dist/tests/*.test.js",
+    "sepay:ngrok": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON supabase/dev/sepay-ngrok.mjs",
+    "test": "tsc -p tsconfig.test.json && node --test \".test-dist/tests/*.test.js\""
   },
   "private": true
 }

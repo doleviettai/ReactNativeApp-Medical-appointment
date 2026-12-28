@@ -179,6 +179,7 @@ export interface DoctorInput {
   building_id?: string | null;
   floor_id?: string | null;
   room_object_id?: string | null;
+  location_schedule_note?: string;
   room: string;
   years_experience: number;
   consultation_fee: number;
@@ -190,7 +191,9 @@ export interface DoctorInput {
 export type PatientRecordInput = Pick<Profile, 'full_name' | 'email' | 'phone' | 'gender' | 'date_of_birth' | 'address'>;
 
 /** Doctor-editable professional info. */
-export type ProfessionalInput = Pick<Doctor, 'bio' | 'room' | 'consultation_fee'>;
+export type ProfessionalInput = Pick<Doctor, 'bio' | 'room' | 'consultation_fee'> & {
+  building_id?: string; floor_id?: string; room_object_id?: string;
+};
 
 export type PersonalInput = Pick<Profile, 'full_name' | 'phone' | 'date_of_birth' | 'gender' | 'address'>;
 

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Pressable, StyleSheet, View } from 'react-native';
 
 import { adminGetMapVersionBundle, resolveBuildingStatus, resolveFloorStatus } from '@/core/data/indoor-repository';
+import { removeIndoorObject, updateIndoorObjectGeometry } from '@/core/domain/indoor-editor-rules';
 import { buildDaNangSampleDraftLayout } from '@/core/domain/danang-sample-template';
 import {
   calibrateFromTwoPoints,
@@ -254,6 +255,7 @@ export default function AdminIndoorMapsScreen() {
   const [selectedObjectIds, setSelectedObjectIds] = useState<string[]>([]);
   const [clipboardObject, setClipboardObject] = useState<IndoorMapObject | null>(null);
   const [deletedObjects, setDeletedObjects] = useState<IndoorMapObject[]>([]);
+  const deletedObjectGraphs = useRef(new Map<string, { nodes: IndoorNavNode[]; edges: IndoorNavEdge[] }>());
 
   const [cloneSourceFloor, setCloneSourceFloor] = useState<IndoorFloor | null>(null);
   const [cloneTargetBldId, setCloneTargetBldId] = useState('');
@@ -266,6 +268,11 @@ export default function AdminIndoorMapsScreen() {
   const [draftNodes, setDraftNodes] = useState<IndoorNavNode[]>([]);
   const [draftEdges, setDraftEdges] = useState<IndoorNavEdge[]>([]);
   const [dirty, setDirty] = useState(false);
+  const [pendingEditorAction, setPendingEditorAction] = useState<(() => void) | null>(null);
+  const requestEditorChange = (action: () => void) => {
+    if (dirty) setPendingEditorAction(() => action);
+    else action();
+  };
   /** Which saved content the drawing on screen started from. */
   const [base, setBase] = useState<{ id: string; updatedAt: string } | null>(null);
   const [undoStack, setUndoStack] = useState<DraftSnapshot[]>([]);
@@ -276,7 +283,7 @@ export default function AdminIndoorMapsScreen() {
   useEffect(() => {
     if (!loadedBundle) return;
     const { id, updated_at: updatedAt } = loadedBundle.version;
-    if (base?.id === id && (dirty || base.updatedAt === updatedAt)) return;
+    if (base?.id === id && (dirty || base.updatedAt >= updatedAt)) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       if (cancelled) return;
@@ -287,6 +294,8 @@ export default function AdminIndoorMapsScreen() {
       setDirty(false);
       setUndoStack([]);
       setRedoStack([]);
+      setDeletedObjects([]);
+      deletedObjectGraphs.current.clear();
     }, 0);
     return () => {
       cancelled = true;
@@ -362,16 +371,18 @@ export default function AdminIndoorMapsScreen() {
   }, [currentFloor]);
 
   const isDraft = loadedBundle?.version.status === 'draft' || loadedBundle?.version.status === 'saved';
+  const isPublished = loadedBundle?.version.status === 'published';
+  const isEditable = (isDraft || isPublished) && base?.id === loadedBundle?.version.id;
 
   const workingBundle = useMemo<IndoorMapBundle | null>(() => {
-    if (!loadedBundle) return null;
+    if (!loadedBundle || base?.id !== loadedBundle.version.id) return null;
     return {
       ...loadedBundle,
       objects: draftObjects,
       nodes: draftNodes,
       edges: draftEdges,
     };
-  }, [loadedBundle, draftObjects, draftNodes, draftEdges]);
+  }, [loadedBundle, base?.id, draftObjects, draftNodes, draftEdges]);
 
   /** Counts drawing changes, so a change made while a save is running is still marked as unsaved. */
   const edits = useRef(0);
@@ -412,7 +423,7 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleCreateDraft = async (empty = false) => {
-    if (!user) return;
+    if (!user || createDraftMut.busy) return;
     const res = await createDraftMut.run(user.id, selectedBranchId, { empty });
     if (res.ok) {
       setSelectedVersionId(res.value.version.id);
@@ -425,10 +436,10 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleSaveDraft = useCallback(async (opts: { silent?: boolean; exitAfter?: boolean } = {}): Promise<boolean> => {
-    if (!user || !loadedBundle || !isDraft || !workingBundle) return false;
+    if (!user || !loadedBundle || !isEditable || !workingBundle) return false;
     // Block saving when validation fails (structural, bounds, connectivity, or wall-crossing errors)
     const report = validateIndoorMapBundle(workingBundle);
-    if (!report.isValid) {
+    if (isPublished && !report.isValid) {
       setValidationReport(report);
       if (!opts.silent) {
         setSaveIndicator('error');
@@ -461,9 +472,9 @@ export default function AdminIndoorMapsScreen() {
       }
       reloadBundle();
       if (!opts.silent) {
-        toast({ tone: 'success', title: 'Đã lưu bền vững vào Supabase', description: 'Trạng thái: Đã lưu (chưa xuất bản công khai).' });
+        toast({ tone: 'success', title: isPublished ? 'Đã cập nhật bản đồ chính thức' : 'Đã lưu bản nháp', description: isPublished ? 'Bệnh nhân nhận bản đồ đã cập nhật khi tải lại.' : 'Bản nháp được lưu và có thể tiếp tục hoàn thiện đường đi.' });
       }
-      if (opts.exitAfter) {
+      if (opts.exitAfter && edits.current === editsAtSave) {
         router.back();
       }
     } else if (res.code === 'CONFLICT') {
@@ -478,7 +489,7 @@ export default function AdminIndoorMapsScreen() {
       if (!opts.silent) toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
     }
     return res.ok;
-  }, [user, loadedBundle, isDraft, workingBundle, saveDraftMut, draftObjects, draftNodes, draftEdges, base?.updatedAt, reloadBundle, toast]);
+  }, [user, loadedBundle, isEditable, isPublished, workingBundle, saveDraftMut, draftObjects, draftNodes, draftEdges, base?.updatedAt, reloadBundle, toast]);
 
   const handleGenerateDaNangSample = async () => {
     if (!user || !selectedBranchId || generatingSample) return;
@@ -604,7 +615,7 @@ export default function AdminIndoorMapsScreen() {
       toast({
         tone: 'success',
         title: `Đã tạo bản đồ mẫu Đà Nẵng (DRAFT v${ver.version_number})`,
-        description: `${layout.objects.length} đối tượng · ${layout.nodes.length} node · ${layout.edges.length} tuyến nối đã lưu lên Supabase.`,
+        description: `${layout.objects.length} đối tượng · ${layout.nodes.length} node · ${layout.edges.length} tuyến nối đã lưu.`,
       });
     } finally {
       setGeneratingSample(false);
@@ -633,7 +644,7 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleDuplicateRoom = () => {
-    if (!selectedObject || !isDraft || !currentFloor) return;
+    if (!selectedObject || !isEditable || !currentFloor) return;
     pushUndo();
     const existingCodes = new Set(draftObjects.map((o) => o.code.trim().toUpperCase()));
     let suffix = 1;
@@ -885,7 +896,7 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleCanvasTap = (mx: number, my: number) => {
-    if (!isDraft || !loadedBundle || !currentFloor || tool === 'select' || tool === 'connect_edge') return;
+    if (!isEditable || !loadedBundle || !currentFloor || tool === 'select' || tool === 'connect_edge') return;
     const verId = loadedBundle.version.id;
 
     if (tool === 'add_node') {
@@ -942,6 +953,14 @@ export default function AdminIndoorMapsScreen() {
     };
     const cfg = typeMap[tool];
     if (!cfg) return;
+    const usedCodes = new Set(draftObjects.filter((o) => o.floor_id === currentFloor.id).map((o) => o.code.trim().toUpperCase()));
+    const originalCode = cfg.code;
+    let codeSuffix = 2;
+    while (cfg.code && usedCodes.has(cfg.code.toUpperCase())) cfg.code = originalCode + '-' + codeSuffix++;
+    if (cfg.w > currentFloor.width_meters || cfg.h > currentFloor.height_meters) {
+      toast({ tone: 'error', title: 'Đối tượng lớn hơn mặt bằng', description: 'Mở rộng kích thước tầng trước khi thêm.' });
+      return;
+    }
 
     let placedX = Math.max(0, Math.min(currentFloor.width_meters - cfg.w, mx - cfg.w / 2));
     let placedY = Math.max(0, Math.min(currentFloor.height_meters - cfg.h, my - cfg.h / 2));
@@ -1033,7 +1052,7 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleNodePress = (node: IndoorNavNode) => {
-    if (tool === 'connect_edge' && isDraft && loadedBundle) {
+    if (tool === 'connect_edge' && isEditable && loadedBundle) {
       if (!connectFromNodeId) {
         setConnectFromNodeId(node.id);
         toast({ tone: 'info', title: `Đã chọn điểm đầu: ${node.label || node.id}`, description: 'Chạm điểm thứ 2 để nối đoạn đường.' });
@@ -1181,7 +1200,7 @@ export default function AdminIndoorMapsScreen() {
     rotation_deg?: number;
     elevation_meters?: number | null;
   }) => {
-    if (!selectedObject || !currentFloor || !isDraft) return false;
+    if (!selectedObject || !currentFloor || !isEditable) return false;
     if (selectedObject.is_locked) {
       toast({ tone: 'info', title: 'Đối tượng đang khóa vị trí', description: 'Mở khóa trước khi thay đổi tọa độ hoặc kích thước.' });
       return false;
@@ -1217,16 +1236,17 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleMoveObject = (obj: IndoorMapObject, nextX: number, nextY: number) => {
-    if (!isDraft || !currentFloor || obj.is_locked) return;
+    const objectFloor = workingBundle?.floors.find((f) => f.id === obj.floor_id);
+    if (!isEditable || !objectFloor || obj.is_locked) return;
     const candidate = { x: nextX, y: nextY, width: obj.width, height: obj.height, rotation_deg: obj.rotation_deg };
-    const bounds = validateObjectWithinFloorBounds(candidate, currentFloor);
+    const bounds = validateObjectWithinFloorBounds(candidate, objectFloor);
     if (!bounds.valid) {
       toast({ tone: 'error', title: 'Không thể kéo ra ngoài bản đồ', description: bounds.violations[0]?.message });
       return;
     }
     const overlaps = findOverlappingObjects(
       { ...candidate, object_type: obj.object_type },
-      draftObjects.filter((o) => o.floor_id === currentFloor.id),
+      draftObjects.filter((o) => o.floor_id === objectFloor.id),
       obj.id,
     );
     if (overlaps.length > 0) {
@@ -1238,14 +1258,17 @@ export default function AdminIndoorMapsScreen() {
       return;
     }
     pushUndo();
-    setDraftObjects((prev) => prev.map((o) => (o.id === obj.id ? { ...o, x: nextX, y: nextY } : o)));
+    if (workingBundle) {
+      const updated = updateIndoorObjectGeometry(workingBundle, obj.id, { x: nextX, y: nextY });
+      setDraftObjects(updated.objects); setDraftNodes(updated.nodes); setDraftEdges(updated.edges);
+    }
     setSelectedObjectId(obj.id);
     setSelectedNodeId(null);
     setSelectedEdgeId(null);
   };
 
   const handleMoveNode = (node: IndoorNavNode, nextX: number, nextY: number) => {
-    if (!isDraft || !currentFloor) return;
+    if (!isEditable || !currentFloor) return;
     const check = validateNodeWithinFloorBounds({ x: nextX, y: nextY }, currentFloor);
     if (!check.valid) {
       toast({ tone: 'error', title: 'Điểm định tuyến vượt phạm vi bản đồ', description: check.message });
@@ -1271,7 +1294,7 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleApplyObjectParams = () => {
-    if (!selectedObject || !currentFloor || !isDraft) return;
+    if (!selectedObject || !currentFloor || !isEditable) return;
     const rawW = Number(objWidthText.replace(',', '.'));
     const rawH = Number(objHeightText.replace(',', '.'));
     const rawX = Number(objXText.replace(',', '.'));
@@ -1314,7 +1337,7 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleResetObjectParams = () => {
-    if (!selectedObject || !currentFloor || !isDraft) return;
+    if (!selectedObject || !currentFloor || !isEditable) return;
     const def = defaultDimsForType(selectedObject.object_type);
     const w = Math.min(def.w, currentFloor.width_meters);
     const h = Math.min(def.h, currentFloor.height_meters);
@@ -1325,7 +1348,7 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleApplyNodeCoords = () => {
-    if (!selectedNode || !currentFloor || !isDraft) return;
+    if (!selectedNode || !currentFloor || !isEditable) return;
     const rawX = Number(nodeXText.replace(',', '.'));
     const rawY = Number(nodeYText.replace(',', '.'));
     if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) {
@@ -1360,7 +1383,7 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleApplyEdgeDistance = () => {
-    if (!selectedEdge || !isDraft) return;
+    if (!selectedEdge || !isEditable) return;
     const n = Number(edgeDistText.replace(',', '.'));
     if (!Number.isFinite(n) || n <= 0) {
       setEdgeParamError('Khoảng cách đoạn đường phải là số dương (m).');
@@ -1492,9 +1515,12 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const updateSelectedObject = (patch: Partial<IndoorMapObject>) => {
-    if (!selectedObjectId || !isDraft) return;
+    if (!selectedObjectId || !isEditable) return;
     pushUndo();
-    setDraftObjects((prev) => prev.map((o) => (o.id === selectedObjectId ? { ...o, ...patch } : o)));
+    if (workingBundle) {
+      const updated = updateIndoorObjectGeometry(workingBundle, selectedObjectId, patch);
+      setDraftObjects(updated.objects); setDraftNodes(updated.nodes); setDraftEdges(updated.edges);
+    }
     // The door keeps its automatic name in step with the room; a name typed by hand is left alone.
     if (selectedObject && (patch.code !== undefined || patch.name !== undefined)) {
       const before = doorLabel(selectedObject);
@@ -1504,7 +1530,7 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const deleteSelectedObject = () => {
-    if (!selectedObjectId || !isDraft) return;
+    if (!selectedObjectId || !isEditable || !workingBundle) return;
     const victim = draftObjects.find((o) => o.id === selectedObjectId);
     if (victim?.is_locked) {
       toast({ tone: 'info', title: 'Đối tượng đang khóa vị trí', description: 'Mở khóa trước khi xóa.' });
@@ -1512,16 +1538,31 @@ export default function AdminIndoorMapsScreen() {
     }
     pushUndo();
     if (victim) setDeletedObjects((prev) => [victim, ...prev.slice(0, 14)]);
-    setDraftObjects((prev) => prev.filter((o) => o.id !== selectedObjectId));
-    setDraftNodes((prev) => prev.map((n) => (n.room_id === selectedObjectId ? { ...n, room_id: null } : n)));
+    const updated = removeIndoorObject(workingBundle, selectedObjectId);
+    const keptNodeIds = new Set(updated.nodes.map((n) => n.id));
+    const keptEdgeIds = new Set(updated.edges.map((e) => e.id));
+    deletedObjectGraphs.current.set(selectedObjectId, {
+      nodes: draftNodes.filter((n) => !keptNodeIds.has(n.id)),
+      edges: draftEdges.filter((e) => !keptEdgeIds.has(e.id)),
+    });
+    setDraftObjects(updated.objects); setDraftNodes(updated.nodes); setDraftEdges(updated.edges);
     setSelectedObjectId(null);
     setSelectedObjectIds((prev) => prev.filter((id) => id !== selectedObjectId));
   };
 
   const handleRestoreDeletedObject = (obj: IndoorMapObject) => {
-    if (!isDraft) return;
+    if (!isEditable) return;
     pushUndo();
     setDraftObjects((prev) => [...prev, obj]);
+    const graph = deletedObjectGraphs.current.get(obj.id);
+    if (graph) {
+      const nodeIds = new Set(draftNodes.map((n) => n.id));
+      const restoredNodes = [...draftNodes, ...graph.nodes.filter((n) => !nodeIds.has(n.id))];
+      const allNodeIds = new Set(restoredNodes.map((n) => n.id));
+      const edgeIds = new Set(draftEdges.map((e) => e.id));
+      setDraftNodes(restoredNodes);
+      setDraftEdges([...draftEdges, ...graph.edges.filter((e) => !edgeIds.has(e.id) && allNodeIds.has(e.from_node_id) && allNodeIds.has(e.to_node_id))]);
+    }
     setDeletedObjects((prev) => prev.filter((o) => o.id !== obj.id));
     setSelectedObjectId(obj.id);
     toast({ tone: 'success', title: `Đã khôi phục ${obj.name || obj.code}` });
@@ -1534,7 +1575,7 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handlePasteClipboard = () => {
-    if (!clipboardObject || !isDraft || !currentFloor || !loadedBundle) return;
+    if (!clipboardObject || !isEditable || !currentFloor || !loadedBundle) return;
     pushUndo();
     const newId = makeTempId('obj');
     const existingCodes = new Set(draftObjects.map((o) => o.code.trim().toUpperCase()));
@@ -1565,7 +1606,7 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleAlignSelected = (mode: 'left' | 'top' | 'center_x' | 'center_y') => {
-    if (!isDraft || selectedObjectIds.length < 2 || !currentFloor) return;
+    if (!isEditable || selectedObjectIds.length < 2 || !currentFloor) return;
     const targets = draftObjects.filter((o) => selectedObjectIds.includes(o.id) && !o.is_locked);
     if (targets.length < 2) {
       toast({ tone: 'info', title: 'Cần chọn ít nhất 2 đối tượng chưa khóa để căn chỉnh.' });
@@ -1594,7 +1635,7 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleBatchToggle = (field: 'is_locked' | 'is_visible', value: boolean) => {
-    if (!isDraft || selectedObjectIds.length === 0) return;
+    if (!isEditable || selectedObjectIds.length === 0) return;
     pushUndo();
     const idSet = new Set(selectedObjectIds);
     setDraftObjects((prev) => prev.map((o) => (idSet.has(o.id) ? { ...o, [field]: value } : o)));
@@ -1602,13 +1643,13 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const updateSelectedNode = (patch: Partial<IndoorNavNode>) => {
-    if (!selectedNodeId || !isDraft) return;
+    if (!selectedNodeId || !isEditable) return;
     pushUndo();
     setDraftNodes((prev) => prev.map((n) => (n.id === selectedNodeId ? { ...n, ...patch } : n)));
   };
 
   const deleteSelectedNode = () => {
-    if (!selectedNodeId || !isDraft) return;
+    if (!selectedNodeId || !isEditable) return;
     pushUndo();
     setDraftNodes((prev) => prev.filter((n) => n.id !== selectedNodeId));
     setDraftObjects((prev) => prev.map((o) => (o.entry_node_id === selectedNodeId ? { ...o, entry_node_id: null } : o)));
@@ -1617,7 +1658,7 @@ export default function AdminIndoorMapsScreen() {
   };
 
   const handleLinkVerticalNode = () => {
-    if (!selectedNode || !verticalTargetNodeId || !loadedBundle || !isDraft) return;
+    if (!selectedNode || !verticalTargetNodeId || !loadedBundle || !isEditable) return;
     const target = draftNodes.find((n) => n.id === verticalTargetNodeId);
     if (!target || target.id === selectedNode.id) return;
     pushUndo();
@@ -1763,7 +1804,7 @@ export default function AdminIndoorMapsScreen() {
 
   const handleToggleEdgeLive = async (edge: IndoorNavEdge) => {
     if (!user) return;
-    if (isDraft) {
+    if (isEditable) {
       pushUndo();
       const reason = edgeCloseReason.trim() || 'Đang sửa chữa / tạm đóng';
       setDraftEdges((prev) =>
@@ -1894,7 +1935,7 @@ export default function AdminIndoorMapsScreen() {
             icon="add-circle-outline"
             size="sm"
             loading={createDraftMut.busy}
-            onPress={() => void handleCreateDraft(false)}
+            onPress={() => requestEditorChange(() => void handleCreateDraft(false))}
           />
         }
       />
@@ -1910,8 +1951,12 @@ export default function AdminIndoorMapsScreen() {
                 key={b.id}
                 accessibilityRole="button"
                 onPress={() => {
-                  setSelectedBranchId(b.id);
-                  setValidationReport(null);
+                  if (b.id === selectedBranchId) return;
+                  requestEditorChange(() => {
+                    setSelectedBranchId(b.id);
+                    setSelectedVersionId(undefined);
+                    setValidationReport(null);
+                  });
                 }}
                 style={[
                   styles.chip,
@@ -1960,7 +2005,7 @@ export default function AdminIndoorMapsScreen() {
                     </ThemedText>
                   </View>
                   <View style={styles.chipRow}>
-                    {isDraft ? (
+                    {isEditable ? (
                       <View
                         style={[
                           styles.statusBadge,
@@ -1989,7 +2034,7 @@ export default function AdminIndoorMapsScreen() {
                             fontWeight: '700',
                           }}>
                           {saveIndicator === 'error'
-                            ? 'Lỗi lưu — Bấm Lưu nháp để thử lại'
+                            ? 'Lỗi lưu — Bấm Lưu để thử lại'
                             : saveIndicator === 'saving'
                               ? 'Đang tự động lưu…'
                               : dirty || saveIndicator === 'unsaved'
@@ -2018,17 +2063,18 @@ export default function AdminIndoorMapsScreen() {
                   </Notice>
                 ) : null}
 
-                {!isDraft ? (
+                {isPublished ? <Notice tone="info">Bạn có thể thêm, sửa, thay thế, xóa và kéo thả đối tượng. Bấm “Lưu bản chính thức” để cập nhật bản đồ bệnh nhân; bản vẽ phải hợp lệ trước khi lưu.</Notice> : null}
+                {!isEditable ? (
                   <Notice tone="info">
                     Phiên bản này đang ở trạng thái “{INDOOR_STATUS_LABEL[loadedBundle.version.status].label}” nên không sửa trực tiếp để tránh làm hỏng bản đồ bệnh nhân đang xem. Bấm “Tạo bản nháp mới” để nhân bản và chỉnh sửa an toàn.
                   </Notice>
                 ) : null}
 
                 <View style={styles.chipRow}>
-                  {isDraft ? (
+                  {isEditable ? (
                     <>
                       <Button
-                        title={dirty ? 'Lưu nháp *' : 'Lưu nháp'}
+                        title={isPublished ? (dirty ? 'Lưu bản chính thức *' : 'Lưu bản chính thức') : (dirty ? 'Lưu nháp *' : 'Lưu nháp')}
                         icon="save-outline"
                         size="sm"
                         loading={busyKey === 'save-draft'}
@@ -2304,7 +2350,7 @@ export default function AdminIndoorMapsScreen() {
                         variant="secondary"
                         onPress={() => setShowRuler((v) => !v)}
                       />
-                      {isDraft ? (
+                      {isEditable ? (
                         <>
                           <Button
                             title={resizePanelOpen ? 'Đóng chỉnh kích thước map' : 'Chỉnh kích thước bản đồ'}
@@ -2332,7 +2378,7 @@ export default function AdminIndoorMapsScreen() {
                           Thiết lập lại kích thước bản đồ tầng: {currentFloor.name}
                         </ThemedText>
                         <ThemedText type="caption" themeColor="textSecondary">
-                          Có thể xóa hoàn toàn giá trị cũ và nhập kích thước mới. Các phòng, node và đoạn đường hiện có sẽ KHÔNG bị tự động xóa; bản đồ đã xuất bản không bị ảnh hưởng.
+                          Có thể xóa hoàn toàn giá trị cũ và nhập kích thước mới. Kích thước được áp dụng cho tầng trong các phiên bản. Hệ thống giữ các đối tượng hiện có và chặn thu nhỏ nếu có đối tượng nằm ngoài phạm vi mới.
                         </ThemedText>
                         <View style={styles.grid2}>
                           <View style={styles.flex}>
@@ -2390,7 +2436,7 @@ export default function AdminIndoorMapsScreen() {
                           <Notice tone="warning">
                             Cảnh báo xem trước: {floorResizePreview.outOfBoundsObjects.length} đối tượng và {floorResizePreview.outOfBoundsNodes.length} node sẽ nằm ngoài phạm vi mới (
                             {[...floorResizePreview.outOfBoundsObjects.map((o) => o.name), ...floorResizePreview.outOfBoundsNodes.map((n) => n.label)].slice(0, 4).join(', ')}
-                            ). Bạn cần điều chỉnh vị trí các đối tượng này trước khi xuất bản.
+                            ). Hệ thống chặn thu nhỏ cho đến khi các đối tượng nằm trong phạm vi mới.
                           </Notice>
                         ) : floorResizePreview?.validDimensions ? (
                           <Notice tone="info">Xem trước hợp lệ: tất cả đối tượng và điểm định tuyến hiện có đều nằm trong phạm vi mới.</Notice>
@@ -2442,7 +2488,7 @@ export default function AdminIndoorMapsScreen() {
               {/* 3-COLUMN STUDIO WORKSPACE (Desktop: Left Palette | Center Canvas | Right Inspector; Mobile: Stacked) */}
               <View style={[styles.studioRow, !isDesktop && styles.studioColumn]}>
                 {/* LEFT PANEL: Categorized Draggable/Placeable Object Palette & Floor Objects */}
-                {viewMode === '2d' && !previewMode && !calibrationMode ? (
+                {!previewMode && !calibrationMode ? (
                   <Card style={[styles.card, isDesktop ? styles.leftPanel : styles.fullPanel]}>
                     <ThemedText type="smallBold">Đối tượng vẽ & kéo thả</ThemedText>
                     <ThemedText type="caption" themeColor="textSecondary">
@@ -2452,7 +2498,7 @@ export default function AdminIndoorMapsScreen() {
                           ? 'Chế độ Nối tuyến: chạm lần lượt 2 điểm định tuyến.'
                           : 'Chạm vào vị trí trống trên canvas để đặt đối tượng.'}
                     </ThemedText>
-                    {isDraft ? (
+                    {isEditable ? (
                       <>
                         {(
                           [
@@ -2632,6 +2678,7 @@ export default function AdminIndoorMapsScreen() {
                 <View style={styles.centerPanel}>
                   {viewMode === '2d' && currentFloor ? (
                     <FloorPlan2D
+                      key={loadedBundle.version.id + currentFloor.id}
                       floor={currentFloor}
                       objects={draftObjects}
                       nodes={draftNodes}
@@ -2644,7 +2691,7 @@ export default function AdminIndoorMapsScreen() {
                       showRuler={showRuler}
                       snapEnabled={snapGridEnabled}
                       snapObjectsEnabled={snapObjectsEnabled}
-                      dragEnabled={isDraft && !previewMode && tool === 'select'}
+                      dragEnabled={isEditable && !previewMode && tool === 'select'}
                       calibrationMode={calibrationMode}
                       calibrationPoints={calibrationPoints}
                       onCalibrationTap={handleCalibrationTap}
@@ -2681,8 +2728,14 @@ export default function AdminIndoorMapsScreen() {
                       bundle={workingBundle}
                       buildingId={effectiveBuildingId}
                       currentFloorId={effectiveFloorId}
+                      editorMode={isEditable && !previewMode}
+                      dragEnabled={isEditable && !previewMode && tool === 'select'}
+                      onMoveObject={handleMoveObject}
+                      onCanvasTap={handleCanvasTap}
                       route={previewRoute}
                       onSelectRoom={(room, bld, fl) => {
+                        setSelectedBuildingId(bld.id);
+                        setSelectedFloorId(fl.id);
                         setSelectedObjectId(room.id);
                         toast({ tone: 'info', title: `${room.name} (${room.code})`, description: `${bld.name} · ${fl.name}` });
                       }}
@@ -2740,7 +2793,7 @@ export default function AdminIndoorMapsScreen() {
                           <ThemedText type="heading">
                             Thuộc tính: {INDOOR_OBJECT_META[selectedObject.object_type].label}
                           </ThemedText>
-                          {isDraft ? (
+                          {isEditable ? (
                             <View style={styles.chipRow}>
                               <Button
                                 title={selectedObject.is_locked ? 'Mở khóa' : 'Khóa'}
@@ -2767,7 +2820,7 @@ export default function AdminIndoorMapsScreen() {
                           {selectedObject.is_active ? 'Hoạt động' : 'Tạm đóng'} ·{' '}
                           {VERIFICATION_STATUS_LABEL[selectedObject.verification_status ?? 'draft'].label}
                         </ThemedText>
-                        {isDraft ? (
+                        {isEditable ? (
                           <View style={styles.toolSection}>
                             <ThemedText type="caption" themeColor="textSecondary">Màu hiển thị & Biểu tượng</ThemedText>
                             <View style={styles.chipRow}>
@@ -2822,7 +2875,7 @@ export default function AdminIndoorMapsScreen() {
                             </View>
                           </View>
                         ) : null}
-                        {isDraft ? (
+                        {isEditable ? (
                           <View style={styles.toolSection}>
                             <ThemedText type="caption" themeColor="textSecondary">Loại đối tượng</ThemedText>
                             <View style={styles.chipRow}>
@@ -2888,7 +2941,7 @@ export default function AdminIndoorMapsScreen() {
                             <TextField
                               label="Mã phòng / ký hiệu"
                               value={selectedObject.code}
-                        editable={isDraft}
+                        editable={isEditable}
                         onChangeText={(v) => updateSelectedObject({ code: v })}
                       />
                     </View>
@@ -2896,7 +2949,7 @@ export default function AdminIndoorMapsScreen() {
                       <TextField
                         label="Tên hiển thị"
                         value={selectedObject.name}
-                        editable={isDraft}
+                        editable={isEditable}
                         onChangeText={(v) => updateSelectedObject({ name: v })}
                       />
                     </View>
@@ -2908,7 +2961,7 @@ export default function AdminIndoorMapsScreen() {
                       <TextField
                         label={`Chiều dài (${measureUnit})`}
                         value={objWidthText}
-                        editable={isDraft}
+                        editable={isEditable}
                         keyboardType="decimal-pad"
                         placeholder="Nhập chiều dài mới…"
                         onChangeText={(v) => {
@@ -2921,7 +2974,7 @@ export default function AdminIndoorMapsScreen() {
                       <TextField
                         label={`Chiều rộng (${measureUnit})`}
                         value={objHeightText}
-                        editable={isDraft}
+                        editable={isEditable}
                         keyboardType="decimal-pad"
                         placeholder="Nhập chiều rộng mới…"
                         onChangeText={(v) => {
@@ -2936,7 +2989,7 @@ export default function AdminIndoorMapsScreen() {
                       <TextField
                         label={`Tọa độ X (${measureUnit})`}
                         value={objXText}
-                        editable={isDraft}
+                        editable={isEditable}
                         keyboardType="decimal-pad"
                         onChangeText={(v) => {
                           setObjXText(v);
@@ -2948,7 +3001,7 @@ export default function AdminIndoorMapsScreen() {
                       <TextField
                         label={`Tọa độ Y (${measureUnit})`}
                         value={objYText}
-                        editable={isDraft}
+                        editable={isEditable}
                         keyboardType="decimal-pad"
                         onChangeText={(v) => {
                           setObjYText(v);
@@ -2962,7 +3015,7 @@ export default function AdminIndoorMapsScreen() {
                       <TextField
                         label="Góc xoay (°)"
                         value={objRotText}
-                        editable={isDraft}
+                        editable={isEditable}
                         keyboardType="decimal-pad"
                         placeholder="0"
                         onChangeText={(v) => {
@@ -2975,7 +3028,7 @@ export default function AdminIndoorMapsScreen() {
                       <TextField
                         label="Khoa / Chuyên khoa"
                         value={selectedObject.department}
-                        editable={isDraft}
+                        editable={isEditable}
                         onChangeText={(v) => updateSelectedObject({ department: v })}
                       />
                     </View>
@@ -2986,7 +3039,7 @@ export default function AdminIndoorMapsScreen() {
                   </ThemedText>
                   {objParamError ? <Notice tone="danger">{objParamError}</Notice> : null}
 
-                  {isDraft ? (
+                  {isEditable ? (
                     <View style={styles.chipRow}>
                       <Button title="Áp dụng thông số" icon="checkmark-outline" size="sm" onPress={handleApplyObjectParams} />
                       <Button title="Đặt lại mặc định" icon="refresh-outline" size="sm" variant="secondary" onPress={handleResetObjectParams} />
@@ -3046,7 +3099,7 @@ export default function AdminIndoorMapsScreen() {
                       <TextField
                         label="Chiều cao trần / đối tượng (m — tùy chọn)"
                         value={objElevText}
-                        editable={isDraft}
+                        editable={isEditable}
                         keyboardType="decimal-pad"
                         placeholder="VD: 3.2"
                         onChangeText={(v) => {
@@ -3060,7 +3113,7 @@ export default function AdminIndoorMapsScreen() {
                             <TextField
                               label="Tầng bắt đầu → Tầng kết thúc"
                               value={String(selectedObject.metadata?.floorRange ?? '')}
-                              editable={isDraft}
+                              editable={isEditable}
                               placeholder="VD: B1 → T3"
                               onChangeText={(v) => updateSelectedObject({ metadata: { ...(selectedObject.metadata ?? {}), floorRange: v } })}
                             />
@@ -3069,7 +3122,7 @@ export default function AdminIndoorMapsScreen() {
                             <TextField
                               label="Số bậc (nếu là cầu thang)"
                               value={String(selectedObject.metadata?.stepCount ?? '')}
-                              editable={isDraft}
+                              editable={isEditable}
                               keyboardType="number-pad"
                               placeholder="VD: 24"
                               onChangeText={(v) => updateSelectedObject({ metadata: { ...(selectedObject.metadata ?? {}), stepCount: v } })}
@@ -3080,7 +3133,7 @@ export default function AdminIndoorMapsScreen() {
                       <TextField
                         label="Mô tả / Ghi chú vận hành"
                         value={selectedObject.description}
-                        editable={isDraft}
+                        editable={isEditable}
                         onChangeText={(v) => updateSelectedObject({ description: v })}
                         multiline
                       />
@@ -3096,17 +3149,17 @@ export default function AdminIndoorMapsScreen() {
                     <ThemedText type="heading">
                       Điểm định tuyến: {INDOOR_NODE_LABEL[selectedNode.node_type]}
                     </ThemedText>
-                    {isDraft ? (
+                    {isEditable ? (
                       <Button title="Xóa điểm" size="sm" variant="danger" onPress={deleteSelectedNode} />
                     ) : null}
                   </View>
                   <TextField
                     label="Nhãn mốc nhận biết"
                     value={selectedNode.label}
-                    editable={isDraft}
+                    editable={isEditable}
                     onChangeText={(v) => updateSelectedNode({ label: v })}
                   />
-                  {isDraft ? (
+                  {isEditable ? (
                     <>
                       <View style={styles.grid2}>
                         <View style={styles.flex}>
@@ -3197,7 +3250,7 @@ export default function AdminIndoorMapsScreen() {
                     {selectedEdge.is_bidirectional ? 'Hai chiều' : 'Một chiều'} · Xe lăn:{' '}
                     {selectedEdge.wheelchair_accessible ? 'Phù hợp' : 'Không phù hợp'}
                   </ThemedText>
-                  {isDraft ? (
+                  {isEditable ? (
                     <>
                       <View style={styles.grid2}>
                         <View style={styles.flex}>
@@ -3281,7 +3334,7 @@ export default function AdminIndoorMapsScreen() {
                   <ThemedText type="caption" themeColor="primary" style={{ fontWeight: '700' }}>
                     {INDOOR_STATUS_LABEL[loadedBundle.version.status].label} · v{loadedBundle.version.version_number} ·{' '}
                     {draftObjects.length} đối tượng · {draftNodes.length} node · {draftEdges.length} tuyến ·{' '}
-                    {dirty ? 'Chưa lưu' : 'Đã đồng bộ Supabase'}
+                    {dirty ? 'Chưa lưu' : 'Đã lưu phiên bản'}
                   </ThemedText>
                 </View>
               </Card>
@@ -3808,12 +3861,11 @@ export default function AdminIndoorMapsScreen() {
                   </View>
                   <View style={styles.chipRow}>
                     <Button
-                      title={ver.status === 'draft' || ver.status === 'saved' ? 'Sửa' : 'Xem'}
+                      title={ver.status === 'archived' ? 'Xem' : 'Sửa'}
                       size="sm"
                       variant="secondary"
                       onPress={() => {
-                        setSelectedVersionId(ver.id);
-                        setTab('editor');
+                        requestEditorChange(() => { setSelectedVersionId(ver.id); setTab('editor'); });
                       }}
                     />
                     <Button
@@ -3898,6 +3950,16 @@ export default function AdminIndoorMapsScreen() {
         </View>
       ) : null}
 
+      <ConfirmDialog
+        open={pendingEditorAction !== null}
+        title="Bản vẽ có thay đổi chưa lưu"
+        message="Chuyển sang bản đồ khác sẽ bỏ các thay đổi đang vẽ. Chọn Hủy để quay lại và lưu bản vẽ trước."
+        confirmLabel="Bỏ thay đổi và chuyển"
+        cancelLabel="Hủy"
+        tone="danger"
+        onClose={() => setPendingEditorAction(null)}
+        onConfirm={() => { const action = pendingEditorAction; setPendingEditorAction(null); action?.(); }}
+      />
       {/* Publish Confirmation Dialog (Admin must explicitly confirm before publishing!) */}
       <ConfirmDialog
         open={confirmPublishOpen}
@@ -3970,7 +4032,7 @@ export default function AdminIndoorMapsScreen() {
       <ConfirmDialog
         open={deleteVersionTarget !== null}
         title="Xóa phiên bản bản đồ?"
-        message={`Xóa phiên bản v${deleteVersionTarget?.versionNumber ?? ''} (${deleteVersionTarget?.title ?? ''}). Hệ thống tự động chặn nếu phiên bản đang được xuất bản hoặc còn mã QR đang hoạt động tham chiếu.`}
+        message={`Xóa phiên bản v${deleteVersionTarget?.versionNumber ?? ''} (${deleteVersionTarget?.title ?? ''}). Các mã QR còn gắn với phiên bản này sẽ được thu hồi và các phân công còn dùng phòng của phiên bản này sẽ được gỡ. Bản đồ đang công bố cần được thu hồi trước khi xóa.`}
         confirmLabel="Xác nhận xóa"
         cancelLabel="Hủy"
         tone="danger"
@@ -3982,7 +4044,7 @@ export default function AdminIndoorMapsScreen() {
           const key = `ver-del:${target.id}`;
           setBusyKey(key);
           try {
-            const res = await deleteVersionMut.run(user.id, target.id, 'Admin xóa phiên bản bản đồ');
+            const res = await deleteVersionMut.run(user.id, target.id, 'Admin xóa phiên bản bản đồ', { revokeQrs: true });
             if (res.ok) {
               if (selectedVersionId === target.id) setSelectedVersionId(undefined);
               setDeleteVersionTarget(null);
@@ -4120,7 +4182,7 @@ export default function AdminIndoorMapsScreen() {
             </ThemedText>
             <TextField label="Nội dung JSON bản đồ" value={jsonText} onChangeText={setJsonText} multiline />
             <View style={styles.chipRow}>
-              {isDraft && loadedBundle ? (
+              {isEditable && loadedBundle ? (
                 <Button
                   title="Nhập vào bản nháp"
                   size="sm"

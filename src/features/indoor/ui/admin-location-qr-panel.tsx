@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Modal, Pressable, StyleSheet, View } from 'react-native';
+import { useMemo, useRef, useState } from 'react';
+import { FlatList, Modal, Pressable, StyleSheet, View } from 'react-native';
 
 import type { IndoorMapBundle } from '@/core/domain/indoor-types';
 import type { LocationQrCode, LocationQrHistory, LocationQrType } from '@/core/domain/types';
@@ -14,6 +14,7 @@ import {
   useAdminReplaceLocationQr,
   useAdminRevokeLocationQr,
   useAdminUpdateLocationQr,
+  usePublishedIndoorMap,
 } from '@/features/indoor/hooks/use-indoor';
 import { ERROR_MESSAGE } from '@/shared/i18n/vi';
 import { savePng } from '@/shared/platform/save-image';
@@ -23,6 +24,7 @@ import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { Notice } from '@/shared/ui/feedback';
+import { SelectField } from '@/shared/ui/select-field';
 import { QrCode } from '@/shared/ui/qr-code';
 import { TextField } from '@/shared/ui/text-field';
 import { ThemedText } from '@/shared/ui/themed-text';
@@ -66,7 +68,7 @@ const QR_HISTORY_ACTION_LABEL: Record<LocationQrHistory['action'], string> = {
 export function AdminLocationQrPanel({
   adminId,
   branchId,
-  bundle,
+  bundle: suppliedBundle,
 }: {
   adminId: string;
   branchId: string;
@@ -74,8 +76,20 @@ export function AdminLocationQrPanel({
 }) {
   const theme = useTheme();
   const toast = useToast();
+  const { data: publishedBundle } = usePublishedIndoorMap(branchId);
+  const bundle = suppliedBundle?.version.status === 'published' ? suppliedBundle : publishedBundle ?? null;
+  const replacementInFlight = useRef(new Set<string>());
+  const [committedQrs, setCommittedQrs] = useState<LocationQrCode[]>([]);
 
   const { data: qrs, reload: reloadQrs } = useAdminLocationQrs(adminId, branchId);
+  const visibleQrs = useMemo(() => {
+    const byId = new Map((qrs ?? []).map((q) => [q.id, q]));
+    for (const q of committedQrs) {
+      const stored = byId.get(q.id);
+      if (!stored || stored.updated_at <= q.updated_at) byId.set(q.id, q);
+    }
+    return [...byId.values()].filter((q) => q.branch_id === branchId).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }, [qrs, committedQrs, branchId]);
   const { data: qrHistory, reload: reloadHistory } = useAdminLocationQrHistory(adminId, branchId);
   const createMut = useAdminCreateLocationQr();
   const updateMut = useAdminUpdateLocationQr();
@@ -119,8 +133,8 @@ export function AdminLocationQrPanel({
   );
 
   const previewQr = useMemo(
-    () => (qrs ?? []).find((q) => q.id === previewQrId) ?? null,
-    [qrs, previewQrId],
+    () => visibleQrs.find((q) => q.id === previewQrId) ?? null,
+    [visibleQrs, previewQrId],
   );
 
   const linkedObjectSummary = (qr: LocationQrCode): string => {
@@ -152,16 +166,22 @@ export function AdminLocationQrPanel({
       toast({ tone: 'error', title: 'Thiếu nhãn hiển thị cho mã QR' });
       return;
     }
-    const selectedRoom = rooms.find((r) => r.id === roomId) ?? null;
+    const selectedRoom = qrType === 'room' || qrType === 'reception' ? rooms.find((r) => r.id === roomId) ?? null : null;
+    const selectedNode = qrType === 'indoor_location' ? nodes.find((n) => n.id === nodeId) ?? null : null;
+    if (((qrType === 'room' || qrType === 'reception') && !selectedRoom?.entry_node_id) ||
+        (qrType === 'indoor_location' && !selectedNode) || (qrType === 'building' && !buildingId) || (qrType === 'floor' && !floorId)) {
+      toast({ tone: 'error', title: 'Chưa chọn vị trí QR hợp lệ', description: 'Chọn đúng tòa nhà, tầng và phòng hoặc điểm định vị trước khi tạo.' });
+      return;
+    }
     const res = await createMut.run(adminId, {
       qr_type: qrType,
       branch_id: branchId,
-      building_id: buildingId || selectedRoom?.building_id || null,
-      floor_id: floorId || selectedRoom?.floor_id || null,
+      building_id: qrType === 'branch' ? null : selectedRoom?.building_id || selectedNode?.building_id || buildingId || null,
+      floor_id: qrType === 'branch' || qrType === 'building' ? null : selectedRoom?.floor_id || selectedNode?.floor_id || floorId || null,
       room_object_id: selectedRoom?.id ?? null,
       room_code: selectedRoom?.code ?? '',
-      node_id: nodeId || selectedRoom?.entry_node_id || null,
-      map_version_id: bundle?.version.id ?? null,
+      node_id: selectedNode?.id || selectedRoom?.entry_node_id || null,
+      map_version_id: qrType === 'branch' ? null : bundle?.version.id ?? null,
       label: label.trim(),
       location_hint: hint.trim(),
     });
@@ -174,7 +194,7 @@ export function AdminLocationQrPanel({
     setPreviewQrId(res.value.id);
     reloadQrs();
     reloadHistory();
-    toast({ tone: 'success', title: 'Đã tạo mã QR định vị trên Supabase', description: res.value.label });
+    toast({ tone: 'success', title: 'Đã lưu mã QR định vị', description: res.value.label });
   };
 
   const handleSaveEdit = async () => {
@@ -220,7 +240,8 @@ export function AdminLocationQrPanel({
 
   const handleReplace = async (qr: LocationQrCode) => {
     const key = `replace:${qr.id}`;
-    if (busyKey === key) return;
+    if (replacementInFlight.current.has(qr.id) || qr.status === 'replaced') return;
+    replacementInFlight.current.add(qr.id);
     setBusyKey(key);
     try {
       const res = await replaceMut.run(adminId, qr.id, revokeReason.trim() || 'Admin cấp mã QR thay thế');
@@ -228,11 +249,13 @@ export function AdminLocationQrPanel({
         toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
         return;
       }
+      setCommittedQrs((previous) => [...previous.filter((q) => q.id !== qr.id && q.id !== res.value.id), { ...qr, status: 'replaced', replaced_by_id: res.value.id, updated_at: res.value.updated_at }, res.value]);
       setPreviewQrId(res.value.id);
       reloadQrs();
       reloadHistory();
       toast({ tone: 'success', title: 'Đã tạo mã QR thay thế', description: `Phiên bản mới v${res.value.version}. Mã cũ đã bị vô hiệu hóa.` });
     } finally {
+      replacementInFlight.current.delete(qr.id);
       setBusyKey((cur) => (cur === key ? null : cur));
     }
   };
@@ -281,7 +304,7 @@ export function AdminLocationQrPanel({
 
   return (
     <Card style={styles.card}>
-      <ThemedText type="heading">Quản lý QR Code toàn hệ thống ({qrs?.length ?? 0})</ThemedText>
+      <ThemedText type="heading">Quản lý QR Code toàn hệ thống ({visibleQrs.length})</ThemedText>
       <Notice tone="info">
         Mỗi mã QR chỉ chứa token xác thực ngẫu nhiên (CCQR:v1:...) liên kết với bản ghi Supabase — không nhúng dữ liệu nhạy cảm. Mã bị thu hồi hoặc thay thế sẽ ngừng hoạt động ngay lập tức.
       </Notice>
@@ -292,7 +315,7 @@ export function AdminLocationQrPanel({
           <Pressable
             key={opt.id}
             accessibilityRole="button"
-            onPress={() => setQrType(opt.id)}
+            onPress={() => { setQrType(opt.id); setRoomId(''); setNodeId(''); }}
             style={[
               styles.chip,
               {
@@ -307,102 +330,23 @@ export function AdminLocationQrPanel({
         ))}
       </View>
 
-      {buildings.length > 0 && qrType !== 'branch' ? (
-        <View style={styles.chipRow}>
-          {buildings.map((b) => (
-            <Pressable
-              key={b.id}
-              accessibilityRole="button"
-              onPress={() => {
-                setBuildingId(b.id === buildingId ? '' : b.id);
-                setFloorId('');
-              }}
-              style={[
-                styles.chip,
-                {
-                  backgroundColor: buildingId === b.id ? theme.primary : theme.backgroundElement,
-                  borderColor: theme.border,
-                },
-              ]}>
-              <ThemedText type="caption" style={{ color: buildingId === b.id ? '#FFFFFF' : theme.text }}>
-                {b.name}
-              </ThemedText>
-            </Pressable>
-          ))}
-        </View>
-      ) : null}
-
-      {floors.length > 0 && qrType !== 'branch' && qrType !== 'building' ? (
-        <View style={styles.chipRow}>
-          {floors.map((f) => (
-            <Pressable
-              key={f.id}
-              accessibilityRole="button"
-              onPress={() => setFloorId(f.id === floorId ? '' : f.id)}
-              style={[
-                styles.chip,
-                {
-                  backgroundColor: floorId === f.id ? theme.primary : theme.backgroundElement,
-                  borderColor: theme.border,
-                },
-              ]}>
-              <ThemedText type="caption" style={{ color: floorId === f.id ? '#FFFFFF' : theme.text }}>
-                {f.name}
-              </ThemedText>
-            </Pressable>
-          ))}
-        </View>
-      ) : null}
-
-      {(qrType === 'room' || qrType === 'reception') && rooms.length > 0 ? (
-        <View style={styles.chipRow}>
-          {rooms.slice(0, 12).map((r) => (
-            <Pressable
-              key={r.id}
-              accessibilityRole="button"
-              onPress={() => {
-                setRoomId(r.id);
-                if (!label.trim()) setLabel(`${r.code ? r.code + ' · ' : ''}${r.name}`);
-              }}
-              style={[
-                styles.chip,
-                {
-                  backgroundColor: roomId === r.id ? theme.primary : theme.backgroundElement,
-                  borderColor: theme.border,
-                },
-              ]}>
-              <ThemedText type="caption" style={{ color: roomId === r.id ? '#FFFFFF' : theme.text }}>
-                {r.code || r.name}
-              </ThemedText>
-            </Pressable>
-          ))}
-        </View>
-      ) : null}
-
-      {qrType === 'indoor_location' && nodes.length > 0 ? (
-        <View style={styles.chipRow}>
-          {nodes.slice(0, 10).map((n) => (
-            <Pressable
-              key={n.id}
-              accessibilityRole="button"
-              onPress={() => {
-                setNodeId(n.id);
-                if (!label.trim()) setLabel(n.label || n.id);
-              }}
-              style={[
-                styles.chip,
-                {
-                  backgroundColor: nodeId === n.id ? theme.primary : theme.backgroundElement,
-                  borderColor: theme.border,
-                },
-              ]}>
-              <ThemedText type="caption" style={{ color: nodeId === n.id ? '#FFFFFF' : theme.text }}>
-                {n.label || n.id}
-              </ThemedText>
-            </Pressable>
-          ))}
-        </View>
-      ) : null}
+      {qrType !== 'branch' ? <SelectField
+        label="Tòa nhà của QR" value={buildingId} options={buildings.map((b) => ({ value: b.id, label: b.name }))}
+        onChange={(value) => { setBuildingId(value); setFloorId(''); setRoomId(''); setNodeId(''); }}
+      /> : null}
+      {qrType !== 'branch' && qrType !== 'building' ? <SelectField
+        label="Tầng của QR" value={floorId} options={floors.map((f) => ({ value: f.id, label: f.name }))}
+        onChange={(value) => { setFloorId(value); setRoomId(''); setNodeId(''); }}
+      /> : null}
+      {qrType === 'room' || qrType === 'reception' ? <SelectField
+        label="Phòng / quầy liên kết QR" value={roomId}
+        options={rooms.map((r) => ({ value: r.id, label: r.code + ' · ' + r.name }))}
+        onChange={(value) => { setRoomId(value); const room = rooms.find((r) => r.id === value); if (room && !label.trim()) setLabel(room.code + ' · ' + room.name); }}
+      /> : null}
+      {qrType === 'indoor_location' ? <SelectField
+        label="Điểm định vị của QR" value={nodeId} options={nodes.map((n) => ({ value: n.id, label: n.label || n.id }))}
+        onChange={(value) => { setNodeId(value); const node = nodes.find((n) => n.id === value); if (node && !label.trim()) setLabel(node.label); }}
+      /> : null}
 
       <TextField
         label="Tên điểm / Nhãn QR *"
@@ -460,8 +404,14 @@ export function AdminLocationQrPanel({
         placeholder="VD: Hỏng tem dán / đổi vị trí quầy"
       />
 
-      {(qrs ?? []).map((qr) => (
-        <View key={qr.id} style={[styles.qrRow, { borderColor: theme.border, backgroundColor: theme.backgroundElement }]}>
+      <FlatList
+        data={visibleQrs}
+        keyExtractor={(qr) => qr.id}
+        style={styles.qrList}
+        nestedScrollEnabled
+        keyboardShouldPersistTaps="handled"
+        renderItem={({ item: qr }) => (
+        <View key={qr.id} testID={'location-qr-row-' + qr.id} style={[styles.qrRow, { borderColor: theme.border, backgroundColor: theme.backgroundElement }]}>
           <View style={styles.flex}>
             <ThemedText type="smallBold">
               {qr.label} · v{qr.version}
@@ -533,18 +483,19 @@ export function AdminLocationQrPanel({
                     onPress={() => void handleReactivate(qr)}
                   />
                 ) : null}
-                <Button
+                {qr.status !== 'replaced' ? <Button
                   title="Cấp lại"
                   size="sm"
                   variant="secondary"
                   loading={busyKey === `replace:${qr.id}`}
                   onPress={() => void handleReplace(qr)}
-                />
+                /> : <ThemedText type="caption" themeColor="textSecondary">Đã cấp mã mới và lưu</ThemedText>}
               </>
             )}
           </View>
         </View>
-      ))}
+      )}
+      />
 
       {(qrHistory ?? []).length > 0 ? (
         <View style={styles.historyBox}>
@@ -593,6 +544,7 @@ export function AdminLocationQrPanel({
 }
 
 const styles = StyleSheet.create({
+  qrList: { maxHeight: 560 },
   card: { gap: Spacing.md },
   flex: { flex: 1 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.xs + 2, alignItems: 'center' },

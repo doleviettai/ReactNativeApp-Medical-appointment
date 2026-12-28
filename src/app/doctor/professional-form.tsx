@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import {
@@ -11,7 +11,7 @@ import type { DoctorCard } from '@/core/domain/types';
 import { fmtVND } from '@/core/utils/format';
 import { useBranches } from '@/features/branches/hooks/use-branches';
 import { useDoctorMutation, useDoctorWorkspace } from '@/features/doctor/hooks/use-doctor';
-import { useDoctorChangeMyRoom, usePublishedIndoorMap } from '@/features/indoor/hooks/use-indoor';
+import { usePublishedIndoorMap } from '@/features/indoor/hooks/use-indoor';
 import { ERROR_MESSAGE } from '@/shared/i18n/vi';
 import { useSession } from '@/shared/session/session';
 import { Radius, Spacing } from '@/shared/theme/theme';
@@ -44,7 +44,7 @@ function ProfessionalForm({ me, userId }: { me: DoctorCard; userId: string }) {
   const theme = useTheme();
   const toast = useToast();
   const save = useDoctorMutation('saveProfessional');
-  const changeRoomMut = useDoctorChangeMyRoom();
+  const submitting = useRef(false);
   const { data: branches } = useBranches();
 
   const branchId = me.doctor.branch_id ?? '';
@@ -83,38 +83,26 @@ function ProfessionalForm({ me, userId }: { me: DoctorCard; userId: string }) {
   const cleanedFee = fee.replace(/[\s.,]/g, '');
   const feeValue = /^\d+$/.test(cleanedFee) ? Number(cleanedFee) : Number.NaN;
   const feeError =
-    !Number.isSafeInteger(feeValue) || feeValue < 1000 ? 'Nhập phí khám hợp lệ (tối thiểu 1.000 ₫)' : '';
+    !Number.isSafeInteger(feeValue) || feeValue < 1000 || feeValue > 999999999999 ? 'Nhập phí khám hợp lệ (tối thiểu 1.000 ₫)' : '';
 
   const roomChanged = Boolean(roomObjectId && roomObjectId !== (me.doctor.room_object_id ?? ''));
 
   async function handleSave() {
     if (feeError) return;
-    if (roomChanged) {
-      if (!buildingId || !floorId || !roomObjectId) {
-        toast({
-          tone: 'error',
-          title: 'Vị trí phòng khám chưa hợp lệ',
-          description: 'Vui lòng chọn đầy đủ Tòa nhà → Tầng → Phòng khám trên bản đồ đã xuất bản.',
-        });
-        return;
-      }
-      const roomRes = await changeRoomMut.run(userId, {
-        buildingId,
-        floorId,
-        roomObjectId,
-        reason: 'Bác sĩ cập nhật phòng khám trong chi nhánh',
-      });
-      if (!roomRes.ok) {
-        toast({ tone: 'error', ...ERROR_MESSAGE[roomRes.code] });
-        return;
-      }
+    if (submitting.current || mapLoading) return;
+    if (roomChanged && (!selectedRoom || !buildingId || !floorId)) {
+      toast({ tone: 'error', title: 'Chọn đủ tòa nhà, tầng và phòng hợp lệ trước khi lưu' });
+      return;
     }
+    submitting.current = true;
 
     const r = await save.run({
+      ...(roomChanged ? { building_id: buildingId, floor_id: floorId, room_object_id: roomObjectId } : {}),
       room: (selectedRoom?.code ?? roomCode).trim(),
       bio: bio.trim(),
       consultation_fee: feeValue,
     });
+    submitting.current = false;
     if (!r.ok) return toast({ tone: 'error', ...ERROR_MESSAGE[r.code] });
     toast({
       tone: 'success',
@@ -221,7 +209,7 @@ function ProfessionalForm({ me, userId }: { me: DoctorCard; userId: string }) {
           title="Lưu"
           icon="checkmark"
           disabled={!!feeError}
-          loading={save.busy || changeRoomMut.busy}
+          loading={save.busy}
           style={styles.flex}
           onPress={() => void handleSave()}
         />

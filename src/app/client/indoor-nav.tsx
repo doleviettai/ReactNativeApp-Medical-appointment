@@ -35,6 +35,7 @@ import {
 } from '@/features/indoor/ui/indoor-labels';
 import { usePatientAppointments } from '@/features/patient/hooks/use-patient';
 import { nextAppointment } from '@/features/patient/model/patient-selectors';
+import { ERROR_MESSAGE } from '@/shared/i18n/vi';
 import { INDOOR_GPS_DISCLAIMER } from '@/shared/i18n/location-vi';
 import { useOffline } from '@/shared/offline/offline-context';
 import { getIndoorOfflineSyncedAt } from '@/shared/platform/indoor-sync';
@@ -334,16 +335,20 @@ export default function PatientIndoorNavScreen() {
     }
   };
 
+  const qrVerifying = useRef(false);
   const handleVerifyQr = async (codeToVerify?: string) => {
+    if (qrVerifying.current) return;
     const raw = (codeToVerify ?? qrInput).trim();
     if (!raw) {
       setQrError('Vui lòng nhập hoặc quét mã QR bệnh viện.');
       return;
     }
     setQrError(null);
+    qrVerifying.current = true;
     const res = await resolveQrMut.run(raw, selectedBranchId || undefined);
+    qrVerifying.current = false;
     if (!res.ok) {
-      setQrError('Không thể xác thực mã QR. Vui lòng kiểm tra kết nối mạng và thử lại.');
+      setQrError(ERROR_MESSAGE[res.code].description ?? ERROR_MESSAGE[res.code].title);
       return;
     }
     if (!res.value.ok) {
@@ -400,11 +405,18 @@ export default function PatientIndoorNavScreen() {
         void computeAndApplyRoute(pos.nodeId, selectedDestRoom, criteria).then(() => showSection('route'));
       }
     } else if (location.buildingId) {
+      setPosition(null);
+      setRoute(null);
       setViewingBuildingId(location.buildingId);
       if (location.floorId) setViewingFloorId(location.floorId);
     }
 
-    setShowQrPanel(false);
+    if (!location.nodeId) {
+      setPosition(null);
+      setRoute(null);
+      setQrError('QR đã xác thực cơ sở nhưng chưa có điểm xuất phát. Hãy chọn vị trí cụ thể hoặc quét QR tại phòng / hành lang.');
+    }
+    setShowQrPanel(!location.nodeId);
     setQrInput(raw);
     toast({
       tone: 'success',

@@ -207,6 +207,7 @@ export async function adminReplaceLocationQr(
   const admin = requireAdmin(adminId);
   const oldQr = db.locationQrCodes.find((q) => q.id === qrId);
   if (!oldQr) throw new AppError('NOT_FOUND');
+  if (oldQr.status === 'replaced' || oldQr.replaced_by_id) throw new AppError('ACTION_NOT_ALLOWED');
 
   const ts = nowIso();
   const why = reason.trim() || 'Tạo mã QR thay thế';
@@ -236,27 +237,6 @@ export async function adminReplaceLocationQr(
     revoke_reason: why,
     updated_at: ts,
   });
-  // Enforce uniqueness: mark any other active QR pointing to the same room/node/doctor as replaced
-  for (const other of db.locationQrCodes) {
-    if (
-      other.id !== oldQr.id &&
-      other.branch_id === oldQr.branch_id &&
-      other.qr_type === oldQr.qr_type &&
-      other.status === 'active' &&
-      ((oldQr.room_object_id && other.room_object_id === oldQr.room_object_id) ||
-        (oldQr.node_id && other.node_id === oldQr.node_id) ||
-        (oldQr.doctor_id && other.doctor_id === oldQr.doctor_id))
-    ) {
-      Object.assign(other, {
-        status: 'replaced',
-        replaced_by_id: replacement.id,
-        revoked_at: ts,
-        revoked_by: adminId,
-        revoke_reason: why,
-        updated_at: ts,
-      });
-    }
-  }
   db.locationQrCodes.unshift(replacement);
   recordQrHistory(oldQr.id, oldQr.branch_id, 'replaced', adminId, 'admin', admin.full_name, why);
   recordQrHistory(replacement.id, replacement.branch_id, 'created', adminId, 'admin', admin.full_name, `Thay thế cho ${oldQr.id}`);
@@ -764,17 +744,33 @@ export async function verifyLocationQr(
   let resolvedNodeId = q.node_id;
 
   if (bundle && (q.room_object_id || q.room_code)) {
-    roomObj =
-      bundle.objects.find((o) => (q.room_object_id && o.id === q.room_object_id) || (q.room_code && o.code.trim().toLowerCase() === q.room_code.trim().toLowerCase())) ??
-      null;
-    if (roomObj) {
-      if (!roomObj.is_active) {
-        return { ok: false, errorCode: 'ROOM_CLOSED', qrBranchId: q.branch_id };
-      }
-      resolvedNodeId = roomObj.entry_node_id ?? resolvedNodeId;
-      if (!building) building = bundle.buildings.find((b) => b.id === roomObj!.building_id) ?? null;
-      if (!floor) floor = bundle.floors.find((f) => f.id === roomObj!.floor_id) ?? null;
+    roomObj = bundle.objects.find((o) => o.id === q.room_object_id) ?? null;
+    if (!roomObj && q.room_code) {
+      const matches = bundle.objects.filter((o) => o.code.trim().toLowerCase() === q.room_code.trim().toLowerCase() &&
+        (!q.building_id || o.building_id === q.building_id) && (!q.floor_id || o.floor_id === q.floor_id));
+      if (matches.length === 1) roomObj = matches[0];
     }
+    if (!roomObj || !roomObj.is_active || !roomObj.is_visible || roomObj.is_restricted) {
+      return { ok: false, errorCode: 'ROOM_CLOSED', qrBranchId: q.branch_id };
+    }
+    resolvedNodeId = roomObj.entry_node_id;
+    building = bundle.buildings.find((b) => b.id === roomObj!.building_id) ?? null;
+    floor = bundle.floors.find((f) => f.id === roomObj!.floor_id) ?? null;
+  }
+  if (bundle && resolvedNodeId && !bundle.nodes.some((n) => n.id === resolvedNodeId && n.is_active)) {
+    const original = db.indoor.nodes.find((n) => n.id === q.node_id && (!q.map_version_id || n.map_version_id === q.map_version_id));
+    const anchor = original?.anchor_key ?? original?.id;
+    const matches = anchor ? bundle.nodes.filter((n) => n.is_active && (n.anchor_key ?? n.id) === anchor) : [];
+    resolvedNodeId = matches.length === 1 ? matches[0].id : null;
+  }
+  if (bundle && resolvedNodeId) {
+    const node = bundle.nodes.find((n) => n.id === resolvedNodeId && n.is_active);
+    building = bundle.buildings.find((b) => b.id === node?.building_id) ?? null;
+    floor = bundle.floors.find((f) => f.id === node?.floor_id) ?? null;
+    if (!building || !floor) resolvedNodeId = null;
+  }
+  if (['indoor_location', 'reception', 'room', 'doctor_room'].includes(q.qr_type) && (!bundle || !resolvedNodeId)) {
+    return { ok: false, errorCode: bundle ? 'ROOM_CLOSED' : 'MAP_UNPUBLISHED', qrBranchId: q.branch_id };
   }
 
   let doctorInfo: VerifiedQrDoctorInfo | null = null;

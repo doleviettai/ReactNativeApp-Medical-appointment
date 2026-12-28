@@ -1,5 +1,5 @@
 import { Stack, router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { StyleSheet, Switch, View } from 'react-native';
 
 import {
@@ -82,6 +82,7 @@ function DoctorForm({ card, specialties }: { card?: DoctorCard; specialties: { v
   const [d, setD] = useState<DoctorDraft>(() => toDraft(card));
   const [touched, setTouched] = useState(false);
   const [scheduleNote, setScheduleNote] = useState('');
+  const submitting = useRef(false);
 
   // Published indoor map for the currently selected branch
   const {
@@ -187,37 +188,21 @@ function DoctorForm({ card, specialties }: { card?: DoctorCard; specialties: { v
       return;
     }
     if (!user) return;
-    const r = await save.run(toDoctorInput(d), card?.doctor.id);
-    if (!r.ok) return toast({ tone: 'error', ...ERROR_MESSAGE[r.code] });
-
-    // Persist authoritative primary DoctorLocationAssignment (replaces old primary so doctor never ghosts in 2 rooms!)
-    const assignRes = await saveAssignMut.run(user.id, {
-      doctor_id: r.value,
-      branch_id: d.branch_id,
-      building_id: d.building_id,
-      floor_id: d.floor_id,
-      room_object_id: d.room_object_id,
-      schedule_note: scheduleNote.trim() || 'Phòng khám chính',
-      is_primary: true,
-      replace_primary: true,
-      status: 'active',
-    });
-    if (!assignRes.ok) {
-      toast({
-        tone: 'error',
-        title: 'Không thể lưu phân công phòng khám',
-        description: ERROR_MESSAGE[assignRes.code].description ?? 'Vui lòng kiểm tra lại phòng trên bản đồ đã xuất bản.',
-      });
+    if (submitting.current || mapLoading) return;
+    if (!selectedRoom) {
+      toast({ tone: 'error', title: 'Phòng khám không còn hợp lệ', description: 'Tải lại bản đồ và chọn lại phòng trước khi lưu.' });
       return;
     }
-
-    toast({
-      tone: 'success',
-      title: card ? 'Đã cập nhật bác sĩ & phòng khám' : 'Đã thêm bác sĩ',
-      description: `${d.full_name.trim()} · Phòng ${assignRes.value.room_code}`,
-    });
-    if (card) router.back();
-    else router.replace({ pathname: '/admin/doctor/[id]', params: { id: r.value } });
+    submitting.current = true;
+    try {
+      const r = await save.run({ ...toDoctorInput(d), location_schedule_note: scheduleNote.trim() || undefined }, card?.doctor.id);
+      if (!r.ok) return toast({ tone: 'error', ...ERROR_MESSAGE[r.code] });
+      toast({ tone: 'success', title: card ? 'Đã cập nhật bác sĩ và phòng khám' : 'Đã thêm bác sĩ', description: d.full_name.trim() + ' · Phòng ' + selectedRoom.code });
+      if (card) router.back();
+      else router.replace({ pathname: '/admin/doctor/[id]', params: { id: r.value } });
+    } finally {
+      submitting.current = false;
+    }
   }
 
   async function handleAddSecondaryAssignment() {
