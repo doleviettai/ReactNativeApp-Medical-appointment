@@ -3,3 +3,7 @@
 # SePay không có tài khoản Supabase nên không gửi được JWT. Hàm tự kiểm tra chữ ký HMAC của SePay.
 [functions.sepay-webhook]
 verify_jwt = false
+
+# Patient session required; the handler also checks Auth and the patient profile under RLS.
+[functions.ai-assistant]
+verify_jwt = true

@@ -11,6 +11,7 @@ import { DesktopShell, type SidebarNavItem } from '@/shared/ui/desktop-shell';
 
 const CLIENT_SIDEBAR_ITEMS: SidebarNavItem[] = [
   { href: '/client', match: '/client', exact: true, label: 'Trang chủ', icon: 'home-outline' },
+  { href: '/client/ai-assistant', match: '/client/ai-assistant', label: 'Trợ lý AI', icon: 'chatbubble-ellipses-outline' },
   { href: '/client/booking', match: '/client/booking', label: 'Đặt lịch khám', icon: 'add-circle-outline' },
   { href: '/client/appointments', match: '/client/appointments', label: 'Lịch hẹn của tôi', icon: 'calendar-outline' },
   { href: '/client/doctors', match: '/client/doctors', label: 'Đội ngũ bác sĩ', icon: 'people-outline' },
@@ -48,6 +49,7 @@ export default function ClientLayout() {
             contentStyle: { backgroundColor: theme.background },
           }}>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="ai-assistant" options={{ title: 'Trợ lý AI', headerShown: !isDesktop }} />
           <Stack.Screen name="notifications" options={{ title: 'Thông báo', headerShown: !isDesktop }} />
           <Stack.Screen name="reschedule" options={{ title: 'Đổi giờ khám' }} />
           <Stack.Screen name="payments" options={{ title: 'Thanh toán', headerShown: !isDesktop }} />
