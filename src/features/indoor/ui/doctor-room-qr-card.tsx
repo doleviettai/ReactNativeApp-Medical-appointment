@@ -31,7 +31,7 @@ const STATUS_LABEL: Record<LocationQrCode['status'], string> = {
 export function DoctorRoomQrCard({ userId }: { userId: string }) {
   const theme = useTheme();
   const toast = useToast();
-  const { data: workspace, loading } = useDoctorQrWorkspace(userId);
+  const { data: workspace, loading, reload } = useDoctorQrWorkspace(userId);
   const createMut = useDoctorCreateRoomQr();
   const revokeMut = useDoctorRevokeMyQr();
 
@@ -42,6 +42,7 @@ export function DoctorRoomQrCard({ userId }: { userId: string }) {
       toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
       return;
     }
+    reload();
     toast({
       tone: 'success',
       title: forceNew ? 'Đã tạo mã QR phòng khám mới' : 'Đã sinh mã QR phòng khám',
@@ -58,6 +59,7 @@ export function DoctorRoomQrCard({ userId }: { userId: string }) {
       toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
       return;
     }
+    reload();
     toast({ tone: 'info', title: 'Đã thu hồi mã QR phòng khám', description: 'Bệnh nhân quét mã cũ sẽ nhận thông báo mã không còn hiệu lực.' });
   };
 
@@ -67,13 +69,14 @@ export function DoctorRoomQrCard({ userId }: { userId: string }) {
       toast({ tone: 'error', title: 'Không thể tạo ảnh QR' });
       return;
     }
-    const png = qrToPng(cells, 8, 4);
+    const png = qrToPng(cells, 10, 4);
     const filename = `qr-doctor-${qr.room_code || qr.id.slice(0, 8)}.png`;
     const saved = await savePng(filename, png);
+    const ok = saved === 'saved' || saved === 'downloaded';
     toast({
-      tone: saved === 'saved' ? 'success' : 'error',
-      title: saved === 'saved' ? 'Đã lưu ảnh QR để in' : 'Không thể lưu ảnh QR',
-      description: saved === 'saved' ? filename : 'Kiểm tra quyền lưu ảnh của thiết bị.',
+      tone: ok ? 'success' : 'error',
+      title: ok ? (saved === 'downloaded' ? 'Đã tải ảnh QR để in' : 'Đã lưu ảnh QR để in') : 'Không thể lưu ảnh QR',
+      description: ok ? filename : 'Kiểm tra quyền lưu ảnh của thiết bị.',
     });
   };
 
@@ -172,6 +175,12 @@ export function DoctorRoomQrCard({ userId }: { userId: string }) {
           />
         </View>
       )}
+
+      {workspace.adminRoomQr ? (
+        <Notice tone="info">
+          {`Quản trị viên đã phát hành mã QR chính thức cho phòng ${workspace.roomCode} (${workspace.adminRoomQr.label} · v${workspace.adminRoomQr.version}). Bạn có thể dùng mã cá nhân bên dưới cho bệnh nhân tìm đúng bác sĩ mà không ghi đè mã quản trị.`}
+        </Notice>
+      ) : null}
 
       <Notice tone="info">
         Bác sĩ chỉ được sinh QR cho đúng phòng được phân công. Khi bệnh nhân quét, hệ thống chỉ hiển thị thông tin công khai (họ tên, chuyên khoa, phòng, tầng, cơ sở) và tự động thu hồi mã cũ nếu phòng làm việc thay đổi.

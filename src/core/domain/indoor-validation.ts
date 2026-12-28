@@ -407,11 +407,12 @@ export function validateIndoorMapBundle(bundle: IndoorMapBundle): IndoorValidati
       );
     }
 
-    // Same-floor geometric collision check against walls & restricted areas
+    // Same-floor geometric collision check against walls & restricted areas (using rotated AABB)
     if (a.floor_id === b.floor_id && edge.is_open && !edge.is_restricted) {
       const floorWalls = wallsByFloor.get(a.floor_id) ?? [];
       for (const wall of floorWalls) {
-        if (segmentIntersectsRectInterior(a.x, a.y, b.x, b.y, wall.x, wall.y, wall.width, wall.height)) {
+        const wb = computeRotatedAABB(wall.x, wall.y, wall.width, wall.height, wall.rotation_deg ?? 0);
+        if (segmentIntersectsRectInterior(a.x, a.y, b.x, b.y, wb.minX, wb.minY, wb.maxX - wb.minX, wb.maxY - wb.minY)) {
           addIssue(
             'error',
             'EDGE_CROSSES_WALL',
@@ -424,7 +425,8 @@ export function validateIndoorMapBundle(bundle: IndoorMapBundle): IndoorValidati
 
       const floorRestricted = restrictedByFloor.get(a.floor_id) ?? [];
       for (const area of floorRestricted) {
-        if (segmentIntersectsRectInterior(a.x, a.y, b.x, b.y, area.x, area.y, area.width, area.height)) {
+        const ab = computeRotatedAABB(area.x, area.y, area.width, area.height, area.rotation_deg ?? 0);
+        if (segmentIntersectsRectInterior(a.x, a.y, b.x, b.y, ab.minX, ab.minY, ab.maxX - ab.minX, ab.maxY - ab.minY)) {
           addIssue(
             'error',
             'EDGE_CROSSES_RESTRICTED_AREA',
@@ -507,9 +509,9 @@ export function validateIndoorMapBundle(bundle: IndoorMapBundle): IndoorValidati
       }
     }
 
-    // Check every active room is reachable from an entrance
+    // Check every active room / doctor office is reachable from an entrance
     for (const obj of activeObjects) {
-      if (obj.object_type === 'room' && obj.entry_node_id && nodeById.has(obj.entry_node_id)) {
+      if ((obj.object_type === 'room' || obj.object_type === 'doctor_office') && obj.entry_node_id && nodeById.has(obj.entry_node_id)) {
         if (!visited.has(obj.entry_node_id)) {
           addIssue(
             'error',
@@ -538,5 +540,73 @@ export function validateIndoorMapBundle(bundle: IndoorMapBundle): IndoorValidati
     warningCount,
     infoCount,
     issues,
+  };
+}
+
+export interface IndoorMapDiffSummary {
+  baseVersionNumber: number;
+  targetVersionNumber: number;
+  addedObjects: { code: string; name: string; objectType: string }[];
+  removedObjects: { code: string; name: string; objectType: string }[];
+  modifiedObjects: { code: string; name: string; changes: string[] }[];
+  nodeDelta: number;
+  edgeDelta: number;
+}
+
+/** Compares two indoor map bundles (e.g. published vs draft, or two versions) by object code/name & geometry. */
+export function compareIndoorMapBundles(
+  base: IndoorMapBundle,
+  target: IndoorMapBundle,
+): IndoorMapDiffSummary {
+  const keyOf = (o: IndoorMapObject) =>
+    `${o.floor_id}:${o.object_type}:${(o.code || o.name || o.id).trim().toLowerCase()}`;
+
+  const baseMap = new Map<string, IndoorMapObject>();
+  for (const o of base.objects) baseMap.set(keyOf(o), o);
+
+  const targetMap = new Map<string, IndoorMapObject>();
+  for (const o of target.objects) targetMap.set(keyOf(o), o);
+
+  const addedObjects: IndoorMapDiffSummary['addedObjects'] = [];
+  const removedObjects: IndoorMapDiffSummary['removedObjects'] = [];
+  const modifiedObjects: IndoorMapDiffSummary['modifiedObjects'] = [];
+
+  for (const [k, obj] of targetMap) {
+    const prev = baseMap.get(k);
+    if (!prev) {
+      addedObjects.push({ code: obj.code, name: obj.name || obj.code, objectType: obj.object_type });
+      continue;
+    }
+    const changes: string[] = [];
+    if (Math.abs(prev.x - obj.x) > 0.05 || Math.abs(prev.y - obj.y) > 0.05) {
+      changes.push(`vị trí (${prev.x},${prev.y}) → (${obj.x},${obj.y})`);
+    }
+    if (Math.abs(prev.width - obj.width) > 0.05 || Math.abs(prev.height - obj.height) > 0.05) {
+      changes.push(`kích thước ${prev.width}×${prev.height}m → ${obj.width}×${obj.height}m`);
+    }
+    if ((prev.rotation_deg ?? 0) !== (obj.rotation_deg ?? 0)) {
+      changes.push(`xoay ${prev.rotation_deg ?? 0}° → ${obj.rotation_deg ?? 0}°`);
+    }
+    if (prev.name !== obj.name) changes.push(`tên "${prev.name}" → "${obj.name}"`);
+    if (prev.is_active !== obj.is_active) changes.push(obj.is_active ? 'kích hoạt lại' : 'tạm ngừng');
+    if (changes.length > 0) {
+      modifiedObjects.push({ code: obj.code, name: obj.name || obj.code, changes });
+    }
+  }
+
+  for (const [k, obj] of baseMap) {
+    if (!targetMap.has(k)) {
+      removedObjects.push({ code: obj.code, name: obj.name || obj.code, objectType: obj.object_type });
+    }
+  }
+
+  return {
+    baseVersionNumber: base.version.version_number,
+    targetVersionNumber: target.version.version_number,
+    addedObjects,
+    removedObjects,
+    modifiedObjects,
+    nodeDelta: target.nodes.length - base.nodes.length,
+    edgeDelta: target.edges.length - base.edges.length,
   };
 }

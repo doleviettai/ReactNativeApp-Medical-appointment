@@ -7,6 +7,7 @@ import {
   adminDeleteBuilding,
   adminDeleteDoctorLocationAssignment,
   adminDeleteFloor,
+  adminDeleteMapVersion,
   adminExportMapJson,
   adminGetMapVersionBundle,
   adminImportMapJson,
@@ -21,13 +22,16 @@ import {
   adminSetBuildingStatus,
   adminSetFloorStatus,
   adminToggleEdgeOpenStatus,
+  adminUnpublishMapVersion,
   adminUploadFloorplanImage,
   adminValidateMapVersion,
   calculateIndoorRoute,
+  doctorChangeMyRoom,
   getAppointmentIndoorTarget,
   getDoctorIndoorWorkspace,
   getPublishedIndoorMap,
   listDoctorLocationAssignments,
+  listPublishedMapRoomDoctors,
   resolveIndoorQrCode,
   searchIndoorRooms,
 } from '@/core/data/indoor-repository';
@@ -35,8 +39,10 @@ import {
   adminCreateLocationQr,
   adminListLocationQrHistory,
   adminListLocationQrs,
+  adminReactivateLocationQr,
   adminReplaceLocationQr,
   adminRevokeLocationQr,
+  adminUpdateLocationQr,
   doctorCreateRoomQr,
   doctorRevokeMyQr,
   getDoctorQrWorkspace,
@@ -159,6 +165,14 @@ export function useAdminPublishMap() {
   return useMutation(adminPublishMapVersion);
 }
 
+export function useAdminUnpublishMap() {
+  return useMutation(adminUnpublishMapVersion);
+}
+
+export function useAdminDeleteMapVersion() {
+  return useMutation(adminDeleteMapVersion);
+}
+
 export function useAdminRollbackMap() {
   return useMutation(adminRollbackMapVersion);
 }
@@ -204,8 +218,10 @@ export function useAdminLocationQrHistory(adminId: string | undefined, branchId?
 }
 
 export const useAdminCreateLocationQr = () => useMutation(adminCreateLocationQr);
+export const useAdminUpdateLocationQr = () => useMutation(adminUpdateLocationQr);
 export const useAdminRevokeLocationQr = () => useMutation(adminRevokeLocationQr);
 export const useAdminReplaceLocationQr = () => useMutation(adminReplaceLocationQr);
+export const useAdminReactivateLocationQr = () => useMutation(adminReactivateLocationQr);
 
 export function useDoctorQrWorkspace(userId: string | undefined) {
   return useQuery(
@@ -227,5 +243,13 @@ export function useDoctorLocationAssignments(doctorId: string | undefined) {
   );
 }
 
+export function usePublishedMapRoomDoctors(branchId: string | undefined) {
+  return useQuery(
+    branchId ? `indoor:room-doctors:${branchId}` : null,
+    () => listPublishedMapRoomDoctors(branchId!),
+  );
+}
+
 export const useAdminSaveDoctorAssignment = () => useMutation(adminSaveDoctorLocationAssignment);
 export const useAdminDeleteDoctorAssignment = () => useMutation(adminDeleteDoctorLocationAssignment);
+export const useDoctorChangeMyRoom = () => useMutation(doctorChangeMyRoom);

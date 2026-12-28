@@ -270,7 +270,15 @@ export default function ClientMedicationsScreen() {
             description="Khi bác sĩ kê đơn có khung giờ uống cụ thể, hệ thống sẽ tự tạo lịch nhắc."
           />
         ) : (
-          reminders.slice(0, 15).map((r, i) => (
+          [...reminders]
+            .sort((a, b) => {
+              const pa = a.status === 'pending' ? 0 : 1;
+              const pb = b.status === 'pending' ? 0 : 1;
+              if (pa !== pb) return pa - pb;
+              return `${a.scheduled_date} ${a.scheduled_time}`.localeCompare(`${b.scheduled_date} ${b.scheduled_time}`);
+            })
+            .slice(0, 20)
+            .map((r, i) => (
             <View key={r.id} style={styles.gapSm}>
               {i > 0 ? <Divider /> : null}
               <View style={styles.between}>

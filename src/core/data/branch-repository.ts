@@ -500,14 +500,17 @@ export async function adminSetBranchStatus(
   const reason = (options.reason ?? '').trim() || `Chuyển trạng thái chi nhánh sang ${status}`;
 
   if (isRemote()) {
-    const branch = await rpcWrite<Branch>('app_admin_set_branch_status', {
+    const res = await rpcWrite<Branch | { branch: Branch; affectedAppointments?: number }>('app_admin_set_branch_status', {
       p_branch_id: branchId,
       p_status: status,
       p_reason: reason,
       p_appointment_action: action,
       p_target_branch_id: options.targetBranchId ?? null,
     });
-    return { branch, affectedAppointments: 0 };
+    if (res && 'branch' in res) {
+      return { branch: res.branch, affectedAppointments: res.affectedAppointments ?? 0 };
+    }
+    return { branch: res as Branch, affectedAppointments: 0 };
   }
 
   await delay(60);

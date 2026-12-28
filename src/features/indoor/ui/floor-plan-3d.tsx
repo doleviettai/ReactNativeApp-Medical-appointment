@@ -326,7 +326,7 @@ export function FloorPlan3D({
                         top: p.y - bh / 2,
                         width: bw,
                         height: bh,
-                        backgroundColor: isRoomDest ? '#DBEAFE' : meta.fill,
+                        backgroundColor: isRoomDest ? '#DBEAFE' : obj.color || meta.fill,
                         borderColor: isRoomDest ? '#DC2626' : meta.border,
                         borderBottomWidth: 3.5,
                       },

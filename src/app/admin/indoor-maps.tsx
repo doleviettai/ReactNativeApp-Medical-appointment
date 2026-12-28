@@ -1,8 +1,8 @@
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Pressable, StyleSheet, View } from 'react-native';
 
-import { resolveBuildingStatus, resolveFloorStatus } from '@/core/data/indoor-repository';
+import { adminGetMapVersionBundle, resolveBuildingStatus, resolveFloorStatus } from '@/core/data/indoor-repository';
 import { buildDaNangSampleDraftLayout } from '@/core/domain/danang-sample-template';
 import {
   calibrateFromTwoPoints,
@@ -18,7 +18,9 @@ import {
 } from '@/core/domain/indoor-measurement';
 import { computeIndoorRoute } from '@/core/domain/indoor-routing';
 import type {
+  BuildingDependencies,
   FloorDependencies,
+  IndoorBuilding,
   IndoorFloor,
   IndoorMapBundle,
   IndoorMapObject,
@@ -29,17 +31,21 @@ import type {
   IndoorValidationReport,
   MeasurementUnit,
 } from '@/core/domain/indoor-types';
-import { validateIndoorMapBundle } from '@/core/domain/indoor-validation';
+import {
+  compareIndoorMapBundles,
+  type IndoorMapDiffSummary,
+  validateIndoorMapBundle,
+} from '@/core/domain/indoor-validation';
 import { fmtDateTime, searchText } from '@/core/utils/format';
-import { qrToPng } from '@/core/utils/png';
-import { encodeQr } from '@/core/utils/qr';
 import { useBranches } from '@/features/branches/hooks/use-branches';
 import {
+  useAdminCheckBuildingDependencies,
   useAdminCheckFloorDependencies,
   useAdminCloneFloor,
   useAdminCreateDraftMap,
-  useAdminCreateQr,
+  useAdminDeleteBuilding,
   useAdminDeleteFloor,
+  useAdminDeleteMapVersion,
   useAdminExportMapJson,
   useAdminImportMapJson,
   useAdminIndoorBundle,
@@ -53,6 +59,7 @@ import {
   useAdminSetBuildingStatus,
   useAdminSetFloorStatus,
   useAdminToggleEdgeStatus,
+  useAdminUnpublishMap,
   useAdminUploadFloorplan,
 } from '@/features/indoor/hooks/use-indoor';
 import { AdminLocationQrPanel } from '@/features/indoor/ui/admin-location-qr-panel';
@@ -69,7 +76,6 @@ import {
 import { useResponsiveLayout } from '@/shared/hooks/use-responsive-layout';
 import { ERROR_MESSAGE } from '@/shared/i18n/vi';
 import { pickFloorplanImage } from '@/shared/platform/pick-photo';
-import { savePng } from '@/shared/platform/save-image';
 import { useSession } from '@/shared/session/session';
 import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
@@ -135,9 +141,12 @@ export default function AdminIndoorMapsScreen() {
   const { user } = useSession();
   const { isDesktop } = useResponsiveLayout();
 
+  const params = useLocalSearchParams<{ branchId?: string; buildingId?: string }>();
   const { data: branches } = useBranches({ includeInactive: true });
-  const [pickedBranchId, setSelectedBranchId] = useState<string>('');
+  const [pickedBranchId, setSelectedBranchId] = useState<string>(params.branchId ?? '');
   const selectedBranchId = pickedBranchId || (branches?.[0]?.id ?? '');
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [floorDeleteReason, setFloorDeleteReason] = useState('');
   const [tab, setTab] = useState<AdminTab>('editor');
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
 
@@ -159,6 +168,8 @@ export default function AdminIndoorMapsScreen() {
   // Mutations
   const saveBuildingMut = useAdminSaveBuilding();
   const setBuildingStatusMut = useAdminSetBuildingStatus();
+  const checkBldDepsMut = useAdminCheckBuildingDependencies();
+  const deleteBldMut = useAdminDeleteBuilding();
   const saveFloorMut = useAdminSaveFloor();
   const setFloorStatusMut = useAdminSetFloorStatus();
   const checkFloorDepsMut = useAdminCheckFloorDependencies();
@@ -167,12 +178,13 @@ export default function AdminIndoorMapsScreen() {
   const createDraftMut = useAdminCreateDraftMap();
   const saveDraftMut = useAdminSaveDraftContents();
   const publishMut = useAdminPublishMap();
+  const unpublishMut = useAdminUnpublishMap();
+  const deleteVersionMut = useAdminDeleteMapVersion();
   const rollbackMut = useAdminRollbackMap();
   const restoreAsNewMut = useAdminRestoreVersionAsNew();
   const exportJsonMut = useAdminExportMapJson();
   const importJsonMut = useAdminImportMapJson();
   const toggleEdgeMut = useAdminToggleEdgeStatus();
-  const createQrMut = useAdminCreateQr();
   const uploadFloorplanMut = useAdminUploadFloorplan();
 
   // Save state & autosave indicator
@@ -199,6 +211,22 @@ export default function AdminIndoorMapsScreen() {
   // JSON Export/Import modal
   const [jsonModalOpen, setJsonModalOpen] = useState(false);
   const [jsonText, setJsonText] = useState('');
+
+  // Building edit & safe delete modals
+  const [editBldTarget, setEditBldTarget] = useState<IndoorBuilding | null>(null);
+  const [editBldCode, setEditBldCode] = useState('');
+  const [editBldName, setEditBldName] = useState('');
+  const [editBldZone, setEditBldZone] = useState('');
+  const [editBldSort, setEditBldSort] = useState('1');
+  const [bldDeleteTarget, setBldDeleteTarget] = useState<IndoorBuilding | null>(null);
+  const [bldDeleteDeps, setBldDeleteDeps] = useState<BuildingDependencies | null>(null);
+  const [bldDeleteReason, setBldDeleteReason] = useState('');
+
+  // Version lifecycle modals & comparison
+  const [unpublishTarget, setUnpublishTarget] = useState<{ id: string; versionNumber: number; title: string } | null>(null);
+  const [deleteVersionTarget, setDeleteVersionTarget] = useState<{ id: string; versionNumber: number; title: string } | null>(null);
+  const [rollbackTarget, setRollbackTarget] = useState<{ id: string; versionNumber: number; title: string } | null>(null);
+  const [diffSummary, setDiffSummary] = useState<IndoorMapDiffSummary | null>(null);
 
   // Floor safe delete, edit, resize & clone modals
   const [floorDeleteTarget, setFloorDeleteTarget] = useState<IndoorFloor | null>(null);
@@ -312,10 +340,6 @@ export default function AdminIndoorMapsScreen() {
   const [refImageUri, setRefImageUri] = useState('');
   const [refOpacity, setRefOpacity] = useState('0.45');
 
-  // QR creation form
-  const [qrNodeId, setQrNodeId] = useState('');
-  const [qrLabel, setQrLabel] = useState('');
-  const [qrHint, setQrHint] = useState('');
   const [edgeCloseReason, setEdgeCloseReason] = useState('Bảo trì / sửa chữa hành lang');
 
   const [placeQuery, setPlaceQuery] = useState('');
@@ -1761,40 +1785,91 @@ export default function AdminIndoorMapsScreen() {
     }
   };
 
-  const handleCreateQr = async () => {
-    if (!user || !loadedBundle || !qrNodeId) return;
-    // The chosen point may exist only in the unsaved drawing.
-    if (dirty && !(await handleSaveDraft())) return;
-    const res = await createQrMut.run(user.id, {
-      map_version_id: loadedBundle.version.id,
-      node_id: qrNodeId,
-      label: qrLabel,
-      location_hint: qrHint,
+  const openEditBuildingModal = (b: IndoorBuilding) => {
+    setEditBldTarget(b);
+    setEditBldCode(b.code);
+    setEditBldName(b.name);
+    setEditBldZone(b.zone_name || '');
+    setEditBldSort(String(b.sort_order ?? 1));
+  };
+
+  const handleSaveEditedBuilding = async () => {
+    if (!user || !editBldTarget) return;
+    if (!editBldCode.trim() || !editBldName.trim()) {
+      toast({ tone: 'error', title: 'Vui lòng nhập đầy đủ mã và tên tòa nhà' });
+      return;
+    }
+    const res = await saveBuildingMut.run(user.id, {
+      id: editBldTarget.id,
+      branch_id: editBldTarget.branch_id,
+      code: editBldCode.trim(),
+      name: editBldName.trim(),
+      zone_name: editBldZone.trim(),
+      sort_order: Number(editBldSort) || editBldTarget.sort_order || 1,
+      status: resolveBuildingStatus(editBldTarget),
     });
     if (res.ok) {
-      setQrLabel('');
-      setQrHint('');
+      setEditBldTarget(null);
+      reloadOverview();
       reloadBundle();
-      toast({ tone: 'success', title: 'Đã tạo mã QR định vị', description: res.value.qr_code });
+      toast({ tone: 'success', title: `Đã cập nhật ${res.value.name}` });
     } else {
       toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
     }
   };
 
-  const handleSaveQrImage = async (label: string, code: string) => {
-    const cells = encodeQr(code);
-    const result = cells ? await savePng(`qr-${searchText(label).replace(/[^a-z0-9]+/g, '-')}.png`, qrToPng(cells)) : 'failed';
-    if (result === 'saved' || result === 'downloaded') {
-      toast({ tone: 'success', title: 'Đã lưu ảnh mã QR', description: 'In ảnh này và dán đúng vị trí đã đặt tên.' });
+  const handleConfirmDeleteBuilding = async (mode: 'hard' | 'soft') => {
+    if (!user || !bldDeleteTarget) return;
+    if (mode === 'soft' && bldDeleteReason.trim().length < 3) {
+      toast({ tone: 'error', title: 'Vui lòng nhập lý do xóa tòa nhà (tối thiểu 3 ký tự)' });
+      return;
+    }
+    const res = await deleteBldMut.run(user.id, bldDeleteTarget.id, mode, bldDeleteReason.trim() || 'Xóa tòa nhà');
+    if (res.ok) {
+      setBldDeleteTarget(null);
+      setBldDeleteDeps(null);
+      setBldDeleteReason('');
+      reloadOverview();
+      reloadBundle();
+      toast({
+        tone: 'success',
+        title: mode === 'hard' ? 'Đã xóa vĩnh viễn tòa nhà' : 'Đã xóa mềm (ngừng hoạt động) tòa nhà',
+      });
     } else {
-      toast({ tone: 'error', title: result === 'denied' ? 'Chưa có quyền lưu ảnh' : 'Không lưu được ảnh' });
+      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+    }
+  };
+
+  const handleCompareWithPublished = async (targetVersionId: string) => {
+    if (!user || !overview) return;
+    const published = overview.versions.find((v) => v.status === 'published');
+    if (!published) {
+      toast({ tone: 'info', title: 'Chưa có bản đồ chính thức để so sánh' });
+      return;
+    }
+    const key = `ver-diff:${targetVersionId}`;
+    if (busyKey === key) return;
+    setBusyKey(key);
+    try {
+      const [pubBundle, targetBundle] = await Promise.all([
+        adminGetMapVersionBundle(user.id, published.id),
+        adminGetMapVersionBundle(user.id, targetVersionId),
+      ]);
+      if (!pubBundle || !targetBundle) {
+        toast({ tone: 'error', title: 'Không thể tải dữ liệu hai phiên bản để so sánh' });
+        return;
+      }
+      setDiffSummary(compareIndoorMapBundles(pubBundle, targetBundle));
+    } catch {
+      toast({ tone: 'error', title: 'Không thể so sánh phiên bản lúc này' });
+    } finally {
+      setBusyKey((cur) => (cur === key ? null : cur));
     }
   };
 
   const nodeLabel = (id: string) => draftNodes.find((n) => n.id === id)?.label || id;
   const wanted = searchText(placeQuery);
   const matchingEdges = draftEdges.filter((e) => searchText(`${nodeLabel(e.from_node_id)} ${nodeLabel(e.to_node_id)} ${INDOOR_EDGE_LABEL[e.edge_type]}`).includes(wanted));
-  const matchingNodes = draftNodes.filter((n) => searchText(n.label || n.id).includes(wanted));
 
   if (!user || user.role !== 'admin') {
     return (
@@ -1956,16 +2031,30 @@ export default function AdminIndoorMapsScreen() {
                         title={dirty ? 'Lưu nháp *' : 'Lưu nháp'}
                         icon="save-outline"
                         size="sm"
-                        loading={saveDraftMut.busy}
-                        onPress={() => void handleSaveDraft()}
+                        loading={busyKey === 'save-draft'}
+                        onPress={async () => {
+                          setBusyKey('save-draft');
+                          try {
+                            await handleSaveDraft();
+                          } finally {
+                            setBusyKey((cur) => (cur === 'save-draft' ? null : cur));
+                          }
+                        }}
                       />
                       <Button
                         title="Lưu & thoát"
                         icon="exit-outline"
                         size="sm"
                         variant="secondary"
-                        loading={saveDraftMut.busy}
-                        onPress={() => void handleSaveDraft({ exitAfter: true })}
+                        loading={busyKey === 'save-exit'}
+                        onPress={async () => {
+                          setBusyKey('save-exit');
+                          try {
+                            await handleSaveDraft({ exitAfter: true });
+                          } finally {
+                            setBusyKey((cur) => (cur === 'save-exit' ? null : cur));
+                          }
+                        }}
                       />
                       <Button
                         title={previewMode ? 'Tắt xem trước' : 'Xem trước'}
@@ -1977,15 +2066,6 @@ export default function AdminIndoorMapsScreen() {
                           setPreviewRoute(null);
                         }}
                       />
-                      {previewMode ? (
-                        <Button
-                          title="Thử tìm đường"
-                          icon="navigate-outline"
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => handleRunPreviewRoute()}
-                        />
-                      ) : null}
                       <Button
                         title="Hoàn tác"
                         icon="arrow-undo-outline"
@@ -2020,23 +2100,21 @@ export default function AdminIndoorMapsScreen() {
                     onPress={handleValidate}
                   />
                   <Button
-                    title="Lưu thành bản sao"
-                    icon="copy-outline"
-                    size="sm"
-                    variant="secondary"
-                    loading={createDraftMut.busy}
-                    onPress={() => void handleCreateDraft(false)}
-                  />
-                  <Button
                     title="Xuất / Nhập JSON"
                     icon="code-slash-outline"
                     size="sm"
                     variant="secondary"
+                    loading={busyKey === 'export-json'}
                     onPress={async () => {
                       if (!user || !loadedBundle) return;
-                      const res = await exportJsonMut.run(user.id, loadedBundle.version.id);
-                      if (res.ok) setJsonText(res.value);
-                      setJsonModalOpen(true);
+                      setBusyKey('export-json');
+                      try {
+                        const res = await exportJsonMut.run(user.id, loadedBundle.version.id);
+                        if (res.ok) setJsonText(res.value);
+                        setJsonModalOpen(true);
+                      } finally {
+                        setBusyKey((cur) => (cur === 'export-json' ? null : cur));
+                      }
                     }}
                   />
                   <Button
@@ -2691,6 +2769,61 @@ export default function AdminIndoorMapsScreen() {
                         </ThemedText>
                         {isDraft ? (
                           <View style={styles.toolSection}>
+                            <ThemedText type="caption" themeColor="textSecondary">Màu hiển thị & Biểu tượng</ThemedText>
+                            <View style={styles.chipRow}>
+                              {['', '#DBEAFE', '#DCFCE7', '#FEF3C7', '#FCE7F3', '#EDE9FE', '#FEE2E2', '#E2E8F0'].map((hex) => (
+                                <Pressable
+                                  key={hex || 'default'}
+                                  accessibilityRole="button"
+                                  accessibilityLabel={hex ? `Màu ${hex}` : 'Màu mặc định'}
+                                  onPress={() => updateSelectedObject({ color: hex })}
+                                  style={[
+                                    styles.chip,
+                                    {
+                                      backgroundColor: hex || theme.backgroundElement,
+                                      borderColor: (selectedObject.color ?? '') === hex ? theme.primary : theme.border,
+                                      borderWidth: (selectedObject.color ?? '') === hex ? 2 : 1,
+                                    },
+                                  ]}>
+                                  <ThemedText type="caption" style={{ color: '#0F172A', fontWeight: '700' }}>
+                                    {hex ? '●' : 'Mặc định'}
+                                  </ThemedText>
+                                </Pressable>
+                              ))}
+                            </View>
+                            <View style={styles.chipRow}>
+                              {[
+                                { id: '', label: 'Mặc định' },
+                                { id: 'medkit-outline', label: 'Phòng khám' },
+                                { id: 'flask-outline', label: 'Xét nghiệm' },
+                                { id: 'pulse-outline', label: 'Cấp cứu' },
+                                { id: 'qr-code-outline', label: 'Điểm QR' },
+                                { id: 'swap-vertical-outline', label: 'Thang máy' },
+                                { id: 'cafe-outline', label: 'Tiện ích' },
+                              ].map((ic) => (
+                                <Pressable
+                                  key={ic.id || 'default-icon'}
+                                  accessibilityRole="button"
+                                  onPress={() => updateSelectedObject({ icon: ic.id })}
+                                  style={[
+                                    styles.chip,
+                                    {
+                                      backgroundColor: (selectedObject.icon ?? '') === ic.id ? theme.primary : theme.backgroundElement,
+                                      borderColor: theme.border,
+                                    },
+                                  ]}>
+                                  <ThemedText
+                                    type="caption"
+                                    style={{ color: (selectedObject.icon ?? '') === ic.id ? '#FFFFFF' : theme.text }}>
+                                    {ic.label}
+                                  </ThemedText>
+                                </Pressable>
+                              ))}
+                            </View>
+                          </View>
+                        ) : null}
+                        {isDraft ? (
+                          <View style={styles.toolSection}>
                             <ThemedText type="caption" themeColor="textSecondary">Loại đối tượng</ThemedText>
                             <View style={styles.chipRow}>
                               {(
@@ -3201,24 +3334,33 @@ export default function AdminIndoorMapsScreen() {
               </Notice>
             ) : (
               <>
-                <ThemedText type="smallBold">Bước 1 & 2: Chọn Tòa nhà thuộc chi nhánh đang quản lý *</ThemedText>
+                <ThemedText type="smallBold">Bước 1 & 2: Chọn Tòa nhà đang hoạt động thuộc chi nhánh *</ThemedText>
                 <View style={styles.chipRow}>
                   {buildings.map((b) => {
+                    const bActive = resolveBuildingStatus(b) === 'active';
                     const picked = floorTargetBuildingId === b.id;
                     return (
                       <Pressable
                         key={b.id}
                         accessibilityRole="button"
-                        onPress={() => setFloorTargetBuildingId(b.id)}
+                        disabled={!bActive}
+                        onPress={() => {
+                          if (!bActive) {
+                            toast({ tone: 'error', title: 'Không thể thêm tầng vào tòa nhà đang tạm ngừng' });
+                            return;
+                          }
+                          setFloorTargetBuildingId(b.id);
+                        }}
                         style={[
                           styles.chip,
                           {
                             backgroundColor: picked ? theme.primary : theme.backgroundElement,
                             borderColor: picked ? theme.primary : theme.border,
+                            opacity: bActive ? 1 : 0.45,
                           },
                         ]}>
                         <ThemedText type="caption" style={{ color: picked ? '#FFFFFF' : theme.text, fontWeight: '700' }}>
-                          {b.name} ({b.code})
+                          {b.name} ({b.code}){!bActive ? ' · Ngừng' : ''}
                         </ThemedText>
                       </Pressable>
                     );
@@ -3324,13 +3466,23 @@ export default function AdminIndoorMapsScreen() {
                           title="Tạm ngưng"
                           size="sm"
                           variant="secondary"
-                          loading={setFloorStatusMut.busy}
+                          loading={busyKey === `floor:${fl.id}:inactive`}
                           onPress={async () => {
                             if (!user) return;
-                            const r = await setFloorStatusMut.run(user.id, fl.id, 'inactive', 'Tạm ngưng tầng');
-                            if (r.ok) {
-                              reloadOverview();
-                              toast({ tone: 'success', title: `Đã tạm ngưng ${fl.name}` });
+                            const key = `floor:${fl.id}:inactive`;
+                            if (busyKey === key) return;
+                            setBusyKey(key);
+                            try {
+                              const r = await setFloorStatusMut.run(user.id, fl.id, 'inactive', 'Tạm ngưng tầng');
+                              if (r.ok) {
+                                reloadOverview();
+                                reloadBundle();
+                                toast({ tone: 'success', title: `Đã tạm ngưng ${fl.name}` });
+                              } else {
+                                toast({ tone: 'error', ...ERROR_MESSAGE[r.code] });
+                              }
+                            } finally {
+                              setBusyKey((cur) => (cur === key ? null : cur));
                             }
                           }}
                         />
@@ -3339,13 +3491,23 @@ export default function AdminIndoorMapsScreen() {
                           title={st === 'archived' ? 'Khôi phục' : 'Kích hoạt'}
                           size="sm"
                           variant="secondary"
-                          loading={setFloorStatusMut.busy}
+                          loading={busyKey === `floor:${fl.id}:active`}
                           onPress={async () => {
                             if (!user) return;
-                            const r = await setFloorStatusMut.run(user.id, fl.id, 'active', 'Kích hoạt lại tầng');
-                            if (r.ok) {
-                              reloadOverview();
-                              toast({ tone: 'success', title: `Đã kích hoạt lại ${fl.name}` });
+                            const key = `floor:${fl.id}:active`;
+                            if (busyKey === key) return;
+                            setBusyKey(key);
+                            try {
+                              const r = await setFloorStatusMut.run(user.id, fl.id, 'active', 'Kích hoạt lại tầng');
+                              if (r.ok) {
+                                reloadOverview();
+                                reloadBundle();
+                                toast({ tone: 'success', title: `Đã kích hoạt lại ${fl.name}` });
+                              } else {
+                                toast({ tone: 'error', ...ERROR_MESSAGE[r.code] });
+                              }
+                            } finally {
+                              setBusyKey((cur) => (cur === key ? null : cur));
                             }
                           }}
                         />
@@ -3355,13 +3517,23 @@ export default function AdminIndoorMapsScreen() {
                           title="Lưu trữ"
                           size="sm"
                           variant="secondary"
-                          loading={setFloorStatusMut.busy}
+                          loading={busyKey === `floor:${fl.id}:archived`}
                           onPress={async () => {
                             if (!user) return;
-                            const r = await setFloorStatusMut.run(user.id, fl.id, 'archived', 'Lưu trữ tầng');
-                            if (r.ok) {
-                              reloadOverview();
-                              toast({ tone: 'success', title: `Đã lưu trữ ${fl.name}` });
+                            const key = `floor:${fl.id}:archived`;
+                            if (busyKey === key) return;
+                            setBusyKey(key);
+                            try {
+                              const r = await setFloorStatusMut.run(user.id, fl.id, 'archived', 'Lưu trữ tầng');
+                              if (r.ok) {
+                                reloadOverview();
+                                reloadBundle();
+                                toast({ tone: 'success', title: `Đã lưu trữ ${fl.name}` });
+                              } else {
+                                toast({ tone: 'error', ...ERROR_MESSAGE[r.code] });
+                              }
+                            } finally {
+                              setBusyKey((cur) => (cur === key ? null : cur));
                             }
                           }}
                         />
@@ -3374,9 +3546,13 @@ export default function AdminIndoorMapsScreen() {
                           if (!user) return;
                           setFloorDeleteTarget(fl);
                           setFloorDeleteDeps(null);
+                          setFloorDeleteReason('');
                           const dep = await checkFloorDepsMut.run(user.id, fl.id);
                           if (dep.ok) setFloorDeleteDeps(dep.value);
-                          else setFloorDeleteTarget(null);
+                          else {
+                            toast({ tone: 'error', ...ERROR_MESSAGE[dep.code] });
+                            setFloorDeleteTarget(null);
+                          }
                         }}
                       />
                     </View>
@@ -3436,34 +3612,104 @@ export default function AdminIndoorMapsScreen() {
 
           {buildings.length > 0 ? (
             <Card style={styles.card}>
-              <ThemedText type="heading">Danh sách tòa nhà & tầng ({buildings.length} tòa · {overview?.floors.length ?? 0} tầng)</ThemedText>
-              {buildings.map((b) => (
-                <View key={b.id} style={[styles.listRow, { borderColor: theme.borderSubtle }]}>
-                  <View style={styles.flex}>
-                    <ThemedText type="smallBold">
-                      {b.name} ({b.code})
-                    </ThemedText>
-                    <ThemedText type="caption" themeColor={b.is_active ? 'success' : 'danger'}>
-                      {b.zone_name || 'Chưa gắn khu'} · {b.is_active ? 'Đang hoạt động' : 'Đã vô hiệu hóa'}
-                    </ThemedText>
+              <ThemedText type="heading">Danh sách tòa nhà ({buildings.length} tòa · {overview?.floors.length ?? 0} tầng)</ThemedText>
+              {buildings.map((b) => {
+                const bSt = resolveBuildingStatus(b);
+                const next = bSt === 'active' ? 'inactive' : 'active';
+                const bFloors = (overview?.floors ?? []).filter((f) => f.building_id === b.id);
+                const bRooms = draftObjects.filter(
+                  (o) => o.building_id === b.id && (o.object_type === 'room' || o.object_type === 'doctor_office'),
+                );
+                const badge = ENTITY_STATUS_LABEL[bSt];
+                return (
+                  <View key={b.id} style={[styles.listRow, { borderColor: theme.borderSubtle, flexDirection: 'column', alignItems: 'stretch' }]}>
+                    <View style={styles.rowBetween}>
+                      <View style={styles.flex}>
+                        <ThemedText type="smallBold">
+                          {b.name} ({b.code})
+                        </ThemedText>
+                        <ThemedText type="caption" themeColor="textSecondary">
+                          {b.zone_name || 'Chưa gắn khu'} · {bFloors.length} tầng · {bRooms.length} phòng
+                        </ThemedText>
+                      </View>
+                      <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
+                        <ThemedText type="caption" style={{ color: badge.color, fontWeight: '700' }}>
+                          {badge.label}
+                        </ThemedText>
+                      </View>
+                    </View>
+                    <View style={styles.chipRow}>
+                      <Button
+                        title="Sửa"
+                        icon="create-outline"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => openEditBuildingModal(b)}
+                      />
+                      <Button
+                        title="Quản lý tầng"
+                        icon="layers-outline"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => {
+                          setSelectedBuildingId(b.id);
+                          if (bSt === 'active') setFloorTargetBuildingId(b.id);
+                          toast({ tone: 'info', title: `Đang chọn ${b.name}`, description: `${bFloors.length} tầng thuộc tòa nhà này.` });
+                        }}
+                      />
+                      <Button
+                        title={bSt === 'active' ? 'Tạm ngừng' : bSt === 'archived' || bSt === 'deleted' ? 'Khôi phục' : 'Kích hoạt'}
+                        size="sm"
+                        variant="secondary"
+                        loading={busyKey === `bld:${b.id}`}
+                        onPress={async () => {
+                          if (!user) return;
+                          const key = `bld:${b.id}`;
+                          if (busyKey === key) return;
+                          setBusyKey(key);
+                          try {
+                            const res = await setBuildingStatusMut.run(user.id, b.id, next, next === 'inactive' ? 'Tạm ngừng tòa nhà' : 'Kích hoạt lại tòa nhà');
+                            if (res.ok) {
+                              reloadOverview();
+                              reloadBundle();
+                              toast({ tone: 'success', title: next === 'inactive' ? 'Đã tạm ngừng tòa nhà' : 'Đã kích hoạt lại tòa nhà' });
+                            } else {
+                              toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+                            }
+                          } finally {
+                            setBusyKey((cur) => (cur === key ? null : cur));
+                          }
+                        }}
+                      />
+                      <Button
+                        title="Xóa"
+                        size="sm"
+                        variant="danger"
+                        loading={busyKey === `bld-dep:${b.id}`}
+                        onPress={async () => {
+                          if (!user) return;
+                          const key = `bld-dep:${b.id}`;
+                          if (busyKey === key) return;
+                          setBusyKey(key);
+                          setBldDeleteTarget(b);
+                          setBldDeleteDeps(null);
+                          setBldDeleteReason('');
+                          try {
+                            const dep = await checkBldDepsMut.run(user.id, b.id);
+                            if (dep.ok) setBldDeleteDeps(dep.value);
+                            else {
+                              toast({ tone: 'error', ...ERROR_MESSAGE[dep.code] });
+                              setBldDeleteTarget(null);
+                            }
+                          } finally {
+                            setBusyKey((cur) => (cur === key ? null : cur));
+                          }
+                        }}
+                      />
+                    </View>
                   </View>
-                  <Button
-                    title={resolveBuildingStatus(b) === 'active' ? 'Tạm đóng' : 'Kích hoạt'}
-                    size="sm"
-                    variant={resolveBuildingStatus(b) === 'active' ? 'danger' : 'secondary'}
-                    loading={setBuildingStatusMut.busy}
-                    onPress={async () => {
-                      if (!user) return;
-                      const next = resolveBuildingStatus(b) === 'active' ? 'inactive' : 'active';
-                      const res = await setBuildingStatusMut.run(user.id, b.id, next, next === 'inactive' ? 'Tạm đóng tòa nhà' : 'Mở lại tòa nhà');
-                      if (res.ok) {
-                        reloadOverview();
-                        toast({ tone: 'success', title: next === 'inactive' ? 'Đã tạm đóng tòa nhà' : 'Đã kích hoạt lại tòa nhà' });
-                      }
-                    }}
-                  />
-                </View>
-              ))}
+                );
+              })}
             </Card>
           ) : null}
         </View>
@@ -3505,7 +3751,17 @@ export default function AdminIndoorMapsScreen() {
                     title={edge.is_open ? 'Đóng' : 'Mở lại'}
                     size="sm"
                     variant={edge.is_open ? 'danger' : 'secondary'}
-                    onPress={() => void handleToggleEdgeLive(edge)}
+                    loading={busyKey === `edge:${edge.id}`}
+                    onPress={async () => {
+                      const key = `edge:${edge.id}`;
+                      if (busyKey === key) return;
+                      setBusyKey(key);
+                      try {
+                        await handleToggleEdgeLive(edge);
+                      } finally {
+                        setBusyKey((cur) => (cur === key ? null : cur));
+                      }
+                    }}
                   />
                 </View>
               );
@@ -3520,63 +3776,6 @@ export default function AdminIndoorMapsScreen() {
           {user && selectedBranchId ? (
             <AdminLocationQrPanel adminId={user.id} branchId={selectedBranchId} bundle={loadedBundle} />
           ) : null}
-
-          <Card style={styles.card}>
-            <ThemedText type="heading">Quản lý điểm quét QR định vị ({loadedBundle.qrLocations.length})</ThemedText>
-            {loadedBundle.qrLocations.map((qr) => (
-              <View key={qr.id} style={[styles.listRow, { borderColor: theme.borderSubtle }]}>
-                <View style={styles.flex}>
-                  <ThemedText type="smallBold">{qr.label}</ThemedText>
-                  <ThemedText type="caption" themeColor="primary" selectable>
-                    {qr.qr_code}
-                  </ThemedText>
-                  {qr.location_hint ? (
-                    <ThemedText type="caption" themeColor="textSecondary">
-                      {qr.location_hint}
-                    </ThemedText>
-                  ) : null}
-                </View>
-                <Button
-                  title="Lưu ảnh QR"
-                  icon="download-outline"
-                  size="sm"
-                  variant="secondary"
-                  onPress={() => void handleSaveQrImage(qr.label, qr.qr_code)}
-                />
-              </View>
-            ))}
-
-            <ThemedText type="smallBold" style={{ marginTop: Spacing.sm }}>
-              Tạo mã QR mới cho điểm định vị
-            </ThemedText>
-            <View style={styles.chipRow}>
-              {matchingNodes.slice(0, 10).map((n) => (
-                <Pressable
-                  key={n.id}
-                  accessibilityRole="button"
-                  onPress={() => setQrNodeId(n.id)}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: qrNodeId === n.id ? theme.primary : theme.backgroundElement,
-                      borderColor: theme.border,
-                    },
-                  ]}>
-                  <ThemedText type="caption" style={{ color: qrNodeId === n.id ? '#FFFFFF' : theme.text }}>
-                    {n.label || n.id}
-                  </ThemedText>
-                </Pressable>
-              ))}
-            </View>
-            {matchingNodes.length > 10 ? (
-              <ThemedText type="caption" themeColor="textSecondary">
-                Còn {matchingNodes.length - 10} điểm khác. Nhập tên ở ô tìm kiếm phía trên.
-              </ThemedText>
-            ) : null}
-            <TextField label="Tên vị trí QR" value={qrLabel} onChangeText={setQrLabel} placeholder="VD: Sảnh trước Thang máy B" />
-            <TextField label="Gợi ý vị trí dán mã" value={qrHint} onChangeText={setQrHint} placeholder="VD: Cột số 2 đối diện quầy thuốc" />
-            <Button title="Tạo mã QR xác thực" loading={createQrMut.busy} disabled={!qrNodeId || !qrLabel.trim()} onPress={() => void handleCreateQr()} />
-          </Card>
         </View>
       ) : null}
 
@@ -3589,19 +3788,27 @@ export default function AdminIndoorMapsScreen() {
             <ThemedText type="heading">Danh sách phiên bản sơ đồ ({overview.versions.length})</ThemedText>
             {overview.versions.map((ver) => {
               const badge = INDOOR_STATUS_LABEL[ver.status];
+              const hasPublished = overview.versions.some((v) => v.status === 'published');
               return (
-                <View key={ver.id} style={[styles.listRow, { borderColor: theme.borderSubtle }]}>
-                  <View style={styles.flex}>
-                    <ThemedText type="smallBold">
-                      v{ver.version_number} · {ver.title}
-                    </ThemedText>
-                    <ThemedText type="caption" themeColor="textSecondary">
-                      Trạng thái: {badge.label}
-                    </ThemedText>
+                <View key={ver.id} style={[styles.listRow, { borderColor: theme.borderSubtle, flexDirection: 'column', alignItems: 'stretch' }]}>
+                  <View style={styles.rowBetween}>
+                    <View style={styles.flex}>
+                      <ThemedText type="smallBold">
+                        v{ver.version_number} · {ver.title}
+                      </ThemedText>
+                      <ThemedText type="caption" themeColor="textSecondary">
+                        Trạng thái: {badge.label} · Cập nhật: {fmtDateTime(ver.updated_at)}
+                      </ThemedText>
+                    </View>
+                    <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
+                      <ThemedText type="caption" style={{ color: badge.color, fontWeight: '700' }}>
+                        {badge.label}
+                      </ThemedText>
+                    </View>
                   </View>
                   <View style={styles.chipRow}>
                     <Button
-                      title="Mở"
+                      title={ver.status === 'draft' || ver.status === 'saved' ? 'Sửa' : 'Xem'}
                       size="sm"
                       variant="secondary"
                       onPress={() => {
@@ -3609,31 +3816,65 @@ export default function AdminIndoorMapsScreen() {
                         setTab('editor');
                       }}
                     />
+                    <Button
+                      title="Nhân bản"
+                      size="sm"
+                      variant="secondary"
+                      loading={busyKey === `ver-clone:${ver.id}`}
+                      onPress={async () => {
+                        if (!user) return;
+                        const key = `ver-clone:${ver.id}`;
+                        if (busyKey === key) return;
+                        setBusyKey(key);
+                        try {
+                          const r = await restoreAsNewMut.run(user.id, ver.id, { publishImmediately: false });
+                          if (r.ok) {
+                            setSelectedVersionId(r.value.bundle.version.id);
+                            setTab('editor');
+                            reloadOverview();
+                            toast({ tone: 'success', title: `Đã nhân bản thành v${r.value.bundle.version.version_number}` });
+                          } else {
+                            toast({ tone: 'error', ...ERROR_MESSAGE[r.code] });
+                          }
+                        } finally {
+                          setBusyKey((cur) => (cur === key ? null : cur));
+                        }
+                      }}
+                    />
+                    {ver.status !== 'published' && hasPublished ? (
+                      <Button
+                        title="So sánh"
+                        size="sm"
+                        variant="secondary"
+                        loading={busyKey === `ver-diff:${ver.id}`}
+                        onPress={() => void handleCompareWithPublished(ver.id)}
+                      />
+                    ) : null}
+                    {ver.status === 'published' ? (
+                      <Button
+                        title="Thu hồi"
+                        size="sm"
+                        variant="danger"
+                        loading={busyKey === `ver-unpub:${ver.id}`}
+                        onPress={() => setUnpublishTarget({ id: ver.id, versionNumber: ver.version_number, title: ver.title })}
+                      />
+                    ) : null}
                     {ver.status === 'archived' ? (
-                      <>
-                        <Button
-                          title="Tạo bản mới từ v này"
-                          size="sm"
-                          variant="secondary"
-                          loading={restoreAsNewMut.busy}
-                          onPress={async () => {
-                            if (!user) return;
-                            const r = await restoreAsNewMut.run(user.id, ver.id, { publishImmediately: false });
-                            if (r.ok) {
-                              setSelectedVersionId(r.value.bundle.version.id);
-                              setTab('editor');
-                              reloadOverview();
-                              toast({ tone: 'success', title: `Đã tạo phiên bản mới v${r.value.bundle.version.version_number} từ v${ver.version_number}` });
-                            }
-                          }}
-                        />
-                        <Button
-                          title="Xuất bản lại"
-                          size="sm"
-                          loading={rollbackMut.busy}
-                          onPress={() => void handleRollback(ver.id)}
-                        />
-                      </>
+                      <Button
+                        title="Khôi phục"
+                        size="sm"
+                        loading={busyKey === `ver-rollback:${ver.id}`}
+                        onPress={() => setRollbackTarget({ id: ver.id, versionNumber: ver.version_number, title: ver.title })}
+                      />
+                    ) : null}
+                    {ver.status !== 'published' ? (
+                      <Button
+                        title="Xóa"
+                        size="sm"
+                        variant="danger"
+                        loading={busyKey === `ver-del:${ver.id}`}
+                        onPress={() => setDeleteVersionTarget({ id: ver.id, versionNumber: ver.version_number, title: ver.title })}
+                      />
                     ) : null}
                   </View>
                 </View>
@@ -3669,6 +3910,204 @@ export default function AdminIndoorMapsScreen() {
         onClose={() => setConfirmPublishOpen(false)}
         onConfirm={() => void handlePublish()}
       />
+
+      {/* Unpublish / Revoke Published Version Confirmation */}
+      <ConfirmDialog
+        open={unpublishTarget !== null}
+        title="Thu hồi phiên bản bản đồ chính thức?"
+        message={`Phiên bản v${unpublishTarget?.versionNumber ?? ''} (${unpublishTarget?.title ?? ''}) sẽ được chuyển sang trạng thái lưu trữ và không còn hiển thị cho Bệnh nhân cho đến khi xuất bản phiên bản mới.`}
+        confirmLabel="Xác nhận thu hồi"
+        cancelLabel="Hủy"
+        tone="danger"
+        loading={unpublishTarget !== null && busyKey === `ver-unpub:${unpublishTarget.id}`}
+        onClose={() => setUnpublishTarget(null)}
+        onConfirm={async () => {
+          if (!user || !unpublishTarget) return;
+          const target = unpublishTarget;
+          const key = `ver-unpub:${target.id}`;
+          setBusyKey(key);
+          try {
+            const res = await unpublishMut.run(user.id, target.id, 'Admin thu hồi bản đồ chính thức');
+            if (res.ok) {
+              setUnpublishTarget(null);
+              reloadOverview();
+              reloadBundle();
+              toast({ tone: 'info', title: `Đã thu hồi phiên bản v${target.versionNumber}` });
+            } else {
+              toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+            }
+          } finally {
+            setBusyKey((cur) => (cur === key ? null : cur));
+          }
+        }}
+      />
+
+      {/* Rollback Archived Version Confirmation */}
+      <ConfirmDialog
+        open={rollbackTarget !== null}
+        title="Khôi phục & xuất bản lại phiên bản cũ?"
+        message={`Phiên bản v${rollbackTarget?.versionNumber ?? ''} (${rollbackTarget?.title ?? ''}) sẽ thay thế bản đồ chính thức hiện tại sau khi vượt qua kiểm tra hợp lệ.`}
+        confirmLabel="Khôi phục phiên bản"
+        cancelLabel="Hủy"
+        tone="primary"
+        loading={rollbackTarget !== null && busyKey === `ver-rollback:${rollbackTarget.id}`}
+        onClose={() => setRollbackTarget(null)}
+        onConfirm={async () => {
+          if (!rollbackTarget) return;
+          const target = rollbackTarget;
+          const key = `ver-rollback:${target.id}`;
+          setBusyKey(key);
+          try {
+            await handleRollback(target.id);
+            setRollbackTarget(null);
+          } finally {
+            setBusyKey((cur) => (cur === key ? null : cur));
+          }
+        }}
+      />
+
+      {/* Delete Draft / Archived Version Confirmation */}
+      <ConfirmDialog
+        open={deleteVersionTarget !== null}
+        title="Xóa phiên bản bản đồ?"
+        message={`Xóa phiên bản v${deleteVersionTarget?.versionNumber ?? ''} (${deleteVersionTarget?.title ?? ''}). Hệ thống tự động chặn nếu phiên bản đang được xuất bản hoặc còn mã QR đang hoạt động tham chiếu.`}
+        confirmLabel="Xác nhận xóa"
+        cancelLabel="Hủy"
+        tone="danger"
+        loading={deleteVersionTarget !== null && busyKey === `ver-del:${deleteVersionTarget.id}`}
+        onClose={() => setDeleteVersionTarget(null)}
+        onConfirm={async () => {
+          if (!user || !deleteVersionTarget) return;
+          const target = deleteVersionTarget;
+          const key = `ver-del:${target.id}`;
+          setBusyKey(key);
+          try {
+            const res = await deleteVersionMut.run(user.id, target.id, 'Admin xóa phiên bản bản đồ');
+            if (res.ok) {
+              if (selectedVersionId === target.id) setSelectedVersionId(undefined);
+              setDeleteVersionTarget(null);
+              reloadOverview();
+              toast({ tone: 'success', title: `Đã xóa phiên bản v${target.versionNumber}` });
+            } else {
+              toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+            }
+          } finally {
+            setBusyKey((cur) => (cur === key ? null : cur));
+          }
+        }}
+      />
+
+      {/* Edit Building Modal */}
+      <Modal visible={editBldTarget !== null} transparent animationType="fade" onRequestClose={() => setEditBldTarget(null)}>
+        <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setEditBldTarget(null)} accessibilityLabel="Đóng" />
+          <Card style={styles.modalCard}>
+            <ThemedText type="heading">Chỉnh sửa Tòa nhà</ThemedText>
+            <View style={styles.grid2}>
+              <View style={styles.flex}>
+                <TextField label="Mã tòa nhà *" value={editBldCode} onChangeText={setEditBldCode} />
+              </View>
+              <View style={styles.flex}>
+                <TextField label="Thứ tự hiển thị" value={editBldSort} onChangeText={setEditBldSort} keyboardType="number-pad" />
+              </View>
+            </View>
+            <TextField label="Tên tòa nhà *" value={editBldName} onChangeText={setEditBldName} />
+            <TextField label="Khu vực" value={editBldZone} onChangeText={setEditBldZone} placeholder="VD: Khu Đông" />
+            <View style={styles.chipRow}>
+              <Button title="Lưu tòa nhà" loading={saveBuildingMut.busy} onPress={() => void handleSaveEditedBuilding()} />
+              <Button title="Hủy" variant="ghost" onPress={() => setEditBldTarget(null)} />
+            </View>
+          </Card>
+        </View>
+      </Modal>
+
+      {/* Safe Building Delete Modal */}
+      <Modal visible={bldDeleteTarget !== null} transparent animationType="fade" onRequestClose={() => setBldDeleteTarget(null)}>
+        <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setBldDeleteTarget(null)} accessibilityLabel="Đóng" />
+          <Card style={styles.modalCard}>
+            <ThemedText type="heading">Xóa Tòa nhà: {bldDeleteTarget?.name}</ThemedText>
+            {!bldDeleteDeps ? (
+              <ThemedText type="small" themeColor="textSecondary">Đang kiểm tra dữ liệu liên quan…</ThemedText>
+            ) : (
+              <>
+                <Notice tone={bldDeleteDeps.canHardDelete ? 'info' : 'warning'}>
+                  {bldDeleteDeps.canHardDelete
+                    ? 'Tòa nhà chưa có tầng, phòng, bác sĩ hay mã QR liên kết. Có thể xóa vĩnh viễn an toàn.'
+                    : `Tòa nhà đang có dữ liệu liên quan: ${bldDeleteDeps.floors} tầng, ${bldDeleteDeps.rooms} phòng, ${bldDeleteDeps.nodes} điểm định tuyến, ${bldDeleteDeps.edges} lối đi, ${bldDeleteDeps.qrs} QR, ${bldDeleteDeps.doctors} bác sĩ, ${bldDeleteDeps.appointments} lịch hẹn. Không thể xóa cứng để tránh mất dữ liệu dây chuyền.`}
+                </Notice>
+                {!bldDeleteDeps.canHardDelete ? (
+                  <TextField
+                    label="Lý do ngừng hoạt động / xóa mềm *"
+                    value={bldDeleteReason}
+                    onChangeText={setBldDeleteReason}
+                    placeholder="VD: Đóng cửa cải tạo tòa nhà"
+                  />
+                ) : null}
+                <View style={styles.chipRow}>
+                  {bldDeleteDeps.canHardDelete ? (
+                    <Button
+                      title="Xóa vĩnh viễn"
+                      variant="danger"
+                      loading={deleteBldMut.busy}
+                      onPress={() => void handleConfirmDeleteBuilding('hard')}
+                    />
+                  ) : (
+                    <Button
+                      title="Xác nhận xóa mềm (Ngừng hoạt động)"
+                      variant="danger"
+                      loading={deleteBldMut.busy}
+                      onPress={() => void handleConfirmDeleteBuilding('soft')}
+                    />
+                  )}
+                  <Button title="Hủy" variant="ghost" onPress={() => setBldDeleteTarget(null)} />
+                </View>
+              </>
+            )}
+          </Card>
+        </View>
+      </Modal>
+
+      {/* Version Diff Comparison Modal */}
+      <Modal visible={diffSummary !== null} transparent animationType="fade" onRequestClose={() => setDiffSummary(null)}>
+        <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setDiffSummary(null)} accessibilityLabel="Đóng" />
+          <Card style={styles.modalCard}>
+            <ThemedText type="heading">
+              So sánh v{diffSummary?.targetVersionNumber} với bản chính thức v{diffSummary?.baseVersionNumber}
+            </ThemedText>
+            {diffSummary ? (
+              <View style={{ gap: Spacing.xs }}>
+                <ThemedText type="smallBold" themeColor="success">
+                  + Thêm mới ({diffSummary.addedObjects.length}):{' '}
+                  {diffSummary.addedObjects.length > 0
+                    ? diffSummary.addedObjects.slice(0, 8).map((o) => o.code || o.name).join(', ')
+                    : 'Không có'}
+                </ThemedText>
+                <ThemedText type="smallBold" themeColor="danger">
+                  - Đã xóa ({diffSummary.removedObjects.length}):{' '}
+                  {diffSummary.removedObjects.length > 0
+                    ? diffSummary.removedObjects.slice(0, 8).map((o) => o.code || o.name).join(', ')
+                    : 'Không có'}
+                </ThemedText>
+                <ThemedText type="smallBold" themeColor="primary">
+                  ~ Thay đổi ({diffSummary.modifiedObjects.length}):
+                </ThemedText>
+                {diffSummary.modifiedObjects.slice(0, 8).map((m, idx) => (
+                  <ThemedText key={idx} type="caption" themeColor="textSecondary">
+                    • {m.code || m.name}: {m.changes.join('; ')}
+                  </ThemedText>
+                ))}
+                <ThemedText type="caption" themeColor="textSecondary">
+                  Chênh lệch điểm định tuyến: {diffSummary.nodeDelta >= 0 ? `+${diffSummary.nodeDelta}` : diffSummary.nodeDelta} · Chênh lệch lối đi:{' '}
+                  {diffSummary.edgeDelta >= 0 ? `+${diffSummary.edgeDelta}` : diffSummary.edgeDelta}
+                </ThemedText>
+              </View>
+            ) : null}
+            <Button title="Đóng" variant="secondary" onPress={() => setDiffSummary(null)} />
+          </Card>
+        </View>
+      </Modal>
 
       {/* JSON Export / Import Modal */}
       <Modal visible={jsonModalOpen} transparent animationType="fade" onRequestClose={() => setJsonModalOpen(false)}>
@@ -3765,19 +4204,86 @@ export default function AdminIndoorMapsScreen() {
                 ) : (
                   <Notice tone="info">Tầng trống, đủ điều kiện xóa vĩnh viễn.</Notice>
                 )}
+                <TextField
+                  label="Lý do xử lý"
+                  value={floorDeleteReason}
+                  onChangeText={setFloorDeleteReason}
+                  placeholder="Nhập lý do kiểm toán…"
+                />
                 <View style={styles.chipRow}>
+                  {floorDeleteTarget ? (
+                    <>
+                      <Button
+                        title="Tạm ngưng"
+                        size="sm"
+                        variant="secondary"
+                        loading={busyKey === `floor:${floorDeleteTarget.id}:inactive`}
+                        onPress={async () => {
+                          if (!user) return;
+                          const key = `floor:${floorDeleteTarget.id}:inactive`;
+                          setBusyKey(key);
+                          try {
+                            const r = await setFloorStatusMut.run(user.id, floorDeleteTarget.id, 'inactive', floorDeleteReason.trim() || 'Tạm ngưng tầng');
+                            if (r.ok) {
+                              setFloorDeleteTarget(null);
+                              reloadOverview();
+                              reloadBundle();
+                              toast({ tone: 'success', title: 'Đã tạm ngưng tầng' });
+                            } else {
+                              toast({ tone: 'error', ...ERROR_MESSAGE[r.code] });
+                            }
+                          } finally {
+                            setBusyKey((cur) => (cur === key ? null : cur));
+                          }
+                        }}
+                      />
+                      <Button
+                        title="Lưu trữ"
+                        size="sm"
+                        variant="secondary"
+                        loading={busyKey === `floor:${floorDeleteTarget.id}:archived`}
+                        onPress={async () => {
+                          if (!user) return;
+                          const key = `floor:${floorDeleteTarget.id}:archived`;
+                          setBusyKey(key);
+                          try {
+                            const r = await setFloorStatusMut.run(user.id, floorDeleteTarget.id, 'archived', floorDeleteReason.trim() || 'Lưu trữ tầng');
+                            if (r.ok) {
+                              setFloorDeleteTarget(null);
+                              reloadOverview();
+                              reloadBundle();
+                              toast({ tone: 'success', title: 'Đã lưu trữ tầng' });
+                            } else {
+                              toast({ tone: 'error', ...ERROR_MESSAGE[r.code] });
+                            }
+                          } finally {
+                            setBusyKey((cur) => (cur === key ? null : cur));
+                          }
+                        }}
+                      />
+                    </>
+                  ) : null}
                   <Button
                     title="Xóa mềm"
                     size="sm"
                     variant="secondary"
-                    loading={deleteFloorMut.busy}
+                    loading={floorDeleteTarget ? busyKey === `floor-del:${floorDeleteTarget.id}:soft` : false}
                     onPress={async () => {
                       if (!user || !floorDeleteTarget) return;
-                      const r = await deleteFloorMut.run(user.id, floorDeleteTarget.id, 'soft', 'Xóa mềm tầng');
-                      if (r.ok) {
-                        setFloorDeleteTarget(null);
-                        reloadOverview();
-                        toast({ tone: 'success', title: 'Đã xóa mềm tầng' });
+                      const key = `floor-del:${floorDeleteTarget.id}:soft`;
+                      setBusyKey(key);
+                      try {
+                        const r = await deleteFloorMut.run(user.id, floorDeleteTarget.id, 'soft', floorDeleteReason.trim() || 'Xóa mềm tầng');
+                        if (r.ok) {
+                          setFloorDeleteTarget(null);
+                          reloadOverview();
+                          reloadBundle();
+                          toast({ tone: 'success', title: 'Đã xóa mềm tầng' });
+                        } else {
+                          toast({ tone: 'error', ...ERROR_MESSAGE[r.code] });
+                        }
+                      } finally {
+                        setBusyKey((cur) => (cur === key ? null : cur));
                       }
                     }}
                   />
@@ -3786,14 +4292,23 @@ export default function AdminIndoorMapsScreen() {
                       title="Xóa vĩnh viễn"
                       size="sm"
                       variant="danger"
-                      loading={deleteFloorMut.busy}
+                      loading={floorDeleteTarget ? busyKey === `floor-del:${floorDeleteTarget.id}:hard` : false}
                       onPress={async () => {
                         if (!user || !floorDeleteTarget) return;
-                        const r = await deleteFloorMut.run(user.id, floorDeleteTarget.id, 'hard', 'Xóa vĩnh viễn tầng trống');
-                        if (r.ok) {
-                          setFloorDeleteTarget(null);
-                          reloadOverview();
-                          toast({ tone: 'success', title: 'Đã xóa vĩnh viễn tầng' });
+                        const key = `floor-del:${floorDeleteTarget.id}:hard`;
+                        setBusyKey(key);
+                        try {
+                          const r = await deleteFloorMut.run(user.id, floorDeleteTarget.id, 'hard', floorDeleteReason.trim() || 'Xóa vĩnh viễn tầng trống');
+                          if (r.ok) {
+                            setFloorDeleteTarget(null);
+                            reloadOverview();
+                            reloadBundle();
+                            toast({ tone: 'success', title: 'Đã xóa vĩnh viễn tầng' });
+                          } else {
+                            toast({ tone: 'error', ...ERROR_MESSAGE[r.code] });
+                          }
+                        } finally {
+                          setBusyKey((cur) => (cur === key ? null : cur));
                         }
                       }}
                     />

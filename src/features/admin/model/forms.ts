@@ -20,6 +20,9 @@ export type FormError =
   | 'PHONE'
   | 'PHONE_REQUIRED'
   | 'SPECIALTY'
+  | 'BRANCH'
+  | 'BUILDING'
+  | 'FLOOR'
   | 'ROOM'
   | 'YEARS'
   | 'FEE'
@@ -48,7 +51,10 @@ export function validateDoctorDraft(d: DoctorDraft): Partial<Record<keyof Doctor
   if (d.full_name.trim().length < 2) e.full_name = 'NAME';
   if (d.phone.trim() && !PHONE.test(d.phone.trim())) e.phone = 'PHONE';
   if (!d.specialty_id) e.specialty_id = 'SPECIALTY';
-  if (!d.room.trim()) e.room = 'ROOM';
+  if (!d.branch_id) e.branch_id = 'BRANCH';
+  if (!d.building_id) e.building_id = 'BUILDING';
+  if (!d.floor_id) e.floor_id = 'FLOOR';
+  if (!d.room_object_id || !d.room.trim()) e.room = 'ROOM';
   if (!/^\d+$/.test(d.years.trim()) || Number(d.years) > 60) e.years = 'YEARS';
   const fee = parseMoney(d.fee);
   if (!Number.isFinite(fee) || fee < 1000) e.fee = 'FEE';

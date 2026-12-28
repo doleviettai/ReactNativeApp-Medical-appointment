@@ -301,7 +301,7 @@ export interface LocationQrHistory {
   id: string;
   qr_id: string;
   branch_id: string;
-  action: 'created' | 'revoked' | 'replaced' | 'auto_revoked_room_changed';
+  action: 'created' | 'updated' | 'revoked' | 'replaced' | 'reactivated' | 'auto_revoked_room_changed';
   actor_id: string | null;
   actor_role: string;
   actor_name: string;
@@ -673,6 +673,7 @@ export type NotificationCategory =
   | 'appointment_confirmed'
   | 'travel_reminder'
   | 'medication_reminder'
+  | 'doctor_room_changed'
   | 'follow_up_reminder'
   | 'no_show_policy'
   | 'payment'
@@ -723,12 +724,16 @@ export type AuditAction =
   | 'save_service'
   | 'update_payment_settings'
   | 'publish_indoor_map'
+  | 'unpublish_indoor_map'
+  | 'delete_indoor_map_version'
   | 'rollback_indoor_map'
   | 'update_indoor_edge_status'
   | 'update_gps_settings'
   | 'create_location_qr'
+  | 'update_location_qr'
   | 'revoke_location_qr'
   | 'replace_location_qr'
+  | 'reactivate_location_qr'
   | 'update_doctor_location'
   | 'delete_doctor_location';
 
