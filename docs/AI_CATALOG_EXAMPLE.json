@@ -1,0 +1,34 @@
+{
+  "retrieved_at": "2026-12-28T00:00:00.000Z",
+  "partial": false,
+  "items": [
+    {
+      "id": "4",
+      "name": "Da liễu",
+      "category": "specialty",
+      "price": null,
+      "currency": "VND",
+      "unit": null,
+      "stock": null,
+      "attributes": { "description": "Mụn, dị ứng, viêm da, nấm da" },
+      "url": "/client/doctors?specialty=4",
+      "updated_at": null,
+      "source": "supabase",
+      "price_type": "unknown"
+    },
+    {
+      "id": "demo-paracetamol",
+      "name": "Paracetamol",
+      "category": "medicine_demo",
+      "price": 10000,
+      "currency": "VND",
+      "unit": "vỉ 10 viên",
+      "stock": null,
+      "attributes": { "ingredient": "Paracetamol (acetaminophen)", "strength": "500 mg" },
+      "url": "https://www.nhs.uk/medicines/paracetamol-for-adults/about-paracetamol-for-adults/",
+      "updated_at": null,
+      "source": "demo",
+      "price_type": "illustrative"
+    }
+  ]
+}

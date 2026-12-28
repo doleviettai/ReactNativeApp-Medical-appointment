@@ -32,6 +32,7 @@ const DESTINATIONS: Record<AssistantAction, { title: string; href: Href }> = {
 };
 
 const SUGGESTIONS = [
+  'Tôi bị ngứa da thì đến khoa nào?',
   'Paracetamol là thuốc gì? Giá minh họa bao nhiêu?',
   'Cho tôi xem danh mục thuốc và giá minh họa',
   'Phòng khám có những chuyên khoa nào?',
@@ -234,6 +235,11 @@ function MessageBubble({ message }: { message: ChatMessage }) {
     <View style={[styles.bubble, isUser ? styles.user : styles.assistant, { backgroundColor: isUser ? theme.primarySoft : theme.surface, borderColor: theme.border }]}>
       <ThemedText type="caption" themeColor={isUser ? 'primary' : 'textSecondary'}>{isUser ? 'Bạn' : 'Trợ lý ClinicCare'}</ThemedText>
       <ThemedText selectable>{message.text}</ThemedText>
+      {message.reply?.catalog ? <ThemedText type="caption" themeColor="textSecondary" selectable>
+        Nguồn: catalog ứng dụng · Tra cứu: {new Date(message.reply.catalog.retrieved_at).toLocaleString('vi-VN')}
+        {message.reply.catalog.items.length ? '\nMã bản ghi: ' + message.reply.catalog.items.map((item) => item.category + '/' + item.id).join(', ') : ''}
+        {message.reply.catalog.partial ? '\nĐang tra cứu một phần danh mục.' : ''}
+      </ThemedText> : null}
       {message.reply?.specialties.map((specialty) => (
         <View key={specialty.id} style={[styles.medicine, { borderColor: theme.border, backgroundColor: theme.surfaceSubtle }]}>
           <ThemedText type="heading">{specialty.name}</ThemedText>

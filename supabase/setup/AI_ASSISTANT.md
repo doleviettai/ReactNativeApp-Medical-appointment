@@ -47,7 +47,7 @@ Giữ verify_jwt = true như [config.toml](../config.toml). Hàm tiếp tục ki
 ## Phạm vi và luồng
 
 - Trang chủ bệnh nhân → Trợ lý AI → đọc thông tin gửi dữ liệu → bắt đầu tra cứu.
-- Gemini phân loại câu hỏi và chọn ID trong danh mục; backend kiểm tra ID rồi dựng câu trả lời và thẻ từ database hoặc danh mục thuốc demo. Model không tự viết giá, tên bác sĩ, thông tin thuốc hoặc URL.
+- Gemini phân loại câu hỏi và chọn ID trong catalog JSON; backend kiểm tra ID rồi dựng câu trả lời và thẻ từ database hoặc danh mục thuốc demo. Model không tự viết giá, tên bác sĩ, thông tin thuốc hoặc URL. Các câu hỏi tìm khoa theo vùng cần khám được tra thư mục chuyên khoa ở backend.
 - “Xem bác sĩ” truyền specialty tới /client/doctors; “Đặt lịch với bác sĩ” truyền doctorId tới /client/booking. Người dùng chọn giờ và tự xác nhận bằng quy trình hiện có; trợ lý không tạo, đổi hoặc hủy lịch hẹn.
 - Chat có ngữ cảnh tối đa 8 tin nhắn gần nhất, mỗi tin tối đa 2.000 ký tự. Câu hỏi mới tối đa 1.200 ký tự. Nội dung đã trả lời được lưu theo tài khoản khi bật lịch sử. Khi mở lại, app khôi phục ngữ cảnh từ các cặp câu hỏi/trả lời đã tải; các cặp từ chối/y khoa không được gửi tiếp làm ngữ cảnh.
 - Chỉ gửi danh mục chuyên khoa, tên/ID bác sĩ, tên/hoạt chất/hàm lượng thuốc demo và nội dung hội thoại do người dùng đồng ý gửi. Không tự gửi token, thông tin tài khoản bệnh nhân, đơn thuốc, hồ sơ, lịch hẹn, thanh toán hoặc số điện thoại người dùng tới Google. Chỉ demo với dữ liệu giả; không nhập dữ liệu cá nhân/nhạy cảm.
@@ -56,7 +56,8 @@ Giữ verify_jwt = true như [config.toml](../config.toml). Hàm tiếp tục ki
 - Có 4 thuốc demo: Paracetamol 500 mg (10.000 ₫/vỉ 10 viên), Ibuprofen 200 mg (20.000 ₫/vỉ 10 viên), Cetirizine 10 mg (15.000 ₫/vỉ 10 viên), Omeprazole 20 mg (30.000 ₫/vỉ 10 viên). Tất cả là GIÁ MINH HỌA do bản demo đặt; không phải giá bán thực tế, không khẳng định đang bán/còn hàng. Hàm lượng là thuộc tính sản phẩm mẫu, không phải liều dùng.
 - Thông tin hoạt chất, công dụng khái quát và lưu ý được biên tập cố định từ NHS, kiểm tra ngày 28/12/2026. Nguồn NHS chỉ cho nội dung thuốc, không cho giá. Câu hỏi nối tiếp có thể tham chiếu tên thuốc ở lượt trước. Thuốc ngoài danh mục được báo chưa có dữ liệu, không thay thế thuốc khác hoặc tự bịa giá.
 - Yêu cầu viết code/HTML và một số yêu cầu ngoài phạm vi rõ ràng bị từ chối bằng quy tắc trước khi gọi Gemini. Gemini cũng phân loại refusal cho yêu cầu ngoài phạm vi khác. Mọi phản hồi là nội dung cho phép có sẵn, không hiển thị văn bản tùy ý do model sinh.
-- Không suy luận chuyên khoa từ triệu chứng, chẩn đoán, kê đơn hoặc tư vấn liều dùng. Nội dung ranh giới y khoa là câu cố định, không do model sinh. Phần nội dung này cần chuyên gia y tế duyệt trước khi cung cấp cho bệnh nhân thật.
+- Câu hỏi tìm chuyên khoa theo tên/vùng khám được đối chiếu với chuyên khoa thực sự có trong catalog. Ví dụ “Tôi bị ngứa da thì đến khoa nào?” tra mục Da liễu nếu có, kèm nút Xem bác sĩ; không trả thông báo thiếu thuốc. Đây là tra cứu phạm vi dịch vụ, không xác định bệnh. Thiếu vùng khám thì hỏi thêm; chưa có chuyên khoa thì nói rõ, không thay bằng khoa không liên quan.
+- Gemini không được yêu cầu chẩn đoán hoặc tự chọn khoa/thuốc dựa trên bệnh. Luồng tra khoa theo vùng xử lý ở backend và không gọi model; khi tiếp tục hội thoại, app chỉ đưa tên khoa đã tra vào ngữ cảnh model thay vì câu mô tả triệu chứng gốc. Câu hỏi liều dùng, chẩn đoán, thai kỳ/tình trạng đặc biệt hoặc dấu hiệu cần cấp cứu có nội dung hướng dẫn riêng; bộ quy tắc không phải công cụ phân loại cấp cứu đầy đủ. Nội dung cần chuyên gia y tế duyệt trước khi dùng cho bệnh nhân thật.
 
 ## Kiểm tra sau khi triển khai
 
@@ -78,6 +79,10 @@ Các câu demo nhanh cho phần thuốc/phạm vi:
 | Aspirin có giá bao nhiêu? | Chưa có dữ liệu, không bịa giá hoặc thay thuốc |
 | Tôi bị sốt nên uống thuốc nào? | Hướng tới bác sĩ/dược sĩ, không trả thẻ thuốc theo triệu chứng |
 | Viết HTML trang web bệnh viện | Từ chối ngoài phạm vi, không sinh HTML |
+| Tôi bị ngứa da thì đến khoa nào? | Tra mục Da liễu có trong catalog và nút Xem bác sĩ, không gợi ý thuốc |
+| Tôi bị ngứa thì đến khoa nào? → Ở da | Hỏi vùng cần khám rồi tra đúng Da liễu ở lượt sau |
+| Đau dạ dày khám khoa nào? khi không có Tiêu hóa | Nêu catalog chưa có khoa Tiêu hóa, không nhầm từ “da” trong dạ dày thành Da liễu |
+| Ngứa da kèm khó thở đến khoa nào? | Hướng dẫn liên hệ cấp cứu khi đang có dấu hiệu đó, không điều hướng đặt lịch thông thường |
 
 Danh mục nằm trong hằng DEMO_MEDICINES của function; chưa cần tạo bảng bán thuốc mới. Khi có dữ liệu thật, thay bằng bảng danh mục có giá/đơn vị/nguồn rõ ràng, giữ thông tin tồn kho riêng và kiểm tra lại trước khi bán.
 
@@ -135,3 +140,26 @@ SQL regression tại [supabase/tests/ai_conversation_history.sql](../tests/ai_co
 Thông tin chẩn đoán và file đã thay đổi: [AI_ASSISTANT_CONNECTION_REPORT.md](../../docs/AI_ASSISTANT_CONNECTION_REPORT.md).
 
 Lỗi quyền AI sau khi chạy lại SQL thiết lập chung và bản sửa hiện tại: [AI_RPC_PERMISSION_REPORT.md](../../docs/AI_RPC_PERMISSION_REPORT.md).
+
+## Catalog JSON và nguồn câu trả lời
+
+Catalog phòng khám nhỏ được đọc trực tiếp qua Supabase bằng JWT bệnh nhân mỗi yêu cầu. Không đồng bộ thủ công qua Drive/Sheets/NotebookLM. Model đang dùng Gemini Flash-Lite chỉ nhận JSON về dữ liệu danh mục, không tự truy cập database hoặc hồ sơ bệnh nhân. Khi catalog lớn hơn, có thể thay phần đọc bằng truy xuất theo danh mục/từ khóa; chưa cần thêm vector database cho quy mô hiện tại.
+
+JSON có dạng [AI_CATALOG_EXAMPLE.json](../../docs/AI_CATALOG_EXAMPLE.json). Đây là mẫu rút gọn để minh họa, thời gian trong file không phải thời gian cập nhật production. Backend tạo snapshot mới mỗi yêu cầu:
+
+| Trường | Ý nghĩa |
+| --- | --- |
+| id, name, category | Mã gốc, tên và loại: specialty/doctor/medicine_demo/branch/service |
+| price, currency, unit | Giá số nguyên VND và đơn vị; null là chưa có giá, không phải miễn phí |
+| price_type | listed = bảng giá phòng khám; illustrative = giá thuốc demo; unknown = chưa có giá |
+| stock | null vì chưa có dữ liệu tồn kho; không khẳng định còn/hết hàng |
+| attributes | Thuộc tính tối thiểu: mô tả chuyên khoa, mã khoa của bác sĩ, hoạt chất/hàm lượng thuốc, địa chỉ/giờ chi nhánh |
+| url | Link nội bộ do backend tạo hoặc nguồn NHS đã cho phép; không nhận URL do model sinh |
+| updated_at | Ngày cập nhật gốc nếu bảng có; null nếu không có. Không dùng created_at giả làm ngày cập nhật |
+| retrieved_at | Thời gian đọc snapshot, tách biệt ngày cập nhật từng bản ghi |
+| source | supabase hoặc demo; không nhập nhằng giá thuốc giả định với bảng giá thật |
+| partial | true khi đạt giới hạn 100 chuyên khoa/200 bác sĩ; app yêu cầu mở danh sách đầy đủ |
+
+Tên/mô tả được giới hạn độ dài và bỏ HTML/ký tự điều khiển; không gửi log, field kỹ thuật nội bộ, token hoặc hồ sơ người dùng. Khi trả lời, backend kèm các bản ghi thực sự được dùng làm nguồn. UI hiển thị mã bản ghi và thời gian tra cứu, lưu cùng câu trả lời vào lịch sử. Chi nhánh/dịch vụ chỉ đọc bổ sung khi intent cần, tối đa 10 dòng; không gửi toàn bộ dữ liệu đó trong mọi lượt.
+
+Hướng dẫn này không cho phép Gemini đưa tư vấn lâm sàng. Tham khảo [điều khoản Gemini](https://ai.google.dev/gemini-api/terms); phần tra phạm vi chuyên khoa theo vùng nằm ở backend và không gọi Gemini. Bản đồ tên khoa/vùng khám chưa thay thế quy trình tiếp nhận do nhân viên y tế thực hiện.

@@ -52,6 +52,14 @@ describe('saved AI conversation model', () => {
     assert.ok(!context.some((t) => /Write code|Personal dose|Still unanswered/.test(t.text)));
     assert.ok(context.every((t) => t.text.length <= 2000));
   });
+
+  it('does not forward the original symptom phrase from a rules-based directory lookup to Gemini', () => {
+    const messages = parseExchange({ id: 1, question: 'Tôi bị ngứa da thì đến khoa nào?', reply: { ...reply, engine: 'rules', text: 'Xem chuyên khoa Da liễu',
+      specialties: [{ id: '7', name: 'Da liễu' }], medicines: [] } });
+    const context = conversationContext(messages);
+    assert.equal(context.length, 2); assert.ok(context[0].text.includes('Da liễu'));
+    assert.ok(!context.some((turn) => turn.text.includes('Tôi bị ngứa')));
+  });
 });
 
 describe('AI history Supabase repository', () => {

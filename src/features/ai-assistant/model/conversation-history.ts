@@ -36,7 +36,9 @@ export function conversationContext(messages: readonly ChatMessage[]): Conversat
     const reply = answer.reply;
     const text = [reply.text, ...reply.specialties.map((s) => s.name), ...reply.doctors.map((d) => d.name + ' — ' + d.specialtyName),
       ...reply.medicines.map((m) => m.name + ' ' + m.strength + ' — demo ' + m.priceVnd + ' VND/' + m.unit)].join('\n');
-    turns.push({ role: 'user', text: question.text.slice(0, MAX_HISTORY_TEXT_LENGTH) },
+    // Directory rules can receive a symptom phrase. Only the catalog topic goes to Gemini later.
+    const questionText = reply.engine === 'rules' ? 'Tra cứu danh mục chuyên khoa: ' + reply.specialties.map((s) => s.name).join(', ') : question.text;
+    turns.push({ role: 'user', text: questionText.slice(0, MAX_HISTORY_TEXT_LENGTH) },
       { role: 'assistant', text: text.slice(0, MAX_HISTORY_TEXT_LENGTH) });
     i++;
   }

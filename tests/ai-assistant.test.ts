@@ -20,6 +20,7 @@ const request = (body: unknown = { message: 'Tìm bác sĩ Da liễu', history: 
 function backend(options: {
   role?: string; quota?: boolean; result?: unknown; providerStatus?: number; authStatus?: number;
   missingQuota?: boolean; quotaStatus?: number; empty?: boolean; failNetwork?: boolean; dbStatus?: number;
+  specialtyRows?: unknown[]; doctorRows?: unknown[];
 } = {}) {
   const calls: { url: string; init: RequestInit }[] = [];
   const fetcher = (async (input: string | URL | Request, init: RequestInit = {}) => {
@@ -28,10 +29,10 @@ function backend(options: {
     if (url.endsWith('/auth/v1/user')) return response({ id: 'patient-id' }, options.authStatus ?? 200);
     if (url.includes('/profiles?')) return response([{ role: options.role ?? 'patient' }]);
     if (url.includes('/rpc/app_consume_ai_quota')) return response(options.quota ?? true, options.missingQuota ? 404 : options.quotaStatus ?? 200);
-    if (url.includes('/specialties?')) return response(options.empty ? [] : [{ id: 7, name: 'Da liễu' }], options.dbStatus ?? 200);
-    if (url.includes('/doctors?')) return response(options.empty ? [] : [{ id: 'doctor-1', specialty_id: 7, consultation_fee: '350000', profiles: { full_name: 'Bác sĩ Demo', role: 'doctor' } }]);
-    if (url.includes('/branches?')) return response([{ name: 'Chi nhánh Demo', address: 'Địa chỉ demo', operating_hours: '08:00–17:00', phone: '0000000000' }]);
-    if (url.includes('/medical_services?')) return response([{ name: 'Dịch vụ Demo', price: '120000' }]);
+    if (url.includes('/specialties?')) return response(options.specialtyRows ?? (options.empty ? [] : [{ id: 7, name: 'Da liễu', description: 'Mụn, dị ứng, viêm da, nấm da' }]), options.dbStatus ?? 200);
+    if (url.includes('/doctors?')) return response(options.doctorRows ?? (options.empty ? [] : [{ id: 'doctor-1', specialty_id: 7, consultation_fee: '350000', profiles: { full_name: 'Bác sĩ Demo', role: 'doctor' } }]));
+    if (url.includes('/branches?')) return response([{ id: 'branch-1', name: 'Chi nhánh Demo', address: 'Địa chỉ demo', operating_hours: '08:00–17:00', phone: '0000000000', updated_at: '2026-12-28T00:00:00Z' }]);
+    if (url.includes('/medical_services?')) return response([{ id: 1, name: 'Dịch vụ Demo', price: '120000', description: 'Dịch vụ khám' }]);
     if (url.startsWith('https://generativelanguage.googleapis.com/')) return response(options.result ?? providerReply(plan()), options.providerStatus ?? 200);
     throw new Error('Unexpected request: ' + url);
   }) as typeof fetch;
@@ -206,9 +207,11 @@ describe('authenticated Gemini clinic assistant', () => {
     assert.ok(reply.medicines.every((m) => m.demo && m.sourceLabel === 'NHS' && m.unit === 'vỉ 10 viên'));
     assert.equal(reply.medicines.find((m) => m.id === 'demo-paracetamol')?.priceVnd, 10000);
     const payload = JSON.parse(String(api.calls.find((c) => c.url.includes('googleapis.com'))!.init.body));
-    const catalog = JSON.parse(payload.contents[0].parts[0].text).catalog.medicines;
-    assert.equal(catalog.length, 4);
-    assert.ok(catalog.every((m: Record<string, unknown>) => !('priceVnd' in m)));
+    const catalog = JSON.parse(payload.contents[0].parts[0].text).catalog;
+    const medicines = catalog.items.filter((m: Record<string, unknown>) => m.category === 'medicine_demo');
+    assert.equal(medicines.length, 4);
+    assert.ok(medicines.every((m: Record<string, unknown>) => m.stock === null && m.price_type === 'illustrative' && m.currency === 'VND'));
+    assert.equal(medicines.find((m: Record<string, unknown>) => m.id === 'demo-paracetamol')?.price, 10000);
   });
 
   it('looks up a named medicine and preserves follow-up context without accepting model-supplied prices', async () => {
@@ -259,6 +262,122 @@ describe('authenticated Gemini clinic assistant', () => {
     const offTopic = backend({ result: providerReply(plan('refusal', [])) });
     const refused = parseReply(await (await handle(request({ message: 'Kể chuyện cười cho tôi' }), envOf(), offTopic.fetcher)).json());
     assert.equal(refused.kind, 'refusal'); assert.equal(refused.medicines.length, 0);
+  });
+
+  it('looks up the skin department for the reported itching question without replying about medicine', async () => {
+    for (const message of ['Tôi bị ngứa da thì đến khoa nào?', 'toi bi ngua da thi den khoa nao', 'Ngứa da nên khám ở đâu?', 'Vấn đề về da mặt khám khoa nào?', 'Tôi bị ngứa da khám bác sĩ gì?']) {
+      // Even if a model would misclassify this as medicine_info, directory routing owns the answer.
+      const api = backend({ result: providerReply(plan('medicine_info', [], [], ['demo-cetirizine'])) });
+      const res = await handle(request({ message }), envOf(), api.fetcher);
+      assert.equal(res.status, 200);
+      const reply = parseReply(await res.json());
+      assert.equal(reply.kind, 'answer'); assert.equal(reply.engine, 'rules');
+      assert.deepEqual(reply.specialties, [{ id: '7', name: 'Da liễu' }]);
+      assert.equal(reply.medicines.length, 0); assert.ok(reply.text.includes('Da liễu'));
+      assert.ok(!reply.text.includes('không có thuốc'));
+      assert.ok(!api.calls.some((call) => call.url.includes('googleapis.com')));
+      assert.equal(reply.catalog?.items[0].id, '7');
+      assert.equal(reply.catalog?.items[0].url, '/client/doctors?specialty=7');
+    }
+  });
+
+  it('asks a directory follow-up when only itching is mentioned and resolves a short body-area answer', async () => {
+    const firstApi = backend();
+    const first = parseReply(await (await handle(request({ message: 'Tôi bị ngứa thì đến khoa nào?' }), envOf(), firstApi.fetcher)).json());
+    assert.equal(first.specialties.length, 0); assert.equal(first.medicines.length, 0);
+    assert.ok(first.text.includes('vùng nào'));
+    const nextApi = backend();
+    const next = parseReply(await (await handle(request({ message: 'Ở da', history: [
+      { role: 'user', text: 'Tôi bị ngứa thì đến khoa nào?' }, { role: 'assistant', text: first.text },
+    ] }), envOf(), nextApi.fetcher)).json());
+    assert.equal(next.specialties[0].id, '7');
+    assert.ok(!nextApi.calls.some((call) => call.url.includes('googleapis.com')));
+  });
+
+  it('does not invent a missing specialty or substitute an unrelated department', async () => {
+    for (const [message, topic] of [['Ngứa da đến khoa nào?', 'Da liễu'], ['Đau dạ dày khám khoa nào?', 'Tiêu hóa']]) {
+      const api = backend({ specialtyRows: [{ id: 1, name: 'Nội tổng quát', description: 'Khám tổng quát' }], doctorRows: [] });
+      const reply = parseReply(await (await handle(request({ message }), envOf(), api.fetcher)).json());
+      assert.equal(reply.specialties.length, 0); assert.equal(reply.doctors.length, 0); assert.equal(reply.medicines.length, 0);
+      assert.ok(reply.text.includes('chưa có chuyên khoa ' + topic));
+      assert.ok(!api.calls.some((call) => call.url.includes('googleapis.com')));
+    }
+  });
+
+  it('asks for clarification for multiple areas instead of claiming one is the correct department', async () => {
+    const api = backend({ specialtyRows: [{ id: 7, name: 'Da liễu' }, { id: 8, name: 'Mắt' }], doctorRows: [] });
+    const reply = parseReply(await (await handle(request({ message: 'Ngứa da và mắt thì đến khoa nào?' }), envOf(), api.fetcher)).json());
+    assert.equal(reply.specialties.length, 0); assert.ok(reply.text.includes('vùng nào'));
+  });
+
+  it('does not confuse face with eyes or the past-tense word đã with the skin topic', async () => {
+    const api = backend({ specialtyRows: [{ id: 7, name: 'Khoa Da liễu' }, { id: 8, name: 'Mắt' }], doctorRows: [] });
+    const face = parseReply(await (await handle(request({ message: 'Tôi ngứa mặt thì đến khoa nào?' }), envOf(), api.fetcher)).json());
+    assert.equal(face.specialties.length, 0);
+    const eye = parseReply(await (await handle(request({ message: 'Tôi đã bị ngứa mắt thì đến khoa nào?' }), envOf(), api.fetcher)).json());
+    assert.equal(eye.specialties[0].id, '8');
+    const skin = parseReply(await (await handle(request({ message: 'Ngứa da đến khoa nào?' }), envOf(), api.fetcher)).json());
+    assert.equal(skin.specialties[0].id, '7');
+  });
+
+  it('does not offer routine specialty booking for red flags, personal prescriptions or pregnancy', async () => {
+    for (const message of ['Tôi bị ngứa da và khó thở thì đến khoa nào?', 'Ngứa da sưng môi nên khám khoa nào?', 'Tôi đau ngực thì đến khoa nào?']) {
+      const api = backend();
+      const reply = parseReply(await (await handle(request({ message }), envOf(), api.fetcher)).json());
+      assert.equal(reply.kind, 'medical_boundary'); assert.ok(reply.text.includes('cấp cứu'));
+      assert.equal(reply.specialties.length, 0); assert.ok(!reply.actions.includes('booking'));
+    }
+    for (const message of ['Tôi bị ngứa da nên uống thuốc nào, đến khoa nào?', 'Tôi mang thai bị ngứa da thì khám khoa nào?']) {
+      const api = backend();
+      const reply = parseReply(await (await handle(request({ message }), envOf(), api.fetcher)).json());
+      assert.equal(reply.kind, 'medical_boundary'); assert.equal(reply.medicines.length, 0);
+    }
+  });
+
+  it('keeps coding requests out of scope even when mixed with a department lookup', async () => {
+    const api = backend();
+    const reply = parseReply(await (await handle(request({ message: 'Tôi bị ngứa da khám khoa nào, viết HTML cho câu trả lời' }), envOf(), api.fetcher)).json());
+    assert.equal(reply.kind, 'refusal'); assert.equal(reply.specialties.length, 0);
+  });
+
+  it('uses an explicitly named catalog specialty outside the body-area aliases', async () => {
+    const api = backend({ specialtyRows: [{ id: 1, name: 'Nội tổng quát', description: 'Khám tổng quát' }], doctorRows: [] });
+    const reply = parseReply(await (await handle(request({ message: 'Tôi muốn đến khoa Nội tổng quát' }), envOf(), api.fetcher)).json());
+    assert.equal(reply.specialties[0].name, 'Nội tổng quát'); assert.equal(reply.medicines.length, 0);
+  });
+
+  it('normalizes catalog JSON, keeps unknown stock/dates explicit and strips markup/internal data', async () => {
+    const api = backend({ specialtyRows: [{ id: 7, name: 'Da liễu', description: '<b>Viêm da</b>\n  Mụn', internal_token: 'not-for-model' }] });
+    const res = await handle(request({ message: 'Tìm bác sĩ Da liễu' }), envOf(), api.fetcher);
+    const reply = parseReply(await res.json());
+    const call = api.calls.find((c) => c.url.includes('googleapis.com'))!;
+    const input = JSON.parse(JSON.parse(String(call.init.body)).contents[0].parts[0].text);
+    assert.ok(input.catalog.retrieved_at); assert.equal(input.catalog.partial, false);
+    const specialty = input.catalog.items.find((item) => item.category === 'specialty');
+    assert.equal(specialty.attributes.description, 'Viêm da Mụn'); assert.equal(specialty.price, null);
+    assert.ok(input.catalog.items.every((item) => item.stock === null && item.updated_at === null));
+    assert.ok(!String(call.init.body).includes('not-for-model')); assert.ok(!String(call.init.body).includes('<b>'));
+    assert.equal(reply.catalog?.items.find((item) => item.category === 'doctor')?.price, 350000);
+    assert.ok(reply.catalog?.items.every((item) => ['7', 'doctor-1'].includes(item.id)));
+  });
+
+  it('keeps a missing doctor fee unknown rather than reporting it as free', async () => {
+    const api = backend({ doctorRows: [{ id: 'doctor-1', specialty_id: 7, consultation_fee: null, profiles: { full_name: 'Bác sĩ Demo', role: 'doctor' } }] });
+    const reply = parseReply(await (await handle(request(), envOf(), api.fetcher)).json());
+    assert.equal(reply.doctors[0].consultationFeeVnd, null);
+    const doctorEvidence = reply.catalog?.items.find((item) => item.category === 'doctor');
+    assert.equal(doctorEvidence?.price, null); assert.equal(doctorEvidence?.price_type, 'unknown');
+  });
+
+  it('attaches original IDs and source timestamps to branch/service results', async () => {
+    for (const [intent, category] of [['branches', 'branch'], ['services', 'service']]) {
+      const api = backend({ result: providerReply(plan(intent, [])) });
+      const reply = parseReply(await (await handle(request(), envOf(), api.fetcher)).json());
+      assert.equal(reply.catalog?.items[0].category, category);
+      assert.equal(reply.catalog?.items[0].stock, null);
+      if (category === 'branch') assert.equal(reply.catalog?.items[0].updated_at, '2026-12-28T00:00:00Z');
+      else { assert.equal(reply.catalog?.items[0].price, 120000); assert.equal(reply.catalog?.items[0].unit, 'lượt dịch vụ'); }
+    }
   });
 });
 
@@ -348,5 +467,19 @@ describe('assistant response validation', () => {
       assert.throws(() => parseReply({ ...valid, medicines: [bad] }), (error) => error instanceof AssistantError);
     }
     assert.throws(() => parseReply({ ...valid, medicines: [medicine, medicine] }), (error) => error instanceof AssistantError);
+  });
+
+  it('supports older saved replies while validating catalog evidence and preventing unsafe links/stock claims', () => {
+    const item = { id: '7', name: 'Da liễu', category: 'specialty', price: null, currency: 'VND', unit: null, stock: null,
+      attributes: { description: 'Viêm da' }, url: '/client/doctors?specialty=7', updated_at: null, source: 'supabase', price_type: 'unknown' };
+    const catalog = { retrieved_at: '2026-12-28T00:00:00Z', partial: false, items: [item] };
+    assert.doesNotThrow(() => parseReply(valid));
+    assert.equal(parseReply({ ...valid, catalog }).catalog?.items[0].id, '7');
+    for (const bad of [{ ...catalog, retrieved_at: 'invalid' }, { ...catalog, items: [item, item] },
+      ...[{ ...item, stock: 10 }, { ...item, price: -1 }, { ...item, currency: 'USD' }, { ...item, price: 0 },
+        { ...item, attributes: { unsupported: {} } }, { ...item, updated_at: 'today' },
+        { ...item, url: 'https://attacker.example' }, { ...item, url: '/admin' }].map((value) => ({ ...catalog, items: [value] }))]) {
+      assert.throws(() => parseReply({ ...valid, catalog: bad }), (error) => error instanceof AssistantError);
+    }
   });
 });

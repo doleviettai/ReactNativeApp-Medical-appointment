@@ -44,6 +44,27 @@ export interface AssistantReply {
   engine: 'gemini' | 'rules';
   specialties: SpecialtySuggestion[];
   doctors: DoctorSuggestion[];
+  /** Optional for saved replies created before catalog evidence was introduced. */
+  catalog?: CatalogEvidence;
+}
+
+export interface CatalogEvidence {
+  retrieved_at: string;
+  partial: boolean;
+  items: {
+    id: string;
+    name: string;
+    category: 'specialty' | 'doctor' | 'medicine_demo' | 'branch' | 'service';
+    price: number | null;
+    currency: 'VND';
+    unit: string | null;
+    stock: null;
+    attributes: Record<string, string>;
+    url: string;
+    updated_at: string | null;
+    source: 'supabase' | 'demo';
+    price_type: 'listed' | 'illustrative' | 'unknown';
+  }[];
 }
 
 export interface ChatMessage {
