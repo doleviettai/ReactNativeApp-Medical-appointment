@@ -110,7 +110,7 @@ export default function AdminDoctorAbsenceScreen() {
       setPreview(res.value);
       setLastBatch(null);
       setActiveAbsenceId(null);
-      const topSub = res.value.substitutes[0]?.doctor.doctor.id ?? '';
+      const topSub = res.value.substitutes.find((s) => s.sameSpecialty)?.doctor.doctor.id ?? '';
       setSelectedSubstituteId(topSub);
       const defaults: Record<string, RescheduleStrategy> = {};
       for (const item of res.value.affected.items) {

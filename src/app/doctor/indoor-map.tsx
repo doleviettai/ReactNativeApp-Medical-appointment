@@ -5,10 +5,12 @@ import type { IndoorMapObject, IndoorRoute } from '@/core/domain/indoor-types';
 import {
   useCalculateIndoorRoute,
   useDoctorIndoorWorkspace,
+  usePublishedMapRoomDoctors,
 } from '@/features/indoor/hooks/use-indoor';
 import { DoctorRoomQrCard } from '@/features/indoor/ui/doctor-room-qr-card';
 import { FloorPlan2D } from '@/features/indoor/ui/floor-plan-2d';
 import { FloorPlan3D } from '@/features/indoor/ui/floor-plan-3d';
+import { RoomInfoCard } from '@/features/indoor/ui/room-info-card';
 import { floorAccentColor, INDOOR_OBJECT_META } from '@/features/indoor/ui/indoor-labels';
 import { useSession } from '@/shared/session/session';
 import { Radius, Spacing } from '@/shared/theme/theme';
@@ -37,8 +39,10 @@ export default function DoctorIndoorMapScreen() {
   const [selectedFloorId, setSelectedFloorId] = useState<string>('');
   const [route, setRoute] = useState<IndoorRoute | null>(null);
   const [targetRoom, setTargetRoom] = useState<IndoorMapObject | null>(null);
+  const [inspectedRoom, setInspectedRoom] = useState<IndoorMapObject | null>(null);
 
   const bundle = workspace?.bundle ?? null;
+  const { data: roomDoctorsMap } = usePublishedMapRoomDoctors(bundle?.branchId);
 
   const effectiveBuildingId = useMemo(() => {
     if (!bundle) return '';
@@ -208,6 +212,8 @@ export default function DoctorIndoorMapScreen() {
             route={route}
             currentNodeId={workspace?.assignedRoom?.entry_node_id ?? null}
             destinationRoomId={targetRoom?.id ?? workspace?.assignedRoom?.id ?? null}
+            selectedObjectId={inspectedRoom?.id ?? null}
+            onSelectObject={(obj) => setInspectedRoom(obj)}
             height={380}
           />
         ) : (
@@ -218,9 +224,26 @@ export default function DoctorIndoorMapScreen() {
             currentFloorId={workspace?.assignedRoom?.floor_id ?? null}
             destinationFloorId={targetRoom?.floor_id ?? null}
             destinationRoomId={targetRoom?.id ?? workspace?.assignedRoom?.id ?? null}
+            onSelectRoom={(room) => setInspectedRoom(room)}
             height={380}
           />
         )}
+
+        {inspectedRoom && inspectedRoom.object_type !== 'wall' && inspectedRoom.object_type !== 'corridor' ? (
+          <RoomInfoCard
+            room={inspectedRoom}
+            building={bundle.buildings.find((b) => b.id === inspectedRoom.building_id) ?? null}
+            floor={bundle.floors.find((f) => f.id === inspectedRoom.floor_id) ?? null}
+            doctors={roomDoctorsMap?.[inspectedRoom.id] ?? []}
+            onClose={() => setInspectedRoom(null)}
+            onNavigate={
+              workspace?.assignedRoom?.entry_node_id && inspectedRoom.entry_node_id && inspectedRoom.id !== workspace.assignedRoom.id
+                ? (rm) => void handleRouteFromWorkRoom(rm)
+                : undefined
+            }
+            navigateLabel="Xem đường từ phòng của tôi"
+          />
+        ) : null}
       </Card>
 
       {/* Quick Route to Related Rooms */}

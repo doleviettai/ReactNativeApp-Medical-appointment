@@ -266,11 +266,11 @@ export const ERROR_MESSAGE: Record<AppErrorCode, { title: string; description: s
   },
   SCHEMA_OUTDATED: {
     title: 'CSDL Supabase chưa cập nhật đủ bảng/hàm mới',
-    description: 'Cần chạy migration 20261228_004_dynamic_gps_indoor_qr.sql trên Supabase SQL Editor rồi thử lại.',
+    description: 'Cần cập nhật các migration trong supabase/migrations theo thứ tự, gồm migration 011 cho bản đồ, phòng bác sĩ và QR, rồi thử lại.',
   },
   NETWORK_ERROR: {
     title: 'Mất kết nối mạng',
-    description: 'Không thể kết nối máy chủ. Thao tác sẽ được lưu vào hàng đợi đồng bộ.',
+    description: 'Không thể kết nối máy chủ. Kiểm tra trạng thái lưu và thử lại khi có mạng.',
   },
   UNKNOWN: { title: 'Đã có lỗi xảy ra', description: 'Vui lòng thử lại.' },
 };

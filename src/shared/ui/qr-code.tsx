@@ -1,45 +1,63 @@
-import { PixelRatio, StyleSheet, View } from 'react-native';
+import { useMemo } from 'react';
+import { Image, StyleSheet, View } from 'react-native';
 
+import { qrToDataUri } from '@/core/utils/png';
 import { Radius } from '@/shared/theme/theme';
 
-/** Scanners need dark on white with a white margin of 4 modules, in dark mode too. */
-const DARK = '#0F172A';
+/** Scanners need pure black on pure white with a 4-module quiet zone in both light and dark mode. */
 const LIGHT = '#FFFFFF';
 const QUIET_ZONE = 4;
 
-/** Groups equal neighbours so a row needs far fewer views than it has modules. */
-function runs(row: readonly boolean[]) {
-  const out: { dark: boolean; length: number }[] = [];
-  for (const dark of row) {
-    const last = out[out.length - 1];
-    if (last?.dark === dark) last.length++;
-    else out.push({ dark, length: 1 });
-  }
-  return out;
-}
-
 /** Module size in whole points that fits `width`, margin included. */
 export const qrCellSize = (cells: readonly unknown[], width: number) =>
-  Math.max(3, Math.floor(width / (cells.length + QUIET_ZONE * 2)));
+  Math.max(4, Math.floor(width / (cells.length + QUIET_ZONE * 2)));
 
-/** Draws the modules from `encodeQr` with plain views (iOS, Android, web). */
-export function QrCode({ cells, cellSize = 4, label }: { cells: readonly (readonly boolean[])[]; cellSize?: number; label: string }) {
-  // Whole physical pixels: fractional rows leave hairline gaps on screens with a density such as 2.625.
-  const size = Math.floor(cellSize * PixelRatio.get()) / PixelRatio.get();
+/**
+ * Draws the modules from `encodeQr` as a lossless black-and-white PNG data URI.
+ * Eliminates subpixel hairline gaps on high-DPI Android/iOS screens and Web browsers
+ * (Chrome, Safari, Cốc Cốc) so phone cameras scan reliably every time.
+ */
+export function QrCode({
+  cells,
+  cellSize = 5,
+  label,
+}: {
+  cells: readonly (readonly boolean[])[];
+  cellSize?: number;
+  label: string;
+}) {
+  const effectiveCell = Math.max(4, Math.round(cellSize));
+  const totalModules = cells.length + QUIET_ZONE * 2;
+  const displaySize = Math.max(168, totalModules * effectiveCell);
+
+  const uri = useMemo(() => {
+    if (!cells.length) return '';
+    return qrToDataUri(cells, 8, QUIET_ZONE);
+  }, [cells]);
+
+  if (!uri) return null;
+
   return (
-    <View style={[styles.frame, { padding: size * QUIET_ZONE }]} accessible accessibilityRole="image" accessibilityLabel={label}>
-      {cells.map((row, r) => (
-        <View key={r} style={styles.row}>
-          {runs(row).map((run, i) => (
-            <View key={i} style={{ width: run.length * size, height: size, backgroundColor: run.dark ? DARK : LIGHT }} />
-          ))}
-        </View>
-      ))}
+    <View
+      style={styles.frame}
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel={label}>
+      <Image
+        source={{ uri }}
+        style={{ width: displaySize, height: displaySize }}
+        resizeMode="contain"
+        accessibilityLabel={label}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  frame: { backgroundColor: LIGHT, borderRadius: Radius.sm, alignSelf: 'center' },
-  row: { flexDirection: 'row' },
+  frame: {
+    backgroundColor: LIGHT,
+    borderRadius: Radius.sm,
+    alignSelf: 'center',
+    overflow: 'hidden',
+  },
 });

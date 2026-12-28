@@ -35,7 +35,6 @@ import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
-import { Checkbox } from '@/shared/ui/checkbox';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { EmptyState, ErrorState, Notice } from '@/shared/ui/feedback';
 import { Icon } from '@/shared/ui/icon';
@@ -84,6 +83,7 @@ export default function AdminBranchesScreen() {
   const [deleteTarget, setDeleteTarget] = useState<Branch | null>(null);
   const [deleteDeps, setDeleteDeps] = useState<BranchDependencies | null>(null);
   const [deleteReason, setDeleteReason] = useState('');
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | 'new' | null>(null);
   const [touched, setTouched] = useState(false);
@@ -126,7 +126,7 @@ export default function AdminBranchesScreen() {
     selectedId === 'new'
       ? 'new'
       : selectedBranch
-        ? `${selectedBranch.id}:v${selectedBranch.location_version}`
+        ? `${selectedBranch.id}:v${selectedBranch.location_version}:${resolveBranchStatus(selectedBranch)}:${selectedBranch.updated_at}`
         : 'empty';
 
   const form = useMemo(() => {
@@ -213,7 +213,6 @@ export default function AdminBranchesScreen() {
   const operatingHours = form.operatingHours;
   const contactEmail = form.contactEmail;
   const branchStatus = form.status;
-  const isActive = form.status === 'active';
   const reason = form.reason;
 
   const setCode = (v: string) => patchForm({ code: v });
@@ -230,7 +229,6 @@ export default function AdminBranchesScreen() {
   const setOperatingHours = (v: string) => patchForm({ operatingHours: v });
   const setContactEmail = (v: string) => patchForm({ contactEmail: v });
   const setBranchStatus = (st: EntityLifecycleStatus) => patchForm({ status: st, isActive: st === 'active' });
-  const setIsActive = (v: boolean) => patchForm({ status: v ? 'active' : 'inactive', isActive: v });
   const setReason = (v: string) => patchForm({ reason: v });
 
   const filteredBranches = useMemo(() => {
@@ -271,36 +269,52 @@ export default function AdminBranchesScreen() {
 
   const handleConfirmSuspend = async () => {
     if (!user || !suspendTarget) return;
-    const res = await setStatusMut.run(user.id, suspendTarget.id, 'inactive', {
-      reason: suspendReason.trim() || 'Tạm ngưng chi nhánh',
-      appointmentAction: suspendAction,
-      targetBranchId: suspendAction === 'transfer' ? transferTargetBranchId : null,
-    });
-    if (!res.ok) {
-      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
-      return;
+    const key = `suspend:${suspendTarget.id}`;
+    if (busyKey === key) return;
+    setBusyKey(key);
+    try {
+      const res = await setStatusMut.run(user.id, suspendTarget.id, 'inactive', {
+        reason: suspendReason.trim() || 'Tạm ngưng chi nhánh',
+        appointmentAction: suspendAction,
+        targetBranchId: suspendAction === 'transfer' ? transferTargetBranchId : null,
+      });
+      if (!res.ok) {
+        toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+        return;
+      }
+      toast({
+        tone: 'success',
+        title: `Đã tạm ngưng chi nhánh "${suspendTarget.name}"`,
+        description:
+          res.value.affectedAppointments > 0
+            ? `Đã xử lý ${res.value.affectedAppointments} lịch hẹn tương lai theo phương án đã chọn.`
+            : 'Không có lịch hẹn tương lai bị ảnh hưởng.',
+      });
+      setSuspendTarget(null);
+      setDraft(null);
+      reloadBranches();
+    } finally {
+      setBusyKey((cur) => (cur === key ? null : cur));
     }
-    toast({
-      tone: 'success',
-      title: `Đã tạm ngưng chi nhánh "${suspendTarget.name}"`,
-      description:
-        res.value.affectedAppointments > 0
-          ? `Đã xử lý ${res.value.affectedAppointments} lịch hẹn tương lai theo phương án đã chọn.`
-          : 'Không có lịch hẹn tương lai bị ảnh hưởng.',
-    });
-    setSuspendTarget(null);
-    reloadBranches();
   };
 
   const handleQuickStatusChange = async (b: Branch, nextStatus: EntityLifecycleStatus, reasonText: string) => {
     if (!user) return;
-    const res = await setStatusMut.run(user.id, b.id, nextStatus, { reason: reasonText, appointmentAction: 'keep' });
-    if (!res.ok) {
-      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
-      return;
+    const key = `status:${b.id}:${nextStatus}`;
+    if (busyKey === key) return;
+    setBusyKey(key);
+    try {
+      const res = await setStatusMut.run(user.id, b.id, nextStatus, { reason: reasonText, appointmentAction: 'keep' });
+      if (!res.ok) {
+        toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+        return;
+      }
+      setDraft(null);
+      reloadBranches();
+      toast({ tone: 'success', title: `Đã chuyển "${b.name}" sang ${ENTITY_STATUS_LABEL[nextStatus].label}` });
+    } finally {
+      setBusyKey((cur) => (cur === key ? null : cur));
     }
-    reloadBranches();
-    toast({ tone: 'success', title: `Đã chuyển "${b.name}" sang ${ENTITY_STATUS_LABEL[nextStatus].label}` });
   };
 
   const openDeleteModal = async (b: Branch) => {
@@ -318,19 +332,27 @@ export default function AdminBranchesScreen() {
 
   const handleConfirmDelete = async (mode: 'hard' | 'soft') => {
     if (!user || !deleteTarget) return;
-    const res = await deleteMut.run(user.id, deleteTarget.id, mode, deleteReason);
-    if (!res.ok) {
-      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
-      return;
+    const key = `delete:${deleteTarget.id}:${mode}`;
+    if (busyKey === key) return;
+    setBusyKey(key);
+    try {
+      const res = await deleteMut.run(user.id, deleteTarget.id, mode, deleteReason);
+      if (!res.ok) {
+        toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+        return;
+      }
+      toast({
+        tone: 'success',
+        title: mode === 'hard' ? 'Đã xóa vĩnh viễn chi nhánh trống' : 'Đã xóa mềm chi nhánh',
+        description: 'Lịch sử khám và dữ liệu liên quan vẫn được bảo toàn.',
+      });
+      if (selectedBranch?.id === deleteTarget.id) setSelectedId(null);
+      setDeleteTarget(null);
+      setDraft(null);
+      reloadBranches();
+    } finally {
+      setBusyKey((cur) => (cur === key ? null : cur));
     }
-    toast({
-      tone: 'success',
-      title: mode === 'hard' ? 'Đã xóa vĩnh viễn chi nhánh trống' : 'Đã xóa mềm chi nhánh',
-      description: 'Lịch sử khám và dữ liệu liên quan vẫn được bảo toàn.',
-    });
-    if (selectedBranch?.id === deleteTarget.id) setSelectedId(null);
-    setDeleteTarget(null);
-    reloadBranches();
   };
 
   const loadBranchIntoForm = (branch: Branch) => {
@@ -701,7 +723,7 @@ export default function AdminBranchesScreen() {
                       size="sm"
                       variant="secondary"
                       icon="map-outline"
-                      onPress={() => router.push('/admin/indoor-maps')}
+                      onPress={() => router.push({ pathname: '/admin/indoor-maps', params: { branchId: b.id } })}
                     />
                     {st === 'active' ? (
                       <Button title="Tạm ngưng" size="sm" variant="secondary" onPress={() => void openSuspendModal(b)} />
@@ -710,7 +732,7 @@ export default function AdminBranchesScreen() {
                         title={st === 'archived' ? 'Khôi phục' : 'Kích hoạt'}
                         size="sm"
                         variant="secondary"
-                        loading={setStatusMut.busy}
+                        loading={busyKey === `status:${b.id}:active`}
                         onPress={() => void handleQuickStatusChange(b, 'active', 'Kích hoạt lại chi nhánh')}
                       />
                     )}
@@ -719,7 +741,7 @@ export default function AdminBranchesScreen() {
                         title="Lưu trữ"
                         size="sm"
                         variant="secondary"
-                        loading={setStatusMut.busy}
+                        loading={busyKey === `status:${b.id}:archived`}
                         onPress={() => void handleQuickStatusChange(b, 'archived', 'Lưu trữ chi nhánh')}
                       />
                     ) : null}
@@ -971,11 +993,9 @@ export default function AdminBranchesScreen() {
             </Pressable>
           ))}
         </View>
-        <Checkbox
-          checked={isActive}
-          onChange={setIsActive}
-          label="Chi nhánh đang hoạt động (cho phép đặt lịch, QR và bản đồ nội viện công khai)"
-        />
+        <ThemedText type="caption" themeColor="textSecondary">
+          Chỉ chi nhánh ở trạng thái “Đang hoạt động” mới hiển thị công khai để đặt lịch, quét QR và điều hướng nội viện.
+        </ThemedText>
 
         <View style={styles.wrap}>
           <Button
@@ -1046,19 +1066,26 @@ export default function AdminBranchesScreen() {
                     icon="refresh-outline"
                     size="sm"
                     variant="secondary"
-                    loading={restoreMut.busy}
+                    loading={busyKey === `restore:${h.id}`}
                     onPress={async () => {
-                      const res = await restoreMut.run(user.id, h.id, `Khôi phục vị trí từ phiên bản v${h.new_version}`);
-                      if (!res.ok) {
-                        toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
-                        return;
+                      const key = `restore:${h.id}`;
+                      if (busyKey === key) return;
+                      setBusyKey(key);
+                      try {
+                        const res = await restoreMut.run(user.id, h.id, `Khôi phục vị trí từ phiên bản v${h.new_version}`);
+                        if (!res.ok) {
+                          toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+                          return;
+                        }
+                        loadBranchIntoForm(res.value);
+                        toast({
+                          tone: 'success',
+                          title: `Đã khôi phục vị trí v${h.new_version}`,
+                          description: `Phiên bản mới v${res.value.location_version} đã đồng bộ toàn hệ thống.`,
+                        });
+                      } finally {
+                        setBusyKey((cur) => (cur === key ? null : cur));
                       }
-                      loadBranchIntoForm(res.value);
-                      toast({
-                        tone: 'success',
-                        title: `Đã khôi phục vị trí v${h.new_version}`,
-                        description: `Phiên bản mới v${res.value.location_version} đã đồng bộ toàn hệ thống.`,
-                      });
                     }}
                   />
                 </View>
@@ -1162,7 +1189,7 @@ export default function AdminBranchesScreen() {
                 title="Xác nhận tạm ngưng"
                 size="sm"
                 variant="danger"
-                loading={setStatusMut.busy}
+                loading={suspendTarget ? busyKey === `suspend:${suspendTarget.id}` : false}
                 disabled={!suspendDeps || (suspendAction === 'transfer' && !transferTargetBranchId)}
                 onPress={() => void handleConfirmSuspend()}
               />
@@ -1197,22 +1224,35 @@ export default function AdminBranchesScreen() {
                 <TextField label="Lý do xóa" value={deleteReason} onChangeText={setDeleteReason} placeholder="Nhập lý do kiểm toán…" />
                 <View style={styles.wrap}>
                   {deleteTarget ? (
-                    <Button
-                      title="Lưu trữ thay vì xóa"
-                      size="sm"
-                      variant="secondary"
-                      onPress={async () => {
-                        await handleQuickStatusChange(deleteTarget, 'archived', 'Lưu trữ thay vì xóa');
-                        setDeleteTarget(null);
-                      }}
-                    />
+                    <>
+                      <Button
+                        title="Tạm ngưng (an toàn)"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => {
+                          const target = deleteTarget;
+                          setDeleteTarget(null);
+                          void openSuspendModal(target);
+                        }}
+                      />
+                      <Button
+                        title="Lưu trữ thay vì xóa"
+                        size="sm"
+                        variant="secondary"
+                        loading={busyKey === `status:${deleteTarget.id}:archived`}
+                        onPress={async () => {
+                          await handleQuickStatusChange(deleteTarget, 'archived', deleteReason.trim() || 'Lưu trữ thay vì xóa');
+                          setDeleteTarget(null);
+                        }}
+                      />
+                    </>
                   ) : null}
                   {deleteDeps.canSoftDelete ? (
                     <Button
                       title="Xóa mềm (giữ lịch sử)"
                       size="sm"
                       variant="secondary"
-                      loading={deleteMut.busy}
+                      loading={deleteTarget ? busyKey === `delete:${deleteTarget.id}:soft` : false}
                       onPress={() => void handleConfirmDelete('soft')}
                     />
                   ) : null}
@@ -1221,7 +1261,7 @@ export default function AdminBranchesScreen() {
                       title="Xóa vĩnh viễn"
                       size="sm"
                       variant="danger"
-                      loading={deleteMut.busy}
+                      loading={deleteTarget ? busyKey === `delete:${deleteTarget.id}:hard` : false}
                       onPress={() => void handleConfirmDelete('hard')}
                     />
                   ) : null}

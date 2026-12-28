@@ -68,8 +68,8 @@ export interface FloorPlan2DProps {
   height?: number;
 }
 
-const MIN_ZOOM = 0.65;
-const MAX_ZOOM = 2.6;
+const MIN_ZOOM = 0.2;
+const MAX_ZOOM = 8;
 
 /**
  * Interactive Cross-Platform 2D Hospital Floor Plan (iOS, Android & Web).
@@ -112,7 +112,6 @@ export function FloorPlan2D({
 }: FloorPlan2DProps) {
   const theme = useTheme();
   const canvasRef = useRef<ComponentRef<typeof View> | null>(null);
-  const canvasOriginRef = useRef<{ x: number; y: number } | null>(null);
   const [viewport, setViewport] = useState({ width: 340, height });
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -214,22 +213,12 @@ export function FloorPlan2D({
   const currentNode = currentNodeId ? nodeById.get(currentNodeId) ?? null : null;
   const destNode = route ? nodeById.get(route.destinationNodeId) ?? null : null;
 
-  const measureCanvasOrigin = () => {
-    canvasRef.current?.measureInWindow((x: number, y: number) => {
-      if (Number.isFinite(x) && Number.isFinite(y)) {
-        canvasOriginRef.current = { x, y };
-      }
-    });
-  };
-
   const handleLayout = (e: LayoutChangeEvent) => {
     const { width, height: h } = e.nativeEvent.layout;
     if (width > 0 && h > 0) setViewport({ width, height: h });
-    measureCanvasOrigin();
   };
 
   const handleResponderGrant = (e: GestureResponderEvent) => {
-    measureCanvasOrigin();
     const { pageX, pageY } = e.nativeEvent;
     dragRef.current = { startX: pageX, startY: pageY, panX: pan.x, panY: pan.y, moved: false };
   };
@@ -250,28 +239,26 @@ export function FloorPlan2D({
     dragRef.current = null;
     if (!d || d.moved) return;
 
-    // Compute canvas-relative coordinates via pageX/pageY + measured canvas origin
-    // so tapping is NEVER offset by zoom, pan, or child event targets on web/native.
-    const origin = canvasOriginRef.current;
-    const canvasX = origin ? e.nativeEvent.pageX - origin.x : e.nativeEvent.locationX;
-    const canvasY = origin ? e.nativeEvent.pageY - origin.y : e.nativeEvent.locationY;
-
-    if (calibrationMode && onCalibrationTap) {
-      const localX = Math.round((canvasX - offsetX) * 10) / 10;
-      const localY = Math.round((canvasY - offsetY) * 10) / 10;
-      onCalibrationTap(localX, localY);
-      return;
-    }
-    if (editorMode && onCanvasTap) {
-      const step = snapEnabled ? Math.max(0.25, gridSizeMeters ?? floor.grid_size_meters ?? 0.5) : 0.1;
-      const rawX = (canvasX - offsetX) / pxPerMeter;
-      const rawY = (canvasY - offsetY) / pxPerMeter;
-      const mx = Math.round(Math.round(rawX / step) * step * 100) / 100;
-      const my = Math.round(Math.round(rawY / step) * step * 100) / 100;
-      if (mx >= 0 && mx <= floor.width_meters && my >= 0 && my <= floor.height_meters) {
-        onCanvasTap(mx, my);
+    // Measure after scrolling, at release time. A cached onLayout origin becomes stale.
+    const { pageX, pageY } = e.nativeEvent;
+    canvasRef.current?.measureInWindow((originX, originY) => {
+      const canvasX = pageX - originX;
+      const canvasY = pageY - originY;
+      if (calibrationMode && onCalibrationTap) {
+        const localX = Math.round((canvasX - offsetX) / zoom * 10) / 10;
+        const localY = Math.round((canvasY - offsetY) / zoom * 10) / 10;
+        onCalibrationTap(localX, localY);
+        return;
       }
-    }
+      if (editorMode && onCanvasTap) {
+        const step = snapEnabled ? Math.max(0.25, gridSizeMeters ?? floor.grid_size_meters ?? 0.5) : 0.1;
+        const rawX = (canvasX - offsetX) / pxPerMeter;
+        const rawY = (canvasY - offsetY) / pxPerMeter;
+        const mx = Math.round(Math.round(rawX / step) * step * 100) / 100;
+        const my = Math.round(Math.round(rawY / step) * step * 100) / 100;
+        if (mx >= 0 && mx <= floor.width_meters && my >= 0 && my <= floor.height_meters) onCanvasTap(mx, my);
+      }
+    });
   };
 
   const computeDraggedObjectCoords = (obj: IndoorMapObject, dxPx: number, dyPx: number) => {
@@ -333,6 +320,7 @@ export function FloorPlan2D({
     <View style={[styles.wrapper, { height, borderColor: theme.border, backgroundColor: theme.surfaceSubtle }]}>
       {/* Interactive Pan/Zoom Canvas */}
       <View
+        testID="indoor-canvas-2d"
         ref={canvasRef}
         style={styles.canvas}
         onLayout={handleLayout}
@@ -340,7 +328,9 @@ export function FloorPlan2D({
         onMoveShouldSetResponder={() => true}
         onResponderGrant={handleResponderGrant}
         onResponderMove={handleResponderMove}
-        onResponderRelease={handleResponderRelease}>
+        onResponderRelease={handleResponderRelease}
+        onResponderTerminationRequest={() => false}
+        onResponderTerminate={() => { dragRef.current = null; }}>
         <View
           style={[
             styles.floorSheet,
@@ -466,6 +456,7 @@ export function FloorPlan2D({
               return (
                 <View
                   key={obj.id}
+                  testID={'indoor-object-' + obj.id}
                   accessible
                   accessibilityRole="button"
                   accessibilityLabel={`${meta.label} ${obj.name || obj.code}`}
@@ -873,7 +864,7 @@ export function FloorPlan2D({
       </View>
 
       {/* Top-Left Floor Badge */}
-      <View style={[styles.floorBadge, { backgroundColor: accent }]}>
+      <View pointerEvents="none" style={[styles.floorBadge, { backgroundColor: accent }]}>
         <ThemedText type="caption" style={styles.floorBadgeText}>
           {floor.name} · {floor.width_meters}m × {floor.height_meters}m · {Math.round(zoom * 100)}% ({Math.round(pxPerMeter)} px/m)
         </ThemedText>

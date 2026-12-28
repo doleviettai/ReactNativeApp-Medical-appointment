@@ -538,7 +538,7 @@ export function startRemoteSession(user: { id: string; role: Role }) {
     }
   };
   let channel = client.channel(`app:${user.id}`);
-  for (const table of ['appointments', 'notifications', 'branches', 'payments', 'service_orders']) {
+  for (const table of ['appointments', 'notifications', 'branches', 'doctors', 'payments', 'service_orders']) {
     channel = channel.on('postgres_changes', { event: '*', schema: 'public', table }, onChange);
   }
   channel.subscribe(onSubscribeStatus);
@@ -548,7 +548,9 @@ export function startRemoteSession(user: { id: string; role: Role }) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_map_versions' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_buildings' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_floors' }, onChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_map_objects' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_qr_locations' }, onChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'doctor_location_assignments' }, onChange)
     .subscribe(onSubscribeStatus);
   client
     .channel(`gps-qr:${user.id}`)

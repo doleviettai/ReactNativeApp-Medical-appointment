@@ -85,5 +85,16 @@ Các file SQL trong `supabase/dev` không phải bước cài đặt. Ba file đ
   lưu mật khẩu đó vào git.
 - `sample_indoor_map.sql` thêm bản đồ bệnh viện mẫu cho chi nhánh `b1`, khớp với phòng của các bác sĩ mẫu. Chạy sau
   `sample_data.sql`.
+<<<<<<< HEAD
 - `test_payments.sql` kiểm tra luồng thu tiền rồi tự hoàn tác, chạy được trên mọi project. File luôn kết thúc bằng một thông báo lỗi màu đỏ;
   kết quả đúng là dòng `KẾT QUẢ: ĐẠT 30/30`.
+=======
+
+## Bản sửa bác sĩ, bản đồ và QR (migration 011)
+
+Database đã có migration 004–010: chạy [20261231_011_indoor_editor_doctor_atomic_and_qr_fix.sql](../migrations/20261231_011_indoor_editor_doctor_atomic_and_qr_fix.sql) trong SQL Editor bằng quyền quản trị. Không chạy lại bootstrap 01/02 trên database đang có dữ liệu chỉ để áp dụng bản sửa này.
+
+Migration 011 giữ dữ liệu hiện có, thêm điểm neo vật lý cho node, thay các hàm lưu hồ sơ/phòng bác sĩ bằng giao dịch nguyên tử, lưu đối tượng bằng upsert, sửa cấp lại QR theo từng bản ghi và sửa xóa/thu hồi phiên bản. Nếu chưa áp dụng, ứng dụng hiển thị lỗi CSDL chưa cập nhật thay vì báo lưu thành công.
+
+Sau khi Run thành công, tải lại ứng dụng và kiểm tra: đổi phòng rồi mở lại bác sĩ; thêm một đối tượng trên bản chính thức rồi lưu; cấp lại QR A và kiểm tra QR B giữ nguyên; quét ảnh QR mới từ tài khoản bệnh nhân. Kiểm thử SQL có thể chạy lại trên database kiểm thử riêng tại [indoor_doctor_editor_regression.sql](../tests/indoor_doctor_editor_regression.sql); fixture và trigger kiểm thử được rollback.
+>>>>>>> nguyenvanhoang

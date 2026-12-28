@@ -197,7 +197,7 @@ BEGIN
       FOR SELECT
       USING (
         status = 'published'
-        OR EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid()::text AND p.role = 'admin')
+        OR EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.role = 'admin')
       );
   END IF;
 
@@ -206,8 +206,8 @@ BEGIN
   ) THEN
     CREATE POLICY indoor_versions_admin_write ON public.indoor_map_versions
       FOR ALL
-      USING (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid()::text AND p.role = 'admin'))
-      WITH CHECK (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid()::text AND p.role = 'admin'));
+      USING (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.role = 'admin'))
+      WITH CHECK (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.role = 'admin'));
   END IF;
 END $$;
 

@@ -40,8 +40,9 @@ export function userScopedKey(userId: string, namespace: string): string {
 export async function clearUserScopedStorage(storage: KeyValueStorage, userId: string): Promise<void> {
   const keys = await storage.getAllKeys();
   const targetPrefix = `${PREFIX}${userId}:`;
+  const medReminderKey = `cc_med_reminders:${userId}`;
   for (const k of keys) {
-    if (k.startsWith(targetPrefix)) {
+    if (k.startsWith(targetPrefix) || k === medReminderKey) {
       await storage.removeItem(k);
     }
   }

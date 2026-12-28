@@ -16,15 +16,16 @@ import type {
 
 /** True when `slot` falls within the doctor's absence date and session (full_day / morning / afternoon). */
 export function isSlotInAbsenceSession(
-  slot: Pick<TimeSlot, 'slot_date' | 'start_time'>,
+  slot: Pick<TimeSlot, 'slot_date' | 'start_time'> & { end_time?: string },
   absenceDate: string,
   session: AbsenceSession,
 ): boolean {
   if (slot.slot_date !== absenceDate) return false;
   if (session === 'full_day') return true;
-  const hhmm = slot.start_time.slice(0, 5);
-  if (session === 'morning') return hhmm < '12:00';
-  return hhmm >= '12:00';
+  const start = slot.start_time.slice(0, 5);
+  const end = slot.end_time ? slot.end_time.slice(0, 5) : '';
+  if (session === 'morning') return start < '12:00';
+  return start >= '12:00' || (end !== '' && end > '12:00');
 }
 
 /** True when `slot` overlaps any active absence of its doctor. */
@@ -141,6 +142,7 @@ export function rankSubstituteDoctors(input: {
   candidates: readonly DoctorCard[];
   allSlots: readonly TimeSlot[];
   activeAbsences: readonly DoctorAbsence[];
+  requireSameSpecialty?: boolean;
   now?: Date;
 }): SubstituteDoctorSuggestion[] {
   const now = input.now ?? new Date();
@@ -148,6 +150,8 @@ export function rankSubstituteDoctors(input: {
 
   for (const cand of input.candidates) {
     if (cand.doctor.id === input.absentDoctor.doctor.id || !cand.doctor.is_active) continue;
+    const sameSpecialty = cand.doctor.specialty_id === input.absentDoctor.doctor.specialty_id;
+    if (input.requireSameSpecialty && !sameSpecialty) continue;
 
     const freeSlots = input.allSlots
       .filter(
@@ -163,7 +167,6 @@ export function rankSubstituteDoctors(input: {
 
     if (freeSlots.length === 0) continue;
 
-    const sameSpecialty = cand.doctor.specialty_id === input.absentDoctor.doctor.specialty_id;
     const candBranch = cand.doctor.branch_id ?? 'b1';
     const sameBranch = candBranch === input.branchId;
     const hasSameSessionSlot = freeSlots.some((s) =>

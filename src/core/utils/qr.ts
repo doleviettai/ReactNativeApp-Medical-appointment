@@ -1,17 +1,37 @@
 /**
- * Small QR Code encoder (ISO/IEC 18004, alphanumeric or byte mode, versions 1-5, one error-correction
- * block). Enough for check-in tokens (106 bytes) and bank-transfer codes (154 characters of 0-9 A-Z and
- * ` $%*+-./:`) without adding a package.
+ * ISO/IEC 18004 QR Code encoder (Versions 1-10, Error Correction Level M = 15% recovery,
+ * Alphanumeric or UTF-8 Byte mode, full multi-block Reed-Solomon interleaving & BCH version info).
+ *
+ * Pure TypeScript (R5): works identically on iOS, Android, Web, and Node tests.
+ * Capacity at Level M: up to 213 bytes (UTF-8) or 311 alphanumeric characters.
  */
 
-/** [version, error level bits, data codewords, error-correction codewords] */
-const SIZES = [
-  [1, 0b00, 16, 10],
-  [2, 0b00, 28, 16],
-  [3, 0b00, 44, 26],
-  [4, 0b01, 80, 20],
-  [5, 0b01, 108, 26],
-] as const;
+interface VersionSpec {
+  version: number;
+  /** Total data codewords across all blocks at EC Level M (format bits 0b00). */
+  totalData: number;
+  /** Error correction codewords per block. */
+  eccPerBlock: number;
+  /** [blockCount, dataCodewordsPerBlock] groups (ISO/IEC 18004 Table 9, Level M). */
+  groups: readonly (readonly [number, number])[];
+  /** Alignment pattern center coordinates (ISO/IEC 18004 Annex E). */
+  alignment: readonly number[];
+}
+
+const EC_LEVEL_M_BITS = 0b00;
+
+const VERSIONS: readonly VersionSpec[] = [
+  { version: 1, totalData: 16, eccPerBlock: 10, groups: [[1, 16]], alignment: [] },
+  { version: 2, totalData: 28, eccPerBlock: 16, groups: [[1, 28]], alignment: [6, 18] },
+  { version: 3, totalData: 44, eccPerBlock: 26, groups: [[1, 44]], alignment: [6, 22] },
+  { version: 4, totalData: 64, eccPerBlock: 18, groups: [[2, 32]], alignment: [6, 26] },
+  { version: 5, totalData: 86, eccPerBlock: 24, groups: [[2, 43]], alignment: [6, 30] },
+  { version: 6, totalData: 108, eccPerBlock: 16, groups: [[4, 27]], alignment: [6, 34] },
+  { version: 7, totalData: 124, eccPerBlock: 18, groups: [[4, 31]], alignment: [6, 22, 38] },
+  { version: 8, totalData: 154, eccPerBlock: 22, groups: [[2, 38], [2, 39]], alignment: [6, 24, 42] },
+  { version: 9, totalData: 182, eccPerBlock: 22, groups: [[3, 36], [2, 37]], alignment: [6, 26, 46] },
+  { version: 10, totalData: 216, eccPerBlock: 26, groups: [[4, 43], [1, 44]], alignment: [6, 28, 50] },
+];
 
 const EXP: number[] = [];
 const LOG: number[] = [];
@@ -36,9 +56,39 @@ function errorCorrection(data: readonly number[], count: number): number[] {
   const rest = [...data, ...Array<number>(count).fill(0)];
   for (let i = 0; i < data.length; i++) {
     const factor = rest[i];
-    generator.forEach((g, j) => (rest[i + j] ^= multiply(g, factor)));
+    if (factor !== 0) {
+      generator.forEach((g, j) => (rest[i + j] ^= multiply(g, factor)));
+    }
   }
   return rest.slice(data.length);
+}
+
+/** Splits data codewords into RS blocks and interleaves data + ECC per ISO/IEC 18004 §7.6. */
+function interleaveBlocks(data: readonly number[], spec: VersionSpec): number[] {
+  const dataBlocks: number[][] = [];
+  const eccBlocks: number[][] = [];
+  let offset = 0;
+  for (const [blockCount, blockSize] of spec.groups) {
+    for (let b = 0; b < blockCount; b++) {
+      const slice = data.slice(offset, offset + blockSize);
+      offset += blockSize;
+      dataBlocks.push(slice);
+      eccBlocks.push(errorCorrection(slice, spec.eccPerBlock));
+    }
+  }
+  const out: number[] = [];
+  const maxDataLen = Math.max(...dataBlocks.map((b) => b.length));
+  for (let i = 0; i < maxDataLen; i++) {
+    for (const block of dataBlocks) {
+      if (i < block.length) out.push(block[i]);
+    }
+  }
+  for (let i = 0; i < spec.eccPerBlock; i++) {
+    for (const block of eccBlocks) {
+      out.push(block[i]);
+    }
+  }
+  return out;
 }
 
 const MASKS: ((r: number, c: number) => boolean)[] = [
@@ -83,21 +133,24 @@ function penalty(m: readonly boolean[][]): number {
 }
 
 function utf8(text: string): number[] {
-  return Array.from(encodeURIComponent(text).matchAll(/%([0-9A-F]{2})|(.)/g), (m) => (m[1] ? parseInt(m[1], 16) : m[2].charCodeAt(0)));
+  return Array.from(encodeURIComponent(text).matchAll(/%([0-9A-F]{2})|(.)/g), (m) =>
+    m[1] ? parseInt(m[1], 16) : m[2].charCodeAt(0),
+  );
 }
 
 const ALPHANUMERIC = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
 
-/** Mode, length and content as bits. */
-function segment(text: string): number[] {
+/** Mode, character count (version-aware), and content as bits. */
+function segment(text: string, version: number): number[] {
   const bits: number[] = [];
   const push = (value: number, length: number) => {
     for (let i = length - 1; i >= 0; i--) bits.push((value >> i) & 1);
   };
   const values = Array.from(text, (char) => ALPHANUMERIC.indexOf(char));
   if (!values.includes(-1)) {
+    const countBits = version <= 9 ? 9 : 11;
     push(0b0010, 4);
-    push(values.length, 9);
+    push(values.length, countBits);
     for (let i = 0; i < values.length; i += 2) {
       if (i + 1 < values.length) push(values[i] * 45 + values[i + 1], 11);
       else push(values[i], 6);
@@ -105,26 +158,47 @@ function segment(text: string): number[] {
     return bits;
   }
   const bytes = utf8(text);
+  const countBits = version <= 9 ? 8 : 16;
   push(0b0100, 4);
-  push(bytes.length, 8);
+  push(bytes.length, countBits);
   bytes.forEach((b) => push(b, 8));
   return bits;
 }
 
+/** Computes 18-bit BCH(18,6) version information for Version >= 7 (ISO/IEC 18004 Annex D). */
+function versionInfoBits(version: number): number {
+  let rem = version << 12;
+  for (let i = 5; i >= 0; i--) {
+    if ((rem >> (i + 12)) & 1) rem ^= 0x1f25 << i;
+  }
+  return (version << 12) | rem;
+}
+
 /** Dark modules of the QR code for `text`, without the quiet zone. Null when the text is too long. */
 export function encodeQr(text: string): boolean[][] | null {
-  const bits = segment(text);
-  const spec = SIZES.find(([, , data]) => bits.length <= data * 8);
-  if (!spec) return null;
-  const [version, level, dataCount, eccCount] = spec;
+  if (!text) return null;
 
-  // Terminator (up to 4 zero bits), then zeros up to a whole byte.
-  for (let i = 0; i < 4 && bits.length < dataCount * 8; i++) bits.push(0);
+  let chosen: { spec: VersionSpec; bits: number[] } | null = null;
+  for (const spec of VERSIONS) {
+    const bits = segment(text, spec.version);
+    if (bits.length <= spec.totalData * 8) {
+      chosen = { spec, bits };
+      break;
+    }
+  }
+  if (!chosen) return null;
+
+  const { spec, bits } = chosen;
+  const { version, totalData } = spec;
+
+  // Terminator (up to 4 zero bits), pad to whole byte, then 0xEC / 0x11 pad codewords.
+  for (let i = 0; i < 4 && bits.length < totalData * 8; i++) bits.push(0);
   while (bits.length % 8) bits.push(0);
   const data: number[] = [];
   for (let i = 0; i < bits.length; i += 8) data.push(parseInt(bits.slice(i, i + 8).join(''), 2));
-  for (let i = 0; data.length < dataCount; i++) data.push(i % 2 ? 0x11 : 0xec);
-  const codewords = [...data, ...errorCorrection(data, eccCount)];
+  for (let i = 0; data.length < totalData; i++) data.push(i % 2 ? 0x11 : 0xec);
+
+  const codewords = interleaveBlocks(data, spec);
 
   const n = 17 + version * 4;
   const grid = Array.from({ length: n }, () => Array<boolean>(n).fill(false));
@@ -134,10 +208,14 @@ export function encodeQr(text: string): boolean[][] | null {
     grid[r][c] = dark;
     fixed[r][c] = true;
   };
+
+  // Timing patterns
   for (let i = 0; i < n; i++) {
     set(6, i, i % 2 === 0);
     set(i, 6, i % 2 === 0);
   }
+
+  // Finder patterns + separators
   for (const [r0, c0] of [[3, 3], [3, n - 4], [n - 4, 3]]) {
     for (let r = -4; r <= 4; r++) {
       for (let c = -4; c <= 4; c++) {
@@ -146,13 +224,35 @@ export function encodeQr(text: string): boolean[][] | null {
       }
     }
   }
-  if (version > 1) {
-    for (let r = -2; r <= 2; r++) {
-      for (let c = -2; c <= 2; c++) set(n - 7 + r, n - 7 + c, Math.max(Math.abs(r), Math.abs(c)) !== 1);
+
+  // Alignment patterns (skip corners overlapping finder patterns)
+  for (const ar of spec.alignment) {
+    for (const ac of spec.alignment) {
+      const overlapsFinder =
+        (ar <= 8 && ac <= 8) || (ar <= 8 && ac >= n - 9) || (ar >= n - 9 && ac <= 8);
+      if (overlapsFinder) continue;
+      for (let r = -2; r <= 2; r++) {
+        for (let c = -2; c <= 2; c++) {
+          set(ar + r, ac + c, Math.max(Math.abs(r), Math.abs(c)) !== 1);
+        }
+      }
     }
   }
+
+  // Version information blocks for Version >= 7
+  if (version >= 7) {
+    const vBits = versionInfoBits(version);
+    for (let i = 0; i < 18; i++) {
+      const dark = ((vBits >> i) & 1) === 1;
+      const a = Math.floor(i / 3);
+      const b = n - 11 + (i % 3);
+      set(a, b, dark);
+      set(b, a, dark);
+    }
+  }
+
   const setFormat = (mask: number) => {
-    const value = (level << 3) | mask;
+    const value = (EC_LEVEL_M_BITS << 3) | mask;
     let rest = value;
     for (let i = 0; i < 10; i++) rest = (rest << 1) ^ ((rest >> 9) * 0x537);
     const format = ((value << 10) | rest) ^ 0x5412;

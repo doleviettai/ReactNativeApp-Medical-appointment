@@ -28,6 +28,7 @@ import type {
 import { clinicDate } from '../utils/format';
 import { addPayment, closeMoney, requireServicesClosed, settlePayment } from './payment-store';
 import * as actions from './remote-actions';
+import { doctorChangeMyRoom } from './indoor-repository';
 import { autoRevokeDoctorRoomQrs } from './location-qr-repository';
 import { isRemote, rpc, rpcWrite, sync } from './remote';
 import {
@@ -360,9 +361,12 @@ export async function getDoctorWorkspace(userId: string): Promise<DoctorWorkspac
 /** Web: doctor ProfileView "Lưu chuyên môn". Specialty, experience and status stay admin-only. */
 export async function saveProfessional(userId: string, input: ProfessionalInput): Promise<void> {
   if (!Number.isSafeInteger(input.consultation_fee) || input.consultation_fee < 0) throw new AppError('VALIDATION');
-  if (isRemote()) return rpcWrite('doctor_update_profile', { p_profile: {}, p_doctor: { bio: input.bio.trim(), room: input.room.trim(), consultation_fee: input.consultation_fee } });
+  if (isRemote()) return rpcWrite('app_doctor_save_professional_with_location', { p_input: input });
   await delay(400);
   const doctor = requireDoctor(userId);
+  if (input.room_object_id && input.room_object_id !== doctor.room_object_id) {
+    await doctorChangeMyRoom(userId, { buildingId: input.building_id ?? '', floorId: input.floor_id ?? '', roomObjectId: input.room_object_id });
+  }
   const prevRoom = doctor.room;
   doctor.bio = input.bio.trim().slice(0, 4000);
   doctor.room = input.room.trim().slice(0, 100);

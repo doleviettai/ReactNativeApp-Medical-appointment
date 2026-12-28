@@ -179,6 +179,7 @@ export interface DoctorInput {
   building_id?: string | null;
   floor_id?: string | null;
   room_object_id?: string | null;
+  location_schedule_note?: string;
   room: string;
   years_experience: number;
   consultation_fee: number;
@@ -190,7 +191,9 @@ export interface DoctorInput {
 export type PatientRecordInput = Pick<Profile, 'full_name' | 'email' | 'phone' | 'gender' | 'date_of_birth' | 'address'>;
 
 /** Doctor-editable professional info. */
-export type ProfessionalInput = Pick<Doctor, 'bio' | 'room' | 'consultation_fee'>;
+export type ProfessionalInput = Pick<Doctor, 'bio' | 'room' | 'consultation_fee'> & {
+  building_id?: string; floor_id?: string; room_object_id?: string;
+};
 
 export type PersonalInput = Pick<Profile, 'full_name' | 'phone' | 'date_of_birth' | 'gender' | 'address'>;
 
@@ -301,7 +304,7 @@ export interface LocationQrHistory {
   id: string;
   qr_id: string;
   branch_id: string;
-  action: 'created' | 'revoked' | 'replaced' | 'auto_revoked_room_changed';
+  action: 'created' | 'updated' | 'revoked' | 'replaced' | 'reactivated' | 'auto_revoked_room_changed';
   actor_id: string | null;
   actor_role: string;
   actor_name: string;
@@ -675,6 +678,7 @@ export type NotificationCategory =
   | 'appointment_confirmed'
   | 'travel_reminder'
   | 'medication_reminder'
+  | 'doctor_room_changed'
   | 'follow_up_reminder'
   | 'no_show_policy'
   | 'payment'
@@ -725,12 +729,16 @@ export type AuditAction =
   | 'save_service'
   | 'update_payment_settings'
   | 'publish_indoor_map'
+  | 'unpublish_indoor_map'
+  | 'delete_indoor_map_version'
   | 'rollback_indoor_map'
   | 'update_indoor_edge_status'
   | 'update_gps_settings'
   | 'create_location_qr'
+  | 'update_location_qr'
   | 'revoke_location_qr'
   | 'replace_location_qr'
+  | 'reactivate_location_qr'
   | 'update_doctor_location'
   | 'delete_doctor_location';
 

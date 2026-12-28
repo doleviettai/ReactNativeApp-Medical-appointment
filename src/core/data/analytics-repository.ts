@@ -171,19 +171,23 @@ export async function adminSetPatientDepositFlag(
   requireDeposit: boolean,
   reason: string,
 ): Promise<void> {
+  const trimmedReason = reason.trim();
+  if (!trimmedReason) throw new AppError('REASON_REQUIRED');
+
   if (isRemote()) {
-    return rpcWrite('app_admin_set_deposit_flag', { p_patient_id: patientId, p_require: requireDeposit, p_reason: reason });
+    return rpcWrite('app_admin_set_deposit_flag', { p_patient_id: patientId, p_require: requireDeposit, p_reason: trimmedReason });
   }
   await delay(200);
   requireAdmin(adminId);
-  const trimmedReason = reason.trim();
-  if (!trimmedReason) throw new AppError('REASON_REQUIRED');
 
   const patient = db.profiles.find((p) => p.id === patientId && p.role === 'patient');
   if (!patient) throw new AppError('NOT_FOUND');
 
   const ts = nowIso();
   const existing = db.patientRiskFlags.find((f) => f.patient_id === patientId);
+  if (existing && existing.require_deposit === requireDeposit) {
+    return;
+  }
   const before = existing ? { ...existing } : null;
 
   if (existing) {

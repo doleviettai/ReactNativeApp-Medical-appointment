@@ -51,6 +51,8 @@ export function BranchBuildingsSection({ adminId, branchId, branchName }: Branch
 
   const [deleteTarget, setDeleteTarget] = useState<IndoorBuilding | null>(null);
   const [deleteDeps, setDeleteDeps] = useState<BuildingDependencies | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const buildings = useMemo(() => overview?.buildings ?? [], [overview]);
   const floors = useMemo(() => overview?.floors ?? [], [overview]);
@@ -109,18 +111,26 @@ export function BranchBuildingsSection({ adminId, branchId, branchName }: Branch
   };
 
   const handleChangeStatus = async (b: IndoorBuilding, nextStatus: EntityLifecycleStatus, reason: string) => {
-    const res = await setStatusMut.run(adminId, b.id, nextStatus, reason);
-    if (!res.ok) {
-      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
-      return;
+    const key = `status:${b.id}:${nextStatus}`;
+    if (busyKey === key) return;
+    setBusyKey(key);
+    try {
+      const res = await setStatusMut.run(adminId, b.id, nextStatus, reason);
+      if (!res.ok) {
+        toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+        return;
+      }
+      reload();
+      toast({ tone: 'success', title: `Đã chuyển "${b.name}" sang ${ENTITY_STATUS_LABEL[nextStatus].label}` });
+    } finally {
+      setBusyKey((cur) => (cur === key ? null : cur));
     }
-    reload();
-    toast({ tone: 'success', title: `Đã chuyển "${b.name}" sang ${ENTITY_STATUS_LABEL[nextStatus].label}` });
   };
 
   const openDeleteCheck = async (b: IndoorBuilding) => {
     setDeleteTarget(b);
     setDeleteDeps(null);
+    setDeleteReason('');
     const res = await checkDepsMut.run(adminId, b.id);
     if (res.ok) {
       setDeleteDeps(res.value);
@@ -132,19 +142,26 @@ export function BranchBuildingsSection({ adminId, branchId, branchName }: Branch
 
   const handleConfirmDelete = async (mode: 'hard' | 'soft') => {
     if (!deleteTarget) return;
-    const res = await deleteBldMut.run(adminId, deleteTarget.id, mode, 'Admin xóa tòa nhà');
-    if (!res.ok) {
-      toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
-      return;
+    const key = `delete:${deleteTarget.id}:${mode}`;
+    if (busyKey === key) return;
+    setBusyKey(key);
+    try {
+      const res = await deleteBldMut.run(adminId, deleteTarget.id, mode, deleteReason.trim() || 'Admin xóa tòa nhà');
+      if (!res.ok) {
+        toast({ tone: 'error', ...ERROR_MESSAGE[res.code] });
+        return;
+      }
+      toast({
+        tone: 'success',
+        title: mode === 'hard' ? 'Đã xóa vĩnh viễn tòa nhà' : 'Đã xóa mềm tòa nhà',
+        description: 'Dữ liệu lịch sử vẫn được bảo toàn.',
+      });
+      setDeleteTarget(null);
+      setDeleteDeps(null);
+      reload();
+    } finally {
+      setBusyKey((cur) => (cur === key ? null : cur));
     }
-    toast({
-      tone: 'success',
-      title: mode === 'hard' ? 'Đã xóa vĩnh viễn tòa nhà' : 'Đã xóa mềm tòa nhà',
-      description: 'Dữ liệu lịch sử vẫn được bảo toàn.',
-    });
-    setDeleteTarget(null);
-    setDeleteDeps(null);
-    reload();
   };
 
   return (
@@ -224,14 +241,14 @@ export function BranchBuildingsSection({ adminId, branchId, branchName }: Branch
                     size="sm"
                     variant="secondary"
                     icon="map-outline"
-                    onPress={() => router.push('/admin/indoor-maps')}
+                    onPress={() => router.push({ pathname: '/admin/indoor-maps', params: { branchId, buildingId: b.id } })}
                   />
                   {st === 'active' ? (
                     <Button
                       title="Tạm đóng"
                       size="sm"
                       variant="secondary"
-                      loading={setStatusMut.busy}
+                      loading={busyKey === `status:${b.id}:inactive`}
                       onPress={() => void handleChangeStatus(b, 'inactive', 'Tạm đóng tòa nhà để sửa chữa')}
                     />
                   ) : (
@@ -239,7 +256,7 @@ export function BranchBuildingsSection({ adminId, branchId, branchName }: Branch
                       title={st === 'archived' ? 'Khôi phục' : 'Mở lại'}
                       size="sm"
                       variant="secondary"
-                      loading={setStatusMut.busy}
+                      loading={busyKey === `status:${b.id}:active`}
                       onPress={() => void handleChangeStatus(b, 'active', 'Kích hoạt lại tòa nhà')}
                     />
                   )}
@@ -248,7 +265,7 @@ export function BranchBuildingsSection({ adminId, branchId, branchName }: Branch
                       title="Lưu trữ"
                       size="sm"
                       variant="secondary"
-                      loading={setStatusMut.busy}
+                      loading={busyKey === `status:${b.id}:archived`}
                       onPress={() => void handleChangeStatus(b, 'archived', 'Lưu trữ tòa nhà không còn sử dụng')}
                     />
                   ) : null}
@@ -283,23 +300,37 @@ export function BranchBuildingsSection({ adminId, branchId, branchName }: Branch
                 ) : (
                   <Notice tone="info">Tòa nhà chưa có dữ liệu phụ thuộc, đủ điều kiện xóa vĩnh viễn.</Notice>
                 )}
+                <TextField label="Lý do xử lý" value={deleteReason} onChangeText={setDeleteReason} placeholder="Nhập lý do kiểm toán…" />
                 <View style={styles.wrap}>
                   {deleteTarget ? (
-                    <Button
-                      title="Lưu trữ thay vì xóa"
-                      size="sm"
-                      variant="secondary"
-                      onPress={async () => {
-                        await handleChangeStatus(deleteTarget, 'archived', 'Lưu trữ thay vì xóa');
-                        setDeleteTarget(null);
-                      }}
-                    />
+                    <>
+                      <Button
+                        title="Tạm ngưng"
+                        size="sm"
+                        variant="secondary"
+                        loading={busyKey === `status:${deleteTarget.id}:inactive`}
+                        onPress={async () => {
+                          await handleChangeStatus(deleteTarget, 'inactive', deleteReason.trim() || 'Tạm ngưng tòa nhà');
+                          setDeleteTarget(null);
+                        }}
+                      />
+                      <Button
+                        title="Lưu trữ thay vì xóa"
+                        size="sm"
+                        variant="secondary"
+                        loading={busyKey === `status:${deleteTarget.id}:archived`}
+                        onPress={async () => {
+                          await handleChangeStatus(deleteTarget, 'archived', deleteReason.trim() || 'Lưu trữ thay vì xóa');
+                          setDeleteTarget(null);
+                        }}
+                      />
+                    </>
                   ) : null}
                   <Button
                     title="Xóa mềm (giữ lịch sử)"
                     size="sm"
                     variant="secondary"
-                    loading={deleteBldMut.busy}
+                    loading={deleteTarget ? busyKey === `delete:${deleteTarget.id}:soft` : false}
                     onPress={() => void handleConfirmDelete('soft')}
                   />
                   {deleteDeps.canHardDelete ? (
@@ -307,7 +338,7 @@ export function BranchBuildingsSection({ adminId, branchId, branchName }: Branch
                       title="Xóa vĩnh viễn"
                       size="sm"
                       variant="danger"
-                      loading={deleteBldMut.busy}
+                      loading={deleteTarget ? busyKey === `delete:${deleteTarget.id}:hard` : false}
                       onPress={() => void handleConfirmDelete('hard')}
                     />
                   ) : null}

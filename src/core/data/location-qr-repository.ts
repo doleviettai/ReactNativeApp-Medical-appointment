@@ -207,9 +207,12 @@ export async function adminReplaceLocationQr(
   const admin = requireAdmin(adminId);
   const oldQr = db.locationQrCodes.find((q) => q.id === qrId);
   if (!oldQr) throw new AppError('NOT_FOUND');
+  if (oldQr.status === 'replaced' || oldQr.replaced_by_id) throw new AppError('ACTION_NOT_ALLOWED');
 
   const ts = nowIso();
   const why = reason.trim() || 'Tạo mã QR thay thế';
+  const preservedExpiry =
+    oldQr.expires_at && Date.parse(oldQr.expires_at) > Date.now() ? oldQr.expires_at : null;
   const replacement: LocationQrCode = {
     ...oldQr,
     id: 'lqr-' + uid(),
@@ -217,6 +220,7 @@ export async function adminReplaceLocationQr(
     version: oldQr.version + 1,
     status: 'active',
     replaced_by_id: null,
+    expires_at: preservedExpiry,
     revoked_at: null,
     revoked_by: null,
     revoke_reason: '',
@@ -250,6 +254,110 @@ export async function adminReplaceLocationQr(
   return { ...replacement };
 }
 
+export interface AdminUpdateLocationQrInput {
+  label?: string;
+  location_hint?: string;
+  expires_at?: string | null;
+}
+
+export async function adminUpdateLocationQr(
+  adminId: string,
+  qrId: string,
+  patch: AdminUpdateLocationQrInput,
+): Promise<LocationQrCode> {
+  if (patch.label !== undefined && !patch.label.trim()) {
+    throw new AppError('VALIDATION');
+  }
+  if (isRemote()) {
+    return rpcWrite<LocationQrCode>('app_admin_update_location_qr', {
+      p_qr_id: qrId,
+      p_patch: {
+        ...(patch.label !== undefined ? { label: patch.label.trim() } : {}),
+        ...(patch.location_hint !== undefined ? { location_hint: patch.location_hint.trim() } : {}),
+        ...(patch.expires_at !== undefined ? { expires_at: patch.expires_at } : {}),
+      },
+    });
+  }
+  await delay(50);
+  const admin = requireAdmin(adminId);
+  const existing = db.locationQrCodes.find((q) => q.id === qrId);
+  if (!existing) throw new AppError('NOT_FOUND');
+
+  const before = { label: existing.label, location_hint: existing.location_hint, expires_at: existing.expires_at };
+  const ts = nowIso();
+  if (patch.label !== undefined) existing.label = patch.label.trim();
+  if (patch.location_hint !== undefined) existing.location_hint = patch.location_hint.trim();
+  if (patch.expires_at !== undefined) existing.expires_at = patch.expires_at;
+  existing.updated_at = ts;
+
+  recordQrHistory(existing.id, existing.branch_id, 'updated', adminId, 'admin', admin.full_name, `Admin cập nhật thông tin QR: ${existing.label}`);
+  writeAuditLog({
+    actorId: adminId,
+    actorRole: 'admin',
+    action: 'update_location_qr',
+    entityType: 'location_qr_code',
+    entityId: existing.id,
+    beforeData: before,
+    afterData: { label: existing.label, location_hint: existing.location_hint, expires_at: existing.expires_at },
+    reason: existing.label,
+  });
+  emitChange();
+  return { ...existing };
+}
+
+export async function adminReactivateLocationQr(
+  adminId: string,
+  qrId: string,
+  reason = '',
+): Promise<LocationQrCode> {
+  if (isRemote()) {
+    return rpcWrite<LocationQrCode>('app_admin_reactivate_location_qr', {
+      p_qr_id: qrId,
+      p_reason: reason.trim(),
+    });
+  }
+  await delay(50);
+  const admin = requireAdmin(adminId);
+  const existing = db.locationQrCodes.find((q) => q.id === qrId);
+  if (!existing) throw new AppError('NOT_FOUND');
+  if (existing.status !== 'revoked') throw new AppError('ACTION_NOT_ALLOWED');
+
+  const hasConflict = db.locationQrCodes.some(
+    (other) =>
+      other.id !== existing.id &&
+      other.branch_id === existing.branch_id &&
+      other.qr_type === existing.qr_type &&
+      other.status === 'active' &&
+      ((existing.room_object_id && other.room_object_id === existing.room_object_id) ||
+        (existing.node_id && other.node_id === existing.node_id) ||
+        (existing.doctor_id && other.doctor_id === existing.doctor_id)),
+  );
+  if (hasConflict) throw new AppError('CONFLICT');
+
+  const ts = nowIso();
+  const why = reason.trim() || 'Admin kích hoạt lại mã QR';
+  Object.assign(existing, {
+    status: 'active',
+    revoked_at: null,
+    revoked_by: null,
+    revoke_reason: '',
+    expires_at: existing.expires_at && Date.parse(existing.expires_at) <= Date.now() ? null : existing.expires_at,
+    updated_at: ts,
+  });
+  recordQrHistory(existing.id, existing.branch_id, 'reactivated', adminId, 'admin', admin.full_name, why);
+  writeAuditLog({
+    actorId: adminId,
+    actorRole: 'admin',
+    action: 'reactivate_location_qr',
+    entityType: 'location_qr_code',
+    entityId: existing.id,
+    afterData: { status: 'active' },
+    reason: why,
+  });
+  emitChange();
+  return { ...existing };
+}
+
 // ============================================================================
 // DOCTOR PERSONAL & ROOM QR MANAGEMENT
 // ============================================================================
@@ -270,6 +378,7 @@ export interface DoctorQrWorkspace {
   roomName: string;
   upcomingSlotCount: number;
   activeQr: LocationQrCode | null;
+  adminRoomQr: LocationQrCode | null;
   history: LocationQrCode[];
 }
 
@@ -312,6 +421,18 @@ export async function getDoctorQrWorkspace(userId: string): Promise<DoctorQrWork
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
   const activeQr =
     doctorQrs.find((q) => q.status === 'active' && (!q.expires_at || Date.parse(q.expires_at) > nowMs)) ?? null;
+  const adminRoomQr =
+    roomCode
+      ? db.locationQrCodes.find(
+          (q) =>
+            q.branch_id === branchId &&
+            q.qr_type === 'room' &&
+            q.created_by_role === 'admin' &&
+            q.status === 'active' &&
+            (!q.expires_at || Date.parse(q.expires_at) > nowMs) &&
+            q.room_code.trim().toLowerCase() === roomCode.toLowerCase(),
+        ) ?? null
+      : null;
 
   const today = nowIso().slice(0, 10);
   const upcomingSlotCount = db.slots.filter((s) => s.doctor_id === doc.id && !s.is_locked && s.slot_date >= today).length;
@@ -332,6 +453,7 @@ export async function getDoctorQrWorkspace(userId: string): Promise<DoctorQrWork
     roomName,
     upcomingSlotCount,
     activeQr: activeQr ? { ...activeQr } : null,
+    adminRoomQr: adminRoomQr ? { ...adminRoomQr } : null,
     history: doctorQrs.map((q) => ({ ...q })),
   };
 }
@@ -362,10 +484,11 @@ export async function doctorCreateRoomQr(
   if (!branch) throw new AppError('NOT_FOUND');
 
   const bundle = await getPublishedIndoorMap(doc.branch_id);
+  const isRoomLike = (o: { object_type: string }) => o.object_type === 'room' || o.object_type === 'doctor_office';
   const roomObj = bundle
-    ? bundle.objects.find((o) => o.is_active && o.object_type === 'room' && o.doctor_ids.includes(doc.id)) ??
+    ? bundle.objects.find((o) => o.is_active && isRoomLike(o) && o.doctor_ids.includes(doc.id)) ??
       bundle.objects.find(
-        (o) => o.is_active && o.object_type === 'room' && doc.room.trim() !== '' && o.code.trim().toLowerCase() === doc.room.trim().toLowerCase(),
+        (o) => o.is_active && isRoomLike(o) && doc.room.trim() !== '' && o.code.trim().toLowerCase() === doc.room.trim().toLowerCase(),
       ) ??
       null
     : null;
@@ -498,11 +621,27 @@ export function autoRevokeDoctorRoomQrs(doctorId: string, reason = 'Phân công 
  *
  * Returns ONLY safe public fields — never exposes private phone numbers, emails, or patient records.
  */
+/** Extracts a raw `CCQR:v1:...` or `CC-INDOOR:...` token even if wrapped in a URL or deep link. */
+export function extractQrToken(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('CCQR:v1:') || trimmed.startsWith('CC-INDOOR:')) return trimmed;
+  try {
+    const decoded = decodeURIComponent(trimmed);
+    const match = decoded.match(/(CCQR:v1:[A-Za-z0-9_-]+|CC-INDOOR:[^\s&?#]+)/);
+    if (match?.[1]) return match[1];
+  } catch {
+    const match = trimmed.match(/(CCQR:v1:[A-Za-z0-9_-]+|CC-INDOOR:[^\s&?#]+)/);
+    if (match?.[1]) return match[1];
+  }
+  return trimmed;
+}
+
 export async function verifyLocationQr(
   rawToken: string,
   expectedBranchId?: string,
 ): Promise<VerifiedLocationQrResult> {
-  const token = rawToken.trim();
+  const token = extractQrToken(rawToken);
   if (!token) return { ok: false, errorCode: 'INVALID_QR_FORMAT' };
 
   // Backwards compatibility with CC-INDOOR:<branch>:<id>:<checksum>
@@ -605,17 +744,33 @@ export async function verifyLocationQr(
   let resolvedNodeId = q.node_id;
 
   if (bundle && (q.room_object_id || q.room_code)) {
-    roomObj =
-      bundle.objects.find((o) => (q.room_object_id && o.id === q.room_object_id) || (q.room_code && o.code.trim().toLowerCase() === q.room_code.trim().toLowerCase())) ??
-      null;
-    if (roomObj) {
-      if (!roomObj.is_active) {
-        return { ok: false, errorCode: 'ROOM_CLOSED', qrBranchId: q.branch_id };
-      }
-      resolvedNodeId = roomObj.entry_node_id ?? resolvedNodeId;
-      if (!building) building = bundle.buildings.find((b) => b.id === roomObj!.building_id) ?? null;
-      if (!floor) floor = bundle.floors.find((f) => f.id === roomObj!.floor_id) ?? null;
+    roomObj = bundle.objects.find((o) => o.id === q.room_object_id) ?? null;
+    if (!roomObj && q.room_code) {
+      const matches = bundle.objects.filter((o) => o.code.trim().toLowerCase() === q.room_code.trim().toLowerCase() &&
+        (!q.building_id || o.building_id === q.building_id) && (!q.floor_id || o.floor_id === q.floor_id));
+      if (matches.length === 1) roomObj = matches[0];
     }
+    if (!roomObj || !roomObj.is_active || !roomObj.is_visible || roomObj.is_restricted) {
+      return { ok: false, errorCode: 'ROOM_CLOSED', qrBranchId: q.branch_id };
+    }
+    resolvedNodeId = roomObj.entry_node_id;
+    building = bundle.buildings.find((b) => b.id === roomObj!.building_id) ?? null;
+    floor = bundle.floors.find((f) => f.id === roomObj!.floor_id) ?? null;
+  }
+  if (bundle && resolvedNodeId && !bundle.nodes.some((n) => n.id === resolvedNodeId && n.is_active)) {
+    const original = db.indoor.nodes.find((n) => n.id === q.node_id && (!q.map_version_id || n.map_version_id === q.map_version_id));
+    const anchor = original?.anchor_key ?? original?.id;
+    const matches = anchor ? bundle.nodes.filter((n) => n.is_active && (n.anchor_key ?? n.id) === anchor) : [];
+    resolvedNodeId = matches.length === 1 ? matches[0].id : null;
+  }
+  if (bundle && resolvedNodeId) {
+    const node = bundle.nodes.find((n) => n.id === resolvedNodeId && n.is_active);
+    building = bundle.buildings.find((b) => b.id === node?.building_id) ?? null;
+    floor = bundle.floors.find((f) => f.id === node?.floor_id) ?? null;
+    if (!building || !floor) resolvedNodeId = null;
+  }
+  if (['indoor_location', 'reception', 'room', 'doctor_room'].includes(q.qr_type) && (!bundle || !resolvedNodeId)) {
+    return { ok: false, errorCode: bundle ? 'ROOM_CLOSED' : 'MAP_UNPUBLISHED', qrBranchId: q.branch_id };
   }
 
   let doctorInfo: VerifiedQrDoctorInfo | null = null;

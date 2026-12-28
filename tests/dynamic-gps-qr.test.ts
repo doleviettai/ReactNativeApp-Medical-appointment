@@ -157,8 +157,15 @@ describe('Unified QR Lifecycle (Admin → Supabase → Doctor → Patient)', () 
       (err: unknown) => err instanceof AppError && err.code === 'FORBIDDEN',
     );
 
+    const reception = db.indoor.objects.find((o) => o.branch_id === 'b1' && o.object_type === 'reception' && o.is_active)!;
     const qr = await adminCreateLocationQr(ADMIN_ID, {
       qr_type: 'reception',
+      building_id: reception.building_id,
+      floor_id: reception.floor_id,
+      room_object_id: reception.id,
+      room_code: reception.code,
+      node_id: reception.entry_node_id,
+      map_version_id: reception.map_version_id,
       branch_id: 'b1',
       label: 'Quầy tiếp nhận Tầng 1',
       location_hint: 'Cạnh cửa chính',

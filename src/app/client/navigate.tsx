@@ -928,11 +928,12 @@ export default function InAppNavigationScreen() {
               icon="refresh-outline"
               size="sm"
               variant="secondary"
+              loading={rerouting}
               disabled={routeMut.busy || !isOnline}
               onPress={() => void requestRoute(userCoords, true)}
             />
           ) : null}
-          {linkedAppointment ? (
+          {linkedAppointment && !progress?.arrived ? (
             <Button
               title="Mã QR Check-in"
               icon="qr-code-outline"
