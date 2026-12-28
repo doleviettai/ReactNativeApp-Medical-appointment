@@ -19,7 +19,7 @@ const request = (body: unknown = { message: 'Tìm bác sĩ Da liễu', history: 
 
 function backend(options: {
   role?: string; quota?: boolean; result?: unknown; providerStatus?: number; authStatus?: number;
-  missingQuota?: boolean; empty?: boolean; failNetwork?: boolean; dbStatus?: number;
+  missingQuota?: boolean; quotaStatus?: number; empty?: boolean; failNetwork?: boolean; dbStatus?: number;
 } = {}) {
   const calls: { url: string; init: RequestInit }[] = [];
   const fetcher = (async (input: string | URL | Request, init: RequestInit = {}) => {
@@ -27,7 +27,7 @@ function backend(options: {
     if (options.failNetwork) throw new TypeError('network offline');
     if (url.endsWith('/auth/v1/user')) return response({ id: 'patient-id' }, options.authStatus ?? 200);
     if (url.includes('/profiles?')) return response([{ role: options.role ?? 'patient' }]);
-    if (url.includes('/rpc/app_consume_ai_quota')) return response(options.quota ?? true, options.missingQuota ? 404 : 200);
+    if (url.includes('/rpc/app_consume_ai_quota')) return response(options.quota ?? true, options.missingQuota ? 404 : options.quotaStatus ?? 200);
     if (url.includes('/specialties?')) return response(options.empty ? [] : [{ id: 7, name: 'Da liễu' }], options.dbStatus ?? 200);
     if (url.includes('/doctors?')) return response(options.empty ? [] : [{ id: 'doctor-1', specialty_id: 7, consultation_fee: '350000', profiles: { full_name: 'Bác sĩ Demo', role: 'doctor' } }]);
     if (url.includes('/branches?')) return response([{ name: 'Chi nhánh Demo', address: 'Địa chỉ demo', operating_hours: '08:00–17:00', phone: '0000000000' }]);
@@ -110,6 +110,23 @@ describe('authenticated Gemini clinic assistant', () => {
     const api = backend({ quota: false });
     assert.equal((await handle(request(), envOf(), api.fetcher)).status, 429);
     assert.equal(api.calls.length, 3);
+  });
+
+  it('does not tell a verified patient to sign in again when the quota RPC grant is missing', async () => {
+    const api = backend({ quotaStatus: 403 });
+    const res = await handle(request(), envOf(), api.fetcher);
+    assert.equal(res.status, 503); assert.deepEqual(await res.json(), { error: 'database_permission' });
+    assert.equal(api.calls.length, 3);
+    assert.ok(!api.calls.some((call) => call.url.includes('googleapis.com')));
+  });
+
+  it('distinguishes a non-patient role from a genuinely expired token', async () => {
+    const doctor = backend({ role: 'doctor' });
+    const denied = await handle(request(), envOf(), doctor.fetcher);
+    assert.equal(denied.status, 403); assert.deepEqual(await denied.json(), { error: 'patient_required' });
+    const expired = backend({ authStatus: 401 });
+    const expiredResponse = await handle(request(), envOf(), expired.fetcher);
+    assert.equal(expiredResponse.status, 401); assert.deepEqual(await expiredResponse.json(), { error: 'sign_in_required' });
   });
 
   it('accepts new publishable keys and a server-side model override', async () => {
@@ -262,7 +279,7 @@ describe('assistant client error handling across native/web fetch implementation
     for (const [status, code, mapped] of [[429, 'provider_quota', 'PROVIDER_QUOTA'], [429, 'rate_limited', 'RATE_LIMITED'],
       [504, 'timeout', 'TIMEOUT'], [408, '', 'TIMEOUT'], [401, '', 'SIGN_IN_REQUIRED'], [403, '', 'SIGN_IN_REQUIRED'],
       [503, 'setup_required', 'SETUP_REQUIRED'], [404, '', 'SETUP_REQUIRED'], [502, 'invalid_response', 'INVALID_RESPONSE'],
-      [503, 'unavailable', 'UNAVAILABLE']] as const) {
+      [503, 'unavailable', 'UNAVAILABLE'], [503, 'database_permission', 'SERVER_PERMISSION_ERROR'], [403, 'patient_required', 'PATIENT_REQUIRED']] as const) {
       const nativeResponse = { status, json: async () => ({ error: code }) };
       await assert.rejects(() => requestAssistant(async () => ({ data: null,
         error: { name: 'FunctionsHttpError', context: nativeResponse } }), 'Hi', [], new AbortController().signal), expected(mapped));

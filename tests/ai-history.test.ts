@@ -112,6 +112,12 @@ describe('AI history Supabase repository', () => {
     }
   });
 
+  it('reports missing function execute grants as a server permission error rather than session expiry', async () => {
+    const { api } = repository({ code: '42501', message: 'permission denied for function app_save_ai_exchange' }, 403);
+    await assert.rejects(() => api.save({ conversationKey: 'conversation-key', requestKey: 'request-key', question: 'Hi', reply }, signal()),
+      (e) => e instanceof AssistantError && e.code === 'SERVER_PERMISSION_ERROR');
+  });
+
   it('rejects unsafe IDs/cursors without making a request and respects cancellation', async () => {
     const { api, calls } = repository([]);
     await assert.rejects(() => api.messages('../other', signal()), (e) => e instanceof AssistantError);

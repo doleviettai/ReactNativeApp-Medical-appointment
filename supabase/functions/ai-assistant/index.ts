@@ -154,7 +154,9 @@ export async function handle(request: Request, env: Env, fetcher: typeof fetch =
     const headers = { apikey: key, authorization, 'content-type': 'application/json' };
     const get = async (path: string, options: RequestInit = {}): Promise<unknown> => {
       const response = await fetcher(url + path, { ...options, headers, signal: controller.signal });
-      if (response.status === 401 || response.status === 403) throw new Failure(response.status, 'sign_in_required');
+      if (response.status === 401 || (response.status === 403 && path.startsWith('/auth/'))) throw new Failure(response.status, 'sign_in_required');
+      // Auth already verified the patient. Missing database grants are a server setup error.
+      if (response.status === 403) throw new Failure(503, 'database_permission');
       if (response.status === 404) throw new Failure(503, 'setup_required');
       if (!response.ok) throw new Failure(503, 'unavailable');
       return response.json();
@@ -164,7 +166,7 @@ export async function handle(request: Request, env: Env, fetcher: typeof fetch =
     const auth = await get('/auth/v1/user');
     if (!record(auth) || typeof auth.id !== 'string') throw new Failure(401, 'sign_in_required');
     const profiles = await get('/rest/v1/profiles?select=role&id=eq.' + encodeURIComponent(auth.id));
-    if (!Array.isArray(profiles) || profiles.length !== 1 || profiles[0]?.role !== 'patient') throw new Failure(403, 'sign_in_required');
+    if (!Array.isArray(profiles) || profiles.length !== 1 || profiles[0]?.role !== 'patient') throw new Failure(403, 'patient_required');
     // Atomic database quota shared by all Edge workers, not an in-memory counter.
     phase = 'quota';
     const allowed = await get('/rest/v1/rpc/app_consume_ai_quota', { method: 'POST', body: '{}' });

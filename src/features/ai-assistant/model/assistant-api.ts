@@ -48,6 +48,8 @@ async function parseInvocation({ data, error, response }: InvocationResult): Pro
   const http = functionResponse(response) ? response : functionResponse(context) ? context : null;
   let code = '';
   try { const body = await http?.json(); if (record(body)) code = String(body.error ?? ''); } catch { /* A gateway may return plain text. */ }
+  if (code === 'database_permission') throw new AssistantError('SERVER_PERMISSION_ERROR');
+  if (code === 'patient_required') throw new AssistantError('PATIENT_REQUIRED');
   if (http?.status === 401 || http?.status === 403) throw new AssistantError('SIGN_IN_REQUIRED');
   if (code === 'provider_quota') throw new AssistantError('PROVIDER_QUOTA');
   if (http?.status === 429) throw new AssistantError('RATE_LIMITED');

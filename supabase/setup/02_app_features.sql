@@ -2247,7 +2247,8 @@ begin
       'app_release_expired_holds','app_pay_fee','app_report_transfer','app_set_refund_account','app_admin_receive_payment','app_admin_reject_transfer',
       'app_admin_collect_fee','app_admin_refund','app_admin_save_service','app_admin_save_payment_settings','app_admin_set_auto_confirm','app_admin_resolve_bank_transaction','app_order_services','app_decide_services','app_finish_service',
       'app_admin_save_indoor_building','app_admin_save_indoor_floor','app_admin_create_indoor_draft','app_admin_save_indoor_draft','app_admin_publish_indoor_map',
-      'app_admin_set_indoor_edge','app_admin_create_indoor_qr','app_indoor_qr_is_old') then
+      'app_admin_set_indoor_edge','app_admin_create_indoor_qr','app_indoor_qr_is_old',
+      'app_consume_ai_quota','app_save_ai_exchange') then
       execute format('grant execute on function %s to authenticated', f.sig);
     end if;
   end loop;

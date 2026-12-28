@@ -20,6 +20,8 @@ Trợ lý AI là phần tùy chọn: chạy thêm [04_ai_assistant.sql](04_ai_as
 
 Để lưu/mở lại hội thoại AI, chạy thêm [05_ai_conversation_history.sql](05_ai_conversation_history.sql). Project hiện tại đã được áp dụng file này; không cần chạy lại hoặc deploy lại Gemini cho phần lịch sử.
 
+Nếu AI/lưu lịch sử báo hết phiên dù vẫn đăng nhập, kiểm tra quyền EXECUTE của hai hàm app_consume_ai_quota và app_save_ai_exchange. File 02 phiên bản cũ thu hồi quyền mọi hàm app_* rồi chỉ cấp lại danh sách cũ, có thể làm hai hàm AI mất quyền. Chạy riêng [06_restore_ai_rpc_permissions.sql](06_restore_ai_rpc_permissions.sql) để sửa; không cần chạy lại bootstrap 01/02. Project hiện tại đã được sửa. File 02 trong source cũng đã thêm hai hàm AI vào danh sách cho phép để tránh lặp lại lỗi khi áp dụng lại thiết lập mới.
+
 1. Trong Supabase, mở **SQL Editor**, dán nội dung từng file theo thứ tự trên rồi bấm **Run**.
    Nếu project đang có dữ liệu, hãy sao lưu trước (**Database > Backups**).
 2. Mở **Project Settings > API Keys**, sao chép Project URL và **Publishable key** vào `.env.local`:

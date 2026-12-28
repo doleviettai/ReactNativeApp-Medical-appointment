@@ -8,6 +8,7 @@ const PAGE = 30;
 const SELECT = 'id,client_key,title,updated_at';
 function checkError(error: { code?: string; message?: string } | null, status: number) {
   if (!error) return;
+  if (error.code === '42501' && /permission denied/i.test(error.message ?? '')) throw new AssistantError('SERVER_PERMISSION_ERROR');
   if (status === 401 || status === 403 || error.code === '42501') throw new AssistantError('SIGN_IN_REQUIRED');
   if (['PGRST202', 'PGRST205', '42P01', '42883'].includes(error.code ?? '')) throw new AssistantError('HISTORY_SETUP_REQUIRED');
   if (!status || /fetch|network|abort|timeout/i.test(error.message ?? '')) throw new AssistantError('NETWORK_ERROR');

@@ -70,7 +70,7 @@ export interface PendingExchange {
   reply: AssistantReply;
 }
 
-export type AssistantErrorCode = 'SETUP_REQUIRED' | 'HISTORY_SETUP_REQUIRED' | 'SIGN_IN_REQUIRED' | 'RATE_LIMITED' | 'PROVIDER_QUOTA' | 'TIMEOUT' | 'NETWORK_ERROR' | 'INVALID_RESPONSE' | 'UNAVAILABLE';
+export type AssistantErrorCode = 'SETUP_REQUIRED' | 'HISTORY_SETUP_REQUIRED' | 'SERVER_PERMISSION_ERROR' | 'PATIENT_REQUIRED' | 'SIGN_IN_REQUIRED' | 'RATE_LIMITED' | 'PROVIDER_QUOTA' | 'TIMEOUT' | 'NETWORK_ERROR' | 'INVALID_RESPONSE' | 'UNAVAILABLE';
 
 export class AssistantError extends Error {
   constructor(readonly code: AssistantErrorCode) {

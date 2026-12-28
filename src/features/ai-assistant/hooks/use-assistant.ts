@@ -10,7 +10,9 @@ import { AssistantError, MAX_MESSAGE_LENGTH, type AssistantErrorCode, type ChatM
 const ERRORS: Record<AssistantErrorCode, string> = {
   SETUP_REQUIRED: 'Trợ lý chưa được kích hoạt. Vui lòng liên hệ quản trị viên phòng khám.',
   HISTORY_SETUP_REQUIRED: 'Chưa bật lưu lịch sử. Cần chạy file 05_ai_conversation_history.sql trong Supabase.',
-  SIGN_IN_REQUIRED: 'Phiên đăng nhập đã hết hạn hoặc tài khoản không phải bệnh nhân. Vui lòng đăng nhập lại.',
+  SIGN_IN_REQUIRED: 'Phiên đăng nhập không còn hợp lệ. Vui lòng đăng nhập lại.',
+  PATIENT_REQUIRED: 'Trợ lý AI chỉ dành cho tài khoản bệnh nhân.',
+  SERVER_PERMISSION_ERROR: 'Máy chủ chưa cấp đủ quyền cho trợ lý hoặc lưu lịch sử. Quản trị viên cần chạy bản sửa 06_restore_ai_rpc_permissions.sql; đăng nhập lại không sửa được lỗi quyền này.',
   RATE_LIMITED: 'Đã đạt giới hạn lượt hỏi. Hãy chờ một phút rồi thử lại; nếu vẫn lỗi, kiểm tra hạn mức trong Google AI Studio.',
   PROVIDER_QUOTA: 'Google Gemini đang chặn yêu cầu do hạn mức sử dụng. Quản trị viên cần kiểm tra Usage / Rate limits của project Google AI Studio.',
   TIMEOUT: 'Yêu cầu đã quá thời gian chờ. Máy chủ hoặc Gemini phản hồi chậm; lỗi này chưa xác nhận là hết hạn mức. Vui lòng thử lại sau.',

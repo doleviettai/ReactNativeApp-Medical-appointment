@@ -129,6 +129,9 @@ SQL regression tại [supabase/tests/ai_conversation_history.sql](../tests/ai_co
 - Trong lần kiểm tra ngày 28/12/2026, Google báo gemini-helium chạm quota miễn phí 20 yêu cầu/ngày của project hiện tại, RetryInfo khoảng 4 giờ 9 phút tại lúc kiểm tra. Đây là số đo riêng của project lúc đó; không mặc định mọi tài khoản đều có cùng hạn mức. Cần chờ reset hoặc kiểm tra cấu hình quota/tier trong tài khoản Google.
 - “Yêu cầu đã quá thời gian chờ”: deadline app hoặc backend bị vượt; không đồng nghĩa hết token/quota. Backend giới hạn 30 giây, app 35 giây. Yêu cầu cũ bị hủy và có thể gửi lại thủ công; không tự retry tiêu tốn thêm hạn mức.
 - “Ứng dụng chưa nhận được phản hồi”: không có HTTP response hợp lệ. Kiểm tra mạng thiết bị và kết nối tới Supabase. HTTP 401/403 có thông báo đăng nhập; 404/cấu hình thiếu có thông báo chưa kích hoạt.
+- “Máy chủ chưa cấp đủ quyền”: Auth đã xác minh tài khoản, nhưng database từ chối gọi hàm/đọc dữ liệu. Đăng nhập lại không khắc phục lỗi quyền này. Kiểm tra EXECUTE và chạy [06_restore_ai_rpc_permissions.sql](06_restore_ai_rpc_permissions.sql). Đã áp dụng vào project hiện tại. Chỉ phiên thực sự không hợp lệ mới báo đăng nhập lại; tài khoản doctor/admin có thông báo riêng chỉ dành cho bệnh nhân.
 - Backend hiện có log ai-assistant request failed với phase, status, code, durationMs. Không ghi nội dung chat, token, API key hoặc dữ liệu bệnh nhân. Nếu timeout tiếp diễn sau khi quota đã sẵn sàng, xem phase để xác định bước chậm.
 
 Thông tin chẩn đoán và file đã thay đổi: [AI_ASSISTANT_CONNECTION_REPORT.md](../../docs/AI_ASSISTANT_CONNECTION_REPORT.md).
+
+Lỗi quyền AI sau khi chạy lại SQL thiết lập chung và bản sửa hiện tại: [AI_RPC_PERMISSION_REPORT.md](../../docs/AI_RPC_PERMISSION_REPORT.md).

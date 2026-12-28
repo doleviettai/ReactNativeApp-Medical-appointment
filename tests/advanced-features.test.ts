@@ -472,7 +472,10 @@ describe('Feature 5: No-Show Analytics, Risk Policy & Regression', () => {
 
     // Regression: cancelByPatient & doctorAct still work cleanly
     await cancelByPatient('u-p1', bookedWithDeposit.appointment.id, 'Hủy thử hồi quy');
-    const pendingD1 = db.appointments.find((ap) => ap.doctor_id === 'd1' && ap.status === 'pending')!;
+    // The first pending seed is at 16:00 today and cannot be confirmed in evening test runs.
+    const pendingD1 = db.appointments.find((ap) => ap.doctor_id === 'd1' && ap.status === 'pending' &&
+      db.slots.some((slot) => slot.id === ap.slot_id && slot.slot_date > clinicDate()))!;
+    assert.ok(pendingD1);
     await doctorAct('u-d1', pendingD1.id, 'confirm');
     assert.equal(db.appointments.find((ap) => ap.id === pendingD1.id)?.status, 'confirmed');
   });
