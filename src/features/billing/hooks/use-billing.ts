@@ -35,6 +35,7 @@ const MUTATIONS = {
   adminRejectTransfer: repo.adminRejectTransfer,
   adminCollectFee: repo.adminCollectFee,
   adminResolveBankTransaction: repo.adminResolveBankTransaction,
+  adminSyncBank: repo.adminSyncBank,
   adminRefund: repo.adminRefund,
   adminSaveService: repo.adminSaveService,
   adminSavePaymentSettings: repo.adminSavePaymentSettings,

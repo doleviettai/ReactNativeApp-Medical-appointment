@@ -170,7 +170,8 @@ Chỉ dùng được khi chưa nối Supabase. Màn đăng nhập có nút đi�
 |------|----------|
 | `npm run typecheck` | Kiểm tra kiểu TypeScript |
 | `npm run lint` | ESLint, chặn code kiểu web (HTML tag, `window`, `react-dom`, CSS, …) |
-| `npm test` | Test nghiệp vụ (vắng mặt, vị trí, bản đồ nội viện, GPS, thông báo từ SePay) |
+| `npm test` | Test nghiệp vụ (vắng mặt, vị trí, bản đồ nội viện, GPS, mã VietQR, tiền về từ SePay) |
+| `npm run sepay:ngrok` | Mở URL tạm để thử SePay trước khi đưa hàm lên Supabase. Xem [SEPAY.md](supabase/setup/SEPAY.md#thử-bằng-ngrok) |
 | `npx expo export --platform ios --platform android --platform web` | Đóng gói (bundle) thử cho cả 3 nền tảng |
 | `npx expo install <tên-thư-viện>` | Thêm thư viện với phiên bản khớp SDK. Không dùng `npm install <tên-thư-viện>` cho thư viện native |
 
@@ -188,8 +189,8 @@ src/features/<tên>/      model (logic thuần TS) · hooks · ui
 src/core/                Logic dùng chung, không phụ thuộc nền tảng (env, dữ liệu, quy tắc nghiệp vụ, …)
 src/shared/              Theme (kể cả cỡ chữ), session đăng nhập, UI primitives (Screen, ThemedText, …)
 supabase/setup/          SQL và hướng dẫn cài cơ sở dữ liệu
-supabase/functions/      Hàm chạy trên Supabase (nhận thông báo tiền về từ SePay)
-supabase/dev/            Dữ liệu mẫu, chỉ dùng cho project thử nghiệm
+supabase/functions/      Hàm chạy trên Supabase (nhận tiền về và tìm giao dịch bị lỡ từ SePay)
+supabase/dev/            Dữ liệu mẫu cho project thử nghiệm, và kiểm thử luồng tiền
 tests/                   Test nghiệp vụ
 ```
 

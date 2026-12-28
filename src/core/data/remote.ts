@@ -45,7 +45,7 @@ function clearDb() {
   db.passwords = {};
   db.idempotencyKeys = {};
   db.noShowPolicy = { ...db.noShowPolicy, enabled: false };
-  db.paymentSettings = { bank_bin: '', bank_name: '', account_number: '', account_name: '', auto_confirm: false, gateway_last_at: null };
+  db.paymentSettings = { bank_bin: '', bank_name: '', account_number: '', account_name: '', auto_confirm: false, gateway_last_at: null, gateway_test: false };
 }
 
 /** Switches every repository from demo data to Supabase. Call once, before the first query. */
@@ -328,7 +328,13 @@ const LOADERS: Record<Exclude<RemoteTable, `${string}:${string}`>, () => Promise
   paymentSettings: async () => {
     const [row] = await fetchRows<MockDb['paymentSettings']>('payment_settings', []);
     return () => {
-      if (row) db.paymentSettings = { ...row, auto_confirm: row.auto_confirm ?? false, gateway_last_at: row.gateway_last_at ?? null };
+      if (!row) return;
+      db.paymentSettings = {
+        ...row,
+        auto_confirm: row.auto_confirm ?? false,
+        gateway_last_at: row.gateway_last_at ?? null,
+        gateway_test: row.gateway_test ?? false,
+      };
     };
   },
   // Only what still needs an administrator; matched money already shows on its charge.
@@ -491,6 +497,22 @@ export async function rpcWrite<T = void>(name: string, args: Record<string, unkn
   const result = await rpc<T>(name, args);
   refreshRemote();
   return result;
+}
+
+/**
+ * Calls an Edge Function as the signed-in user. Our functions answer a failure with `{ error: AppErrorCode }`.
+ * `missing`: the function was not deployed to this project. Browsers cannot tell that from a lost connection.
+ * `failed`: no answer, or not one of ours. Never NETWORK_ERROR: its message promises that the action is queued.
+ */
+export async function invoke<T>(name: string, { missing, failed }: Record<'missing' | 'failed', AppErrorCode>): Promise<T> {
+  const { data, error } = await remoteClient().functions.invoke<T>(name, { method: 'POST' });
+  if (!error) return data as T;
+  // The answer when there was one, otherwise the network failure. Checked by shape: `fetch` differs between platforms.
+  const response = (error as { context?: Partial<Response> }).context;
+  if (typeof response?.json !== 'function') throw new AppError(failed);
+  const code = await response.json().then((body: { error?: unknown }) => body.error, () => undefined);
+  if (typeof code === 'string' && /^[A-Z][A-Z_]+$/.test(code)) throw new AppError(code as AppErrorCode);
+  throw new AppError(response.status === 404 ? missing : failed);
 }
 
 // ---------- session lifecycle ----------

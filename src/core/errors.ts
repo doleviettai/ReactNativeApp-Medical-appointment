@@ -64,6 +64,10 @@ export type AppErrorCode =
   | 'SERVICES_OPEN'
   /** The patient reported a transfer that nobody has checked yet. */
   | 'TRANSFER_PENDING'
+  /** SePay's API cannot be asked for transfers: not connected yet, or its token is missing or wrong. */
+  | 'BANK_SYNC_OFF'
+  /** SePay's API or the server gave no usable answer. */
+  | 'BANK_SYNC_FAILED'
   /** Operation cannot be completed while offline (requires server verification). */
   | 'OFFLINE_NOT_ALLOWED'
   /** Duplicate request suppressed by idempotency key. */
