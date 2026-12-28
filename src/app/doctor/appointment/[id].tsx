@@ -349,7 +349,15 @@ function Detail({
                   toast({ tone: 'error', title: 'Khung giờ uống không hợp lệ', description: 'Nhập dạng HH:mm, ví dụ: 08:00, 12:00, 20:00.' });
                   return;
                 }
-                const days = Math.max(1, Number(rxDays) || 1);
+                if (!rxDosage.trim()) {
+                  toast({ tone: 'error', title: 'Thiếu liều dùng', description: 'Vui lòng nhập liều dùng cho thuốc.' });
+                  return;
+                }
+                const days = Number(rxDays.trim());
+                if (!Number.isInteger(days) || days < 1 || days > 365) {
+                  toast({ tone: 'error', title: 'Số ngày uống không hợp lệ', description: 'Nhập số nguyên từ 1 đến 365 ngày.' });
+                  return;
+                }
                 const res = await createRx.run(userId, {
                   appointmentId: a.id,
                   diagnosis: rxDiagnosis,
@@ -404,9 +412,15 @@ function Detail({
                   toast({ tone: 'error', ...ERROR_MESSAGE.OFFLINE_NOT_ALLOWED });
                   return;
                 }
+                const fDate = followUpDate.trim();
+                const parsedFDate = new Date(`${fDate}T00:00:00Z`);
+                if (Number.isNaN(parsedFDate.getTime()) || parsedFDate.toISOString().slice(0, 10) !== fDate) {
+                  toast({ tone: 'error', title: 'Ngày tái khám không hợp lệ', description: 'Vui lòng nhập đúng ngày dương lịch dạng YYYY-MM-DD.' });
+                  return;
+                }
                 const res = await createFollowUp.run(userId, {
                   appointmentId: a.id,
-                  recommendedDate: followUpDate.trim(),
+                  recommendedDate: fDate,
                   reason: followUpReason,
                 });
                 if (res.ok) {

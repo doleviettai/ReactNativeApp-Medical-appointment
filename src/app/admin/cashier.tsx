@@ -7,6 +7,7 @@ import type { AppointmentView, BankTransaction, Payment } from '@/core/domain/ty
 import { addDays, clinicDate, fmtClock, fmtDate, fmtDateTime, fmtVND, searchText, timeLabel } from '@/core/utils/format';
 import { useAdminSnapshot } from '@/features/admin/hooks/use-admin';
 import { bankReviews, cashbook, dueItems, refundsToPay, transfersToCheck } from '@/features/billing/model/billing';
+import { BankSyncButton } from '@/features/billing/ui/bank-sync-button';
 import { AcceptBankDialog, DismissBankDialog } from '@/features/billing/ui/bank-transaction-dialog';
 import { CollectDialog, RefundDialog, TransferDialog, type CollectTarget } from '@/features/billing/ui/money-dialogs';
 import { BANK_REVIEW_LABEL, PAYMENT_METHOD_LABEL, PAYMENT_TYPE_LABEL, REFUND_REASON_LABEL } from '@/shared/i18n/vi';
@@ -208,6 +209,7 @@ export default function CashierScreen() {
                 <Total label="Thực thu" amount={book.received - book.refunded} strong />
               </Card>
             ) : null}
+            {tab === 'transfers' ? <BankSyncButton /> : null}
             <TextField icon="search-outline" placeholder="Tên, số điện thoại, mã lịch hoặc nội dung CK" value={query} onChangeText={setQuery} autoCorrect={false} />
           </View>
         }

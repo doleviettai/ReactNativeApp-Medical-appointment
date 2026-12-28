@@ -4,8 +4,9 @@
  * rules run on the demo data (`payment-store`).
  *
  * SePay reports money that arrives to the server (supabase/functions/sepay-webhook), which confirms the
- * charge by itself. An administrator handles what did not match, or confirms by hand when SePay is not
- * connected. The demo data has a "money received" button instead.
+ * charge by itself. An administrator handles what did not match, asks SePay for transfers that were never
+ * reported (supabase/functions/sepay-sync), or confirms by hand when SePay is not connected. The demo data
+ * has a "money received" button instead.
  */
 import { feeLeft, isReported, onlinePaymentOn, openFeeCharge } from '../domain/payment-rules';
 import type { AppointmentView, BankAccount, MedicalService, Payment, PaymentMethod, PaymentSettings, ServiceOrder } from '../domain/types';
@@ -21,7 +22,7 @@ import {
   releaseExpiredHolds,
   settlePayment,
 } from './payment-store';
-import { isRemote, refreshRemote, releaseHolds, remoteClient, rpcWrite, sync } from './remote';
+import { invoke, isRemote, refreshRemote, releaseHolds, remoteClient, rpcWrite, sync } from './remote';
 import { appointmentView, db, delay, emitChange, logEvent, nowIso, releaseSlot, requireAdmin, requireProfile, uid, views, writeAuditLog } from './store';
 import { fmtVND } from '../utils/format';
 
@@ -348,6 +349,32 @@ export async function adminResolveBankTransaction(
   emitChange();
 }
 
+export interface BankSyncResult {
+  /** Transfers SePay listed. */
+  checked: number;
+  /** New to the app: `matched` of them paid a charge, the others wait for an administrator. */
+  added: number;
+  matched: number;
+  /** Could not be recorded. */
+  failed: number;
+  /** There were too many to look at in one go. */
+  more: boolean;
+}
+
+/** Asks SePay for the transfers of the last 7 days and records those its messages never brought. */
+export async function adminSyncBank(adminId: string): Promise<BankSyncResult> {
+  if (!isRemote()) {
+    requireAdmin(adminId);
+    throw new AppError('BANK_SYNC_OFF');
+  }
+  try {
+    return await invoke<BankSyncResult>('sepay-sync', { missing: 'BANK_SYNC_OFF', failed: 'BANK_SYNC_FAILED' });
+  } finally {
+    // Also after a failure: some transfers may already be recorded.
+    refreshRemote();
+  }
+}
+
 /** Takes the unpaid part of the consultation fee at the desk. */
 export async function adminCollectFee(adminId: string, appointmentId: string, method: PaymentMethod): Promise<void> {
   if (isRemote()) {
@@ -454,9 +481,9 @@ export async function adminSavePaymentSettings(adminId: string, input: BankAccou
   requireAdmin(adminId);
   writeAuditLog({ actorId: adminId, actorRole: 'admin', action: 'update_payment_settings', entityType: 'payment_settings', entityId: 'default', beforeData: { ...db.paymentSettings }, afterData: { ...next } });
   // SePay may still be watching the old account, so automatic confirmation starts again from "not connected".
-  const { bank_bin, account_number, auto_confirm, gateway_last_at } = db.paymentSettings;
+  const { bank_bin, account_number, auto_confirm, gateway_last_at, gateway_test } = db.paymentSettings;
   const same = bank_bin === next.bank_bin && account_number === next.account_number;
-  db.paymentSettings = { ...next, auto_confirm: same && auto_confirm, gateway_last_at: same ? gateway_last_at : null };
+  db.paymentSettings = { ...next, auto_confirm: same && auto_confirm, gateway_last_at: same ? gateway_last_at : null, gateway_test: same && gateway_test };
   emitChange();
 }
 

@@ -23,9 +23,11 @@ export function generateRemindersFromPrescription(
   const seen = new Set<string>();
 
   for (const item of prescription.items) {
-    if (!item.intake_times.length || item.duration_days <= 0) {
+    if (!item.medication_name.trim()) throw new AppError('VALIDATION');
+    if (!item.intake_times.length || !Number.isInteger(item.duration_days) || item.duration_days <= 0) {
       throw new AppError('PRESCRIPTION_SCHEDULE_INCOMPLETE');
     }
+    if (item.duration_days > 365) throw new AppError('VALIDATION');
     for (const t of item.intake_times) {
       if (!HHMM.test(t)) throw new AppError('VALIDATION');
     }

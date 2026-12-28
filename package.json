@@ -53,7 +53,8 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-    "test": "tsc -p tsconfig.test.json && node --test .test-dist/tests/advanced-features.test.js .test-dist/tests/clinic-location.test.js .test-dist/tests/indoor-navigation.test.js .test-dist/tests/gps-geolocation.test.js .test-dist/tests/sepay-webhook.test.js .test-dist/tests/ai-assistant.test.js .test-dist/tests/ai-history.test.js"
+    "sepay:ngrok": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON supabase/dev/sepay-ngrok.mjs",
+    "test": "tsc -p tsconfig.test.json && node --test \".test-dist/tests/*.test.js\""
   },
   "private": true
 }

@@ -1,10 +1,16 @@
 import {
+  adminCheckBranchDependencies,
+  adminDeleteBranch,
   adminListBranchLocationHistory,
+  adminRestoreBranchLocation,
   adminSaveBranch,
+  adminSetBranchStatus,
+  adminUpdateGpsSettings,
   fetchNavigationRoute,
   fetchRouteEstimate,
   getBranchById,
   getBranchForDoctor,
+  getGpsSettings,
   listBranches,
   reverseGeocode,
   scheduleTravelReminder,
@@ -31,6 +37,8 @@ export function useBranches(filter: BranchFilter = {}) {
     filter.specialtyId ?? '',
     filter.doctorId ?? '',
     filter.includeInactive ? '1' : '0',
+    filter.includeDeleted ? '1' : '0',
+    filter.status ?? 'all',
     filter.query ?? '',
     filter.city ?? '',
     filter.district ?? '',
@@ -55,7 +63,16 @@ export function useBranchLocationHistory(adminId?: string | null, branchId?: str
   );
 }
 
+export function useGpsSettings() {
+  return useQuery('gps-settings', () => getGpsSettings());
+}
+
 export const useSaveBranch = () => useMutation(adminSaveBranch);
+export const useCheckBranchDependencies = () => useMutation(adminCheckBranchDependencies);
+export const useSetBranchStatus = () => useMutation(adminSetBranchStatus);
+export const useDeleteBranch = () => useMutation(adminDeleteBranch);
+export const useRestoreBranchLocation = () => useMutation(adminRestoreBranchLocation);
+export const useUpdateGpsSettings = () => useMutation(adminUpdateGpsSettings);
 export const useAddressSearch = () => useMutation(findAddresses);
 export const useReverseGeocode = () => useMutation(findAddressAt);
 export const useRouteEstimate = () => useMutation(estimateRoute);

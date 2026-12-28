@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { FlatList, ScrollView, StyleSheet, View } from 'react-native';
+import { FlatList, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import type { Specialty } from '@/core/domain/types';
 import { fmtDate } from '@/core/utils/format';
@@ -90,15 +90,17 @@ export default function AdminSpecialtiesScreen() {
       width: 100,
       align: 'right',
       render: (item) => (
-        <Button
-          title="Xóa"
-          icon="trash-outline"
-          size="sm"
-          variant="ghost"
-          disabled={item.doctorCount > 0}
-          onPress={() => setDeleting(item)}
-          accessibilityLabel={`Xóa chuyên khoa ${item.name}`}
-        />
+        <Pressable onPress={(e) => e.stopPropagation?.()}>
+          <Button
+            title="Xóa"
+            icon="trash-outline"
+            size="sm"
+            variant="ghost"
+            disabled={item.doctorCount > 0}
+            onPress={() => setDeleting(item)}
+            accessibilityLabel={`Xóa chuyên khoa ${item.name}`}
+          />
+        </Pressable>
       ),
     },
   ];

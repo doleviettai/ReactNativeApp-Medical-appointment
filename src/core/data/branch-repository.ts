@@ -5,6 +5,7 @@
 import { env } from '../config/env';
 import {
   buildTravelReminderPlan,
+  DEFAULT_GPS_SETTINGS,
   estimateTravelFallback,
   filterAndSortBranches,
   haversineDistanceKm,
@@ -12,6 +13,7 @@ import {
   isValidCoordinates,
   parseNominatimItem,
   parseNominatimSearchResults,
+  validateGpsSettingsPatch,
   type Coordinates,
   type GeocodedPlace,
   type NominatimRawItem,
@@ -23,8 +25,18 @@ import {
   type NavigationRoute,
   type OsrmResponseRaw,
 } from '../domain/navigation-rules';
-import type { AppNotification, Branch, BranchLocationHistory } from '../domain/types';
+import type {
+  AppNotification,
+  Branch,
+  BranchDependencies,
+  BranchLocationHistory,
+  BranchSuspendAppointmentAction,
+  EntityLifecycleStatus,
+  GpsRoutingProfile,
+  GpsSettings,
+} from '../domain/types';
 import { AppError } from '../errors';
+import { clinicDate } from '../utils/format';
 import { isRemote, rpc, rpcWrite, sync } from './remote';
 import { db, delay, emitChange, enqueueNotification, nowIso, requireAdmin, uid, writeAuditLog } from './store';
 
@@ -34,6 +46,8 @@ export interface BranchFilter {
   specialtyId?: string;
   doctorId?: string;
   includeInactive?: boolean;
+  includeDeleted?: boolean;
+  status?: EntityLifecycleStatus | 'all';
   query?: string;
   city?: string;
   district?: string;
@@ -43,18 +57,29 @@ export interface BranchFilter {
 
 export interface BranchSaveInput {
   id?: string;
+  code?: string;
   name: string;
   address: string;
+  country?: string;
   city?: string;
   district?: string;
+  description?: string;
+  avatar_url?: string;
   latitude: number | null;
   longitude: number | null;
   phone: string;
   emergency_phone: string;
   operating_hours: string;
   contact_email: string;
+  status?: EntityLifecycleStatus;
   is_active: boolean;
+  expected_location_version?: number;
   reason?: string;
+}
+
+export function resolveBranchStatus(b: Pick<Branch, 'status' | 'is_active'>): EntityLifecycleStatus {
+  if (b.status) return b.status;
+  return b.is_active ? 'active' : 'inactive';
 }
 
 export interface BranchSyncSnapshot {
@@ -159,7 +184,12 @@ export async function listBranches(filter: BranchFilter = {}): Promise<Branch[]>
   }
 
   const scoped = db.branches
-    .filter((b) => (filter.includeInactive ? true : b.is_active))
+    .filter((b) => {
+      const st = resolveBranchStatus(b);
+      if (!filter.includeDeleted && st === 'deleted') return false;
+      if (filter.status && filter.status !== 'all') return st === filter.status;
+      return filter.includeInactive ? true : st === 'active';
+    })
     .filter((b) => (allowedBranchIds ? allowedBranchIds.has(b.id) : true));
 
   const filtered = filterAndSortBranches(scoped, {
@@ -210,22 +240,41 @@ export async function getBranchForAppointment(appointmentId: string): Promise<Br
  * - Persists and broadcasts realtime update to all connected views/tabs.
  */
 export async function adminSaveBranch(adminId: string, input: BranchSaveInput): Promise<Branch> {
-  if (isRemote()) {
-    const { reason: changeReason, ...branch } = input;
-    return rpcWrite<Branch>('app_admin_save_branch', { p_branch: branch, p_reason: changeReason ?? '' });
-  }
-  await delay(120);
-  const adminProfile = requireAdmin(adminId);
   const name = input.name.trim();
   const address = input.address.trim();
-  const city = (input.city ?? '').trim();
-  const district = (input.district ?? '').trim();
-  const reason = (input.reason ?? '').trim();
+  const normalizedCode = (input.code ?? '').trim().toUpperCase();
+  const nextStatus: EntityLifecycleStatus = input.status ?? (input.is_active ? 'active' : 'inactive');
 
   if (!name || !address) throw new AppError('VALIDATION');
   if (input.latitude === null || input.longitude === null || !isValidCoordinates(input.latitude, input.longitude)) {
     throw new AppError('INVALID_COORDINATES');
   }
+  if (normalizedCode) {
+    const duplicate = db.branches.some(
+      (b) => b.id !== input.id && resolveBranchStatus(b) !== 'deleted' && (b.code ?? '').trim().toUpperCase() === normalizedCode,
+    );
+    if (duplicate) throw new AppError('NAME_TAKEN');
+  }
+
+  if (isRemote()) {
+    const { reason: changeReason, ...branch } = input;
+    return rpcWrite<Branch>('app_admin_save_branch', {
+      p_branch: {
+        ...branch,
+        code: normalizedCode,
+        name,
+        address,
+        status: nextStatus,
+        is_active: nextStatus === 'active',
+      },
+      p_reason: changeReason ?? '',
+    });
+  }
+  await delay(120);
+  const adminProfile = requireAdmin(adminId);
+  const city = (input.city ?? '').trim();
+  const district = (input.district ?? '').trim();
+  const reason = (input.reason ?? '').trim();
 
   const lat = Math.round(input.latitude * 1_000_000) / 1_000_000;
   const lng = Math.round(input.longitude * 1_000_000) / 1_000_000;
@@ -234,21 +283,34 @@ export async function adminSaveBranch(adminId: string, input: BranchSaveInput): 
   if (input.id) {
     const existing = db.branches.find((b) => b.id === input.id);
     if (!existing) throw new AppError('NOT_FOUND');
+    if (
+      input.expected_location_version !== undefined &&
+      existing.location_version !== input.expected_location_version
+    ) {
+      throw new AppError('CONFLICT');
+    }
     const before = { ...existing };
     const nextVersion = (existing.location_version || 1) + 1;
 
     Object.assign(existing, {
+      code: (input.code ?? existing.code ?? '').trim().toUpperCase(),
       name,
       address,
+      country: (input.country ?? existing.country ?? 'Việt Nam').trim() || 'Việt Nam',
       city,
       district,
+      description: (input.description ?? existing.description ?? '').trim(),
+      avatar_url: (input.avatar_url ?? existing.avatar_url ?? '').trim(),
       latitude: lat,
       longitude: lng,
       phone: input.phone.trim(),
       emergency_phone: input.emergency_phone.trim(),
       operating_hours: input.operating_hours.trim(),
       contact_email: input.contact_email.trim(),
-      is_active: input.is_active,
+      status: nextStatus,
+      is_active: nextStatus === 'active',
+      archived_at: nextStatus === 'archived' ? (existing.archived_at ?? ts) : nextStatus === 'active' ? null : existing.archived_at ?? null,
+      deleted_at: nextStatus === 'deleted' ? (existing.deleted_at ?? ts) : null,
       location_version: nextVersion,
       updated_by: adminId,
       updated_at: ts,
@@ -297,17 +359,24 @@ export async function adminSaveBranch(adminId: string, input: BranchSaveInput): 
 
   const created: Branch = {
     id: 'b-' + uid(),
+    code: (input.code ?? '').trim().toUpperCase(),
     name,
     address,
+    country: (input.country ?? 'Việt Nam').trim() || 'Việt Nam',
     city,
     district,
+    description: (input.description ?? '').trim(),
+    avatar_url: (input.avatar_url ?? '').trim(),
     latitude: lat,
     longitude: lng,
     phone: input.phone.trim(),
     emergency_phone: input.emergency_phone.trim(),
     operating_hours: input.operating_hours.trim(),
     contact_email: input.contact_email.trim(),
-    is_active: input.is_active,
+    status: nextStatus,
+    is_active: nextStatus === 'active',
+    archived_at: nextStatus === 'archived' ? ts : null,
+    deleted_at: null,
     location_version: 1,
     updated_by: adminId,
     created_at: ts,
@@ -356,6 +425,260 @@ export async function adminSaveBranch(adminId: string, input: BranchSaveInput): 
   return { ...created };
 }
 
+/** Admin-only: checks all dependent records before suspending or deleting a branch. */
+export async function adminCheckBranchDependencies(
+  adminId: string,
+  branchId: string,
+): Promise<BranchDependencies> {
+  if (isRemote()) {
+    return rpc<BranchDependencies>('app_admin_check_branch_dependencies', { p_branch_id: branchId });
+  }
+  await delay(40);
+  requireAdmin(adminId);
+  const today = clinicDate();
+  const buildings = db.indoor.buildings.filter((b) => b.branch_id === branchId && (b.status ?? (b.is_active ? 'active' : 'inactive')) !== 'deleted').length;
+  const floors = db.indoor.floors.filter((f) => f.branch_id === branchId && (f.status ?? (f.is_active ? 'active' : 'inactive')) !== 'deleted').length;
+  const rooms = db.indoor.objects.filter((o) => o.branch_id === branchId && o.object_type === 'room' && o.is_active).length;
+  const doctors = db.doctors.filter((d) => d.branch_id === branchId).length;
+  const branchAppts = db.appointments.filter((a) => {
+    const doc = db.doctors.find((d) => d.id === a.doctor_id);
+    return (a.branch_id ?? doc?.branch_id) === branchId;
+  });
+  const appointments = branchAppts.length;
+  const slotById = new Map(db.slots.map((s) => [s.id, s]));
+  const futureAppointments = branchAppts.filter((a) => {
+    if (a.status !== 'pending' && a.status !== 'confirmed') return false;
+    const sl = slotById.get(a.slot_id);
+    return sl ? sl.slot_date >= today : false;
+  }).length;
+  const apptIdSet = new Set(branchAppts.map((a) => a.id));
+  const prescriptions = db.prescriptions.filter((p) => apptIdSet.has(p.appointment_id)).length;
+  const qrs =
+    db.locationQrCodes.filter((q) => q.branch_id === branchId && q.status === 'active').length +
+    db.indoor.qrLocations.filter((q) => q.branch_id === branchId && q.is_active).length;
+  const publishedMaps = db.indoor.mapVersions.filter((v) => v.branch_id === branchId && v.status === 'published').length;
+
+  return {
+    buildings,
+    floors,
+    rooms,
+    doctors,
+    appointments,
+    futureAppointments,
+    prescriptions,
+    qrs,
+    publishedMaps,
+    canHardDelete:
+      buildings === 0 &&
+      floors === 0 &&
+      rooms === 0 &&
+      doctors === 0 &&
+      appointments === 0 &&
+      prescriptions === 0 &&
+      qrs === 0 &&
+      publishedMaps === 0,
+    canSoftDelete: futureAppointments === 0,
+  };
+}
+
+/**
+ * Admin-only: transitions a branch's lifecycle status (`draft` | `active` | `inactive` | `archived` | `deleted`).
+ * When suspending/archiving a branch with future appointments, NEVER auto-cancels unless `appointmentAction === 'cancel'`
+ * is explicitly confirmed by Admin. Supports `keep`, `transfer`, `notify`, or `cancel`.
+ */
+export async function adminSetBranchStatus(
+  adminId: string,
+  branchId: string,
+  status: EntityLifecycleStatus,
+  options: {
+    reason?: string;
+    appointmentAction?: BranchSuspendAppointmentAction;
+    targetBranchId?: string | null;
+  } = {},
+): Promise<{ branch: Branch; affectedAppointments: number }> {
+  const action: BranchSuspendAppointmentAction = options.appointmentAction ?? 'keep';
+  const reason = (options.reason ?? '').trim() || `Chuyển trạng thái chi nhánh sang ${status}`;
+
+  if (isRemote()) {
+    const res = await rpcWrite<Branch | { branch: Branch; affectedAppointments?: number }>('app_admin_set_branch_status', {
+      p_branch_id: branchId,
+      p_status: status,
+      p_reason: reason,
+      p_appointment_action: action,
+      p_target_branch_id: options.targetBranchId ?? null,
+    });
+    if (res && 'branch' in res) {
+      return { branch: res.branch, affectedAppointments: res.affectedAppointments ?? 0 };
+    }
+    return { branch: res as Branch, affectedAppointments: 0 };
+  }
+
+  await delay(60);
+  requireAdmin(adminId);
+  const branch = db.branches.find((b) => b.id === branchId);
+  if (!branch) throw new AppError('NOT_FOUND');
+
+  const today = clinicDate();
+  const slotById = new Map(db.slots.map((s) => [s.id, s]));
+  const futureAppts = db.appointments.filter((a) => {
+    const doc = db.doctors.find((d) => d.id === a.doctor_id);
+    if ((a.branch_id ?? doc?.branch_id) !== branchId) return false;
+    if (a.status !== 'pending' && a.status !== 'confirmed') return false;
+    const sl = slotById.get(a.slot_id);
+    return sl ? sl.slot_date >= today : false;
+  });
+
+  const ts = nowIso();
+  if ((status === 'inactive' || status === 'archived') && futureAppts.length > 0) {
+    if (action === 'transfer') {
+      const target = db.branches.find(
+        (b) => b.id === options.targetBranchId && b.id !== branchId && resolveBranchStatus(b) === 'active',
+      );
+      if (!target) throw new AppError('VALIDATION');
+      for (const a of futureAppts) {
+        a.branch_id = target.id;
+        a.updated_at = ts;
+        enqueueNotification({
+          userId: a.patient_id,
+          channel: 'in_app',
+          category: 'appointment_rescheduled',
+          title: 'Lịch hẹn được chuyển chi nhánh',
+          body: `Chi nhánh ${branch.name} tạm ngưng hoạt động. Lịch hẹn của bạn đã được chuyển sang ${target.name} (${target.address}).`,
+          deepLink: '/client/appointments',
+          dedupeKey: `branch-transfer-${a.id}-${target.id}`,
+        });
+      }
+    } else if (action === 'notify') {
+      for (const a of futureAppts) {
+        enqueueNotification({
+          userId: a.patient_id,
+          channel: 'in_app',
+          category: 'doctor_absence',
+          title: 'Thông báo tạm ngưng chi nhánh',
+          body: `Chi nhánh ${branch.name} tạm ngưng hoạt động (${reason}). Vui lòng liên hệ phòng khám để được hỗ trợ điều phối lịch hẹn.`,
+          deepLink: '/client/appointments',
+          dedupeKey: `branch-suspend-notify-${a.id}-${ts.slice(0, 10)}`,
+        });
+      }
+    } else if (action === 'cancel') {
+      for (const a of futureAppts) {
+        a.status = 'cancelled';
+        a.cancel_reason = reason;
+        a.updated_at = ts;
+        const sl = slotById.get(a.slot_id);
+        if (sl) sl.is_booked = false;
+        enqueueNotification({
+          userId: a.patient_id,
+          channel: 'in_app',
+          category: 'appointment_cancelled',
+          title: 'Lịch hẹn đã hủy do tạm ngưng chi nhánh',
+          body: `Chi nhánh ${branch.name} tạm ngưng hoạt động. Lý do: ${reason}.`,
+          deepLink: '/client/appointments',
+          dedupeKey: `branch-suspend-cancel-${a.id}`,
+        });
+      }
+    }
+    // action === 'keep' deliberately preserves all existing appointments untouched.
+  }
+
+  const before = { ...branch };
+  Object.assign(branch, {
+    status,
+    is_active: status === 'active',
+    archived_at: status === 'archived' ? ts : status === 'active' ? null : (branch.archived_at ?? null),
+    deleted_at: status === 'deleted' ? ts : null,
+    location_version: (branch.location_version || 1) + 1,
+    updated_by: adminId,
+    updated_at: ts,
+  });
+
+  writeAuditLog({
+    actorId: adminId,
+    actorRole: 'admin',
+    action: 'set_branch_status',
+    entityType: 'branch',
+    entityId: branch.id,
+    beforeData: before as unknown as Record<string, unknown>,
+    afterData: { ...branch } as unknown as Record<string, unknown>,
+    reason,
+  });
+
+  emitChange();
+  if (persistListener) await persistListener(getBranchSyncSnapshot());
+  return { branch: { ...branch }, affectedAppointments: futureAppts.length };
+}
+
+/**
+ * Admin-only: safely deletes a branch.
+ * - `hard`: allowed ONLY when zero dependencies exist (no buildings, floors, rooms, doctors, appointments, prescriptions, QRs, published maps).
+ * - `soft`: allowed when no future active appointments exist; preserves all historical records.
+ */
+export async function adminDeleteBranch(
+  adminId: string,
+  branchId: string,
+  mode: 'hard' | 'soft' = 'soft',
+  reason = '',
+): Promise<{ deleted: true; mode: 'hard' | 'soft' }> {
+  if (isRemote()) {
+    return rpcWrite<{ deleted: true; mode: 'hard' | 'soft' }>('app_admin_delete_branch', {
+      p_branch_id: branchId,
+      p_mode: mode,
+      p_reason: reason.trim(),
+    });
+  }
+  await delay(60);
+  requireAdmin(adminId);
+  const idx = db.branches.findIndex((b) => b.id === branchId);
+  if (idx === -1) throw new AppError('NOT_FOUND');
+
+  const deps = await adminCheckBranchDependencies(adminId, branchId);
+  const why = reason.trim() || (mode === 'hard' ? 'Xóa vĩnh viễn chi nhánh trống' : 'Xóa mềm chi nhánh');
+
+  if (mode === 'hard') {
+    if (!deps.canHardDelete) throw new AppError('IN_USE');
+    const [removed] = db.branches.splice(idx, 1);
+    writeAuditLog({
+      actorId: adminId,
+      actorRole: 'admin',
+      action: 'delete_branch',
+      entityType: 'branch',
+      entityId: branchId,
+      beforeData: removed as unknown as Record<string, unknown>,
+      afterData: null,
+      reason: why,
+    });
+    emitChange();
+    if (persistListener) await persistListener(getBranchSyncSnapshot());
+    return { deleted: true, mode: 'hard' };
+  }
+
+  if (!deps.canSoftDelete) throw new AppError('IN_USE');
+  const branch = db.branches[idx];
+  const before = { ...branch };
+  const ts = nowIso();
+  Object.assign(branch, {
+    status: 'deleted' as EntityLifecycleStatus,
+    is_active: false,
+    deleted_at: ts,
+    location_version: (branch.location_version || 1) + 1,
+    updated_by: adminId,
+    updated_at: ts,
+  });
+  writeAuditLog({
+    actorId: adminId,
+    actorRole: 'admin',
+    action: 'delete_branch',
+    entityType: 'branch',
+    entityId: branchId,
+    beforeData: before as unknown as Record<string, unknown>,
+    afterData: { ...branch } as unknown as Record<string, unknown>,
+    reason: why,
+  });
+  emitChange();
+  if (persistListener) await persistListener(getBranchSyncSnapshot());
+  return { deleted: true, mode: 'soft' };
+}
+
 /** Admin-only audit history of clinic location updates. */
 export async function adminListBranchLocationHistory(
   adminId: string,
@@ -366,6 +689,117 @@ export async function adminListBranchLocationHistory(
   return db.branchLocationHistory
     .filter((h) => (branchId ? h.branch_id === branchId : true))
     .map((h) => ({ ...h }));
+}
+
+/** Admin-only: restores a branch's address and coordinates from a historical snapshot. */
+export async function adminRestoreBranchLocation(
+  adminId: string,
+  historyId: string,
+  reason = '',
+): Promise<Branch> {
+  if (isRemote()) {
+    return rpcWrite<Branch>('app_admin_restore_branch_history', {
+      p_history_id: Number(historyId),
+      p_reason: reason.trim(),
+    });
+  }
+  await delay(80);
+  const adminProfile = requireAdmin(adminId);
+  const entry = db.branchLocationHistory.find((h) => h.id === historyId);
+  if (!entry) throw new AppError('NOT_FOUND');
+  const branch = db.branches.find((b) => b.id === entry.branch_id);
+  if (!branch) throw new AppError('NOT_FOUND');
+
+  const before = { ...branch };
+  const ts = nowIso();
+  const nextVersion = (branch.location_version || 1) + 1;
+  Object.assign(branch, {
+    address: entry.new_address,
+    city: entry.new_city,
+    district: entry.new_district,
+    latitude: entry.new_latitude,
+    longitude: entry.new_longitude,
+    location_version: nextVersion,
+    updated_by: adminId,
+    updated_at: ts,
+  });
+
+  const restoredHistory: BranchLocationHistory = {
+    id: 'blh-' + uid(),
+    branch_id: branch.id,
+    branch_name: branch.name,
+    changed_by: adminId,
+    changed_by_name: adminProfile.full_name,
+    changed_at: ts,
+    old_address: before.address,
+    new_address: branch.address,
+    old_city: before.city,
+    new_city: branch.city,
+    old_district: before.district,
+    new_district: branch.district,
+    old_latitude: before.latitude,
+    old_longitude: before.longitude,
+    new_latitude: entry.new_latitude,
+    new_longitude: entry.new_longitude,
+    old_version: before.location_version || 1,
+    new_version: nextVersion,
+    reason: reason.trim() || `Khôi phục vị trí từ phiên bản v${entry.new_version}`,
+  };
+  db.branchLocationHistory.unshift(restoredHistory);
+  writeAuditLog({
+    actorId: adminId,
+    actorRole: 'admin',
+    action: 'update_branch',
+    entityType: 'branch',
+    entityId: branch.id,
+    beforeData: before as unknown as Record<string, unknown>,
+    afterData: { ...branch } as unknown as Record<string, unknown>,
+    reason: restoredHistory.reason,
+  });
+  emitChange();
+  if (persistListener) await persistListener(getBranchSyncSnapshot());
+  return { ...branch };
+}
+
+/** Reads the current Admin-managed GPS business configuration from Supabase/store. */
+export async function getGpsSettings(): Promise<GpsSettings> {
+  await sync(['gpsSettings'], 40);
+  return { ...DEFAULT_GPS_SETTINGS, ...db.gpsSettings };
+}
+
+/** Admin-only: updates GPS business configuration within safe operational bounds. */
+export async function adminUpdateGpsSettings(
+  adminId: string,
+  patch: Partial<Omit<GpsSettings, 'id' | 'updated_by' | 'updated_at'>>,
+): Promise<GpsSettings> {
+  const check = validateGpsSettingsPatch(patch);
+  if (!check.ok) throw new AppError('VALIDATION');
+
+  if (isRemote()) {
+    return rpcWrite<GpsSettings>('app_admin_update_gps_settings', { p_patch: patch });
+  }
+  await delay(60);
+  requireAdmin(adminId);
+  const before = { ...db.gpsSettings };
+  db.gpsSettings = {
+    ...DEFAULT_GPS_SETTINGS,
+    ...db.gpsSettings,
+    ...patch,
+    updated_by: adminId,
+    updated_at: nowIso(),
+  };
+  writeAuditLog({
+    actorId: adminId,
+    actorRole: 'admin',
+    action: 'update_gps_settings',
+    entityType: 'gps_settings',
+    entityId: 'default',
+    beforeData: before as unknown as Record<string, unknown>,
+    afterData: { ...db.gpsSettings } as unknown as Record<string, unknown>,
+    reason: 'Cập nhật cấu hình GPS',
+  });
+  emitChange();
+  return { ...db.gpsSettings };
 }
 
 export type GeocodeResult =
@@ -536,7 +970,7 @@ export type NavigationRouteResult =
 export async function fetchNavigationRoute(
   origin: Coordinates,
   destination: Coordinates,
-  options: { fetchImpl?: typeof fetch; providerUrl?: string; isOnline?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
+  options: { fetchImpl?: typeof fetch; providerUrl?: string; profile?: GpsRoutingProfile; isOnline?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<NavigationRouteResult> {
   if (
     !isValidCoordinates(origin.latitude, origin.longitude) ||
@@ -549,8 +983,9 @@ export async function fetchNavigationRoute(
   }
 
   const baseUrl = ((options.providerUrl ?? env.routingApiUrl) || DEFAULT_OSRM_BASE_URL).trim().replace(/\/$/, '');
+  const osrmProfile = options.profile === 'walking' ? 'foot' : options.profile === 'cycling' ? 'bike' : 'driving';
   const url =
-    `${baseUrl}/route/v1/driving/` +
+    `${baseUrl}/route/v1/${osrmProfile}/` +
     `${origin.longitude},${origin.latitude};${destination.longitude},${destination.latitude}` +
     `?overview=full&geometries=geojson&steps=true&alternatives=false`;
 

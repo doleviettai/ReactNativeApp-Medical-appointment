@@ -12,6 +12,7 @@ import {
   validateReassignment,
   type AffectedPreviewSummary,
 } from '../domain/absence-rules';
+import { slotInstant } from '../domain/appointment-rules';
 import type {
   AbsenceSession,
   DoctorAbsence,
@@ -189,7 +190,7 @@ export async function createDoctorAbsence(
   try {
     options.notifyFailureHook?.();
     for (const a of affectedAppts) {
-      if (a.status === 'cancelled' || a.status === 'completed' || a.status === 'no_show') continue;
+      if (!isReassignableCategory(classifyAffectedAppointment(a))) continue;
       enqueueNotification({
         userId: a.patient_id,
         category: 'doctor_absence',
@@ -380,12 +381,16 @@ export async function executeBulkReschedule(
         }
 
         // Apply atomic state transition
+        if (appt.hold_expires_at) {
+          throw new AppError('ACTION_NOT_ALLOWED');
+        }
         const oldSlot = db.slots.find((s) => s.id === appt.slot_id);
         if (oldSlot) oldSlot.is_booked = false;
         targetSlot.is_booked = true;
         setDoctor(appt, targetDoctor.doctor.id);
         appt.slot_id = targetSlot.id;
         appt.branch_id = targetSlot.branch_id ?? targetDoctor.doctor.branch_id ?? appt.branch_id;
+        appt.checkin_qr_expires_at = new Date(slotInstant(targetSlot, true) + 30 * 60_000).toISOString();
         appt.patient_reselect_required = false;
         appt.needs_manual_reschedule = false;
         appt.updated_at = nowIso();
@@ -414,8 +419,7 @@ export async function executeBulkReschedule(
           dedupeKey: `reschedule-${batchId}-${appt.id}`,
         });
       } else if (inst.strategy === 'notify_patient_reselect') {
-        const oldSlot = db.slots.find((s) => s.id === appt.slot_id);
-        if (oldSlot) oldSlot.is_booked = false;
+        // Keep oldSlot.is_booked = true while appt.slot_id still points to it so reopening the absence cannot double-book oldSlot.
         appt.patient_reselect_required = true;
         appt.needs_manual_reschedule = false;
         appt.updated_at = nowIso();

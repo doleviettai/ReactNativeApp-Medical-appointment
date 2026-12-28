@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -27,6 +27,10 @@ export interface FloorPlan3DProps {
   currentFloorId?: string | null;
   destinationFloorId?: string | null;
   destinationRoomId?: string | null;
+  editorMode?: boolean;
+  dragEnabled?: boolean;
+  onMoveObject?: (object: IndoorMapObject, x: number, y: number) => void;
+  onCanvasTap?: (x: number, y: number) => void;
   onSelectRoom?: (room: IndoorMapObject, building: IndoorBuilding, floor: IndoorFloor) => void;
   height?: number;
 }
@@ -45,6 +49,10 @@ export function FloorPlan3D({
   destinationFloorId = null,
   destinationRoomId = null,
   onSelectRoom,
+  editorMode = false,
+  dragEnabled = false,
+  onMoveObject,
+  onCanvasTap,
   height = 380,
 }: FloorPlan3DProps) {
   const theme = useTheme();
@@ -52,8 +60,13 @@ export function FloorPlan3D({
   const [yawDeg, setYawDeg] = useState(-32);
   const [pitchDeg, setPitchDeg] = useState(52);
   const [zoom, setZoom] = useState(1);
+  const [explodeFactor, setExplodeFactor] = useState(1);
+  const [camOffset, setCamOffset] = useState({ x: 0, y: 0 });
   const [hiddenFloorIds, setHiddenFloorIds] = useState<string[]>([]);
-  const dragRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
+  const canvasRef = useRef<ComponentRef<typeof View>>(null);
+  const objectDrag = useRef<{ object: IndoorMapObject; x: number; y: number; moved: boolean; nextX: number; nextY: number } | null>(null);
+  const [objectPreview, setObjectPreview] = useState<{ id: string; x: number; y: number } | null>(null);
+  const dragRef = useRef<{ x: number; y: number; yaw: number; pitch: number; moved: boolean } | null>(null);
 
   const building = useMemo(
     () => bundle.buildings.find((b) => b.id === buildingId) ?? bundle.buildings[0] ?? null,
@@ -92,10 +105,17 @@ export function FloorPlan3D({
     const sinP = Math.sin(pitch);
 
     const floorCount = Math.max(1, buildingFloors.length);
-    const baseScale = Math.min(viewport.width / (maxW * 1.45), (viewport.height - 60) / (maxH * 1.3 + floorCount * 9)) * zoom;
-    const cx = viewport.width / 2;
-    const cy = viewport.height * 0.62 + (floorCount - 1) * 14;
-    const floorElevationMeters = 10.5;
+    const avgCeiling =
+      buildingFloors.reduce((acc, f) => acc + (f.ceiling_height_meters && f.ceiling_height_meters > 0 ? f.ceiling_height_meters : 3.5), 0) /
+      floorCount;
+    const floorElevationMeters = Math.max(8, avgCeiling * 3) * explodeFactor;
+    const baseScale =
+      Math.min(
+        viewport.width / (maxW * 1.45),
+        (viewport.height - 60) / (maxH * 1.3 + floorCount * (floorElevationMeters * 0.85)),
+      ) * zoom;
+    const cx = viewport.width / 2 + camOffset.x;
+    const cy = viewport.height * 0.62 + (floorCount - 1) * 14 * explodeFactor + camOffset.y;
 
     return (mx: number, my: number, floorIdx: number) => {
       const lx = mx - maxW / 2;
@@ -108,7 +128,7 @@ export function FloorPlan3D({
       const sy = cy + ry * cosP * baseScale - lz * sinP * baseScale;
       return { x: sx, y: sy, scale: baseScale };
     };
-  }, [yawDeg, pitchDeg, zoom, viewport.width, viewport.height, maxW, maxH, buildingFloors.length]);
+  }, [yawDeg, pitchDeg, zoom, explodeFactor, camOffset.x, camOffset.y, viewport.width, viewport.height, maxW, maxH, buildingFloors]);
 
   const handleLayout = (e: LayoutChangeEvent) => {
     const { width, height: h } = e.nativeEvent.layout;
@@ -122,7 +142,7 @@ export function FloorPlan3D({
   };
 
   const handleGrant = (e: GestureResponderEvent) => {
-    dragRef.current = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY, yaw: yawDeg, pitch: pitchDeg };
+    dragRef.current = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY, yaw: yawDeg, pitch: pitchDeg, moved: false };
   };
 
   const handleMove = (e: GestureResponderEvent) => {
@@ -130,12 +150,34 @@ export function FloorPlan3D({
     if (!d) return;
     const dx = e.nativeEvent.pageX - d.x;
     const dy = e.nativeEvent.pageY - d.y;
+    if (Math.hypot(dx, dy) < 6) return;
+    d.moved = true;
     setYawDeg(d.yaw + dx * 0.45);
     setPitchDeg(Math.max(25, Math.min(78, d.pitch + dy * 0.25)));
   };
 
-  const handleRelease = () => {
+  const unprojectDelta = (dx: number, dy: number, floorIndex: number) => {
+    const origin = project3D(0, 0, floorIndex);
+    const xAxis = project3D(1, 0, floorIndex);
+    const yAxis = project3D(0, 1, floorIndex);
+    const a = xAxis.x - origin.x, b = yAxis.x - origin.x;
+    const c = xAxis.y - origin.y, d = yAxis.y - origin.y;
+    const det = a * d - b * c;
+    return Math.abs(det) > 0.0001 ? { x: (dx * d - b * dy) / det, y: (a * dy - dx * c) / det } : null;
+  };
+  const handleRelease = (e: GestureResponderEvent) => {
+    const drag = dragRef.current;
     dragRef.current = null;
+    if (!editorMode || !onCanvasTap || !drag || drag.moved) return;
+    const floor = buildingFloors.find((f) => f.id === currentFloorId);
+    const idx = floor ? floorIndexById.get(floor.id) : undefined;
+    if (!floor || idx === undefined) return;
+    const { pageX, pageY } = e.nativeEvent;
+    canvasRef.current?.measureInWindow((originX, originY) => {
+      const origin = project3D(0, 0, idx);
+      const point = unprojectDelta(pageX - originX - origin.x, pageY - originY - origin.y, idx);
+      if (point && point.x >= 0 && point.y >= 0 && point.x <= floor.width_meters && point.y <= floor.height_meters) onCanvasTap(point.x, point.y);
+    });
   };
 
   // Vertical elevator/stairs shaft lines connecting floors
@@ -230,6 +272,10 @@ export function FloorPlan3D({
         onLayout={handleLayout}
         onStartShouldSetResponder={() => true}
         onMoveShouldSetResponder={() => true}
+        testID="indoor-canvas-3d"
+        ref={canvasRef}
+        onResponderTerminationRequest={() => false}
+        onResponderTerminate={() => { dragRef.current = null; }}
         onResponderGrant={handleGrant}
         onResponderMove={handleMove}
         onResponderRelease={handleRelease}>
@@ -254,10 +300,7 @@ export function FloorPlan3D({
           const floorObjects = bundle.objects.filter(
             (o) =>
               o.floor_id === fl.id &&
-              o.is_active &&
-              o.is_visible &&
-              o.object_type !== 'corridor' &&
-              o.object_type !== 'wall',
+              (editorMode || (o.is_active && o.is_visible && o.object_type !== 'corridor' && o.object_type !== 'wall')),
           );
 
           return (
@@ -296,17 +339,52 @@ export function FloorPlan3D({
 
               {/* Projected Rooms & Facilities */}
               {floorObjects.map((obj) => {
-                const cx = obj.x + obj.width / 2;
-                const cy = obj.y + obj.height / 2;
+                const preview = objectPreview?.id === obj.id ? objectPreview : obj;
+                const cx = preview.x + obj.width / 2;
+                const cy = preview.y + obj.height / 2;
                 const p = project3D(cx, cy, fIdx);
                 const meta = INDOOR_OBJECT_META[obj.object_type];
                 const isRoomDest = destinationRoomId === obj.id;
                 const bw = Math.max(28, Math.min(64, obj.width * p.scale * 0.85));
                 const bh = Math.max(18, Math.min(34, obj.height * p.scale * 0.6));
+                const canDrag = editorMode && dragEnabled && !obj.is_locked && !!onMoveObject;
+                const ObjectElement = canDrag ? View : Pressable;
 
                 return (
-                  <Pressable
+                  <ObjectElement
                     key={obj.id}
+                    testID={'indoor-object-3d-' + obj.id}
+                    pointerEvents={editorMode && !dragEnabled ? 'none' : 'auto'}
+                    {...(canDrag ? {
+                      onStartShouldSetResponder: () => true,
+                      onMoveShouldSetResponder: () => true,
+                      onResponderTerminationRequest: () => false,
+                      onResponderGrant: (e: GestureResponderEvent) => {
+                        e.stopPropagation();
+                        objectDrag.current = { object: obj, x: e.nativeEvent.pageX, y: e.nativeEvent.pageY, moved: false, nextX: obj.x, nextY: obj.y };
+                        onSelectRoom?.(obj, building, fl);
+                      },
+                      onResponderMove: (e: GestureResponderEvent) => {
+                        e.stopPropagation();
+                        const drag = objectDrag.current;
+                        if (!drag || drag.object.id !== obj.id) return;
+                        const dx = e.nativeEvent.pageX - drag.x, dy = e.nativeEvent.pageY - drag.y;
+                        if (Math.hypot(dx, dy) < 4) return;
+                        const delta = unprojectDelta(dx, dy, fIdx);
+                        if (!delta) return;
+                        drag.moved = true;
+                        drag.nextX = Math.max(0, Math.min(fl.width_meters - obj.width, Math.round((obj.x + delta.x) * 10) / 10));
+                        drag.nextY = Math.max(0, Math.min(fl.height_meters - obj.height, Math.round((obj.y + delta.y) * 10) / 10));
+                        setObjectPreview({ id: obj.id, x: drag.nextX, y: drag.nextY });
+                      },
+                      onResponderRelease: (e: GestureResponderEvent) => {
+                        e.stopPropagation();
+                        const drag = objectDrag.current;
+                        objectDrag.current = null; setObjectPreview(null);
+                        if (drag?.moved) onMoveObject?.(drag.object, drag.nextX, drag.nextY);
+                      },
+                      onResponderTerminate: () => { objectDrag.current = null; setObjectPreview(null); },
+                    } : {})}
                     accessibilityRole="button"
                     accessibilityLabel={`${obj.name} - ${fl.name}`}
                     onPress={() => onSelectRoom?.(obj, building, fl)}
@@ -317,7 +395,7 @@ export function FloorPlan3D({
                         top: p.y - bh / 2,
                         width: bw,
                         height: bh,
-                        backgroundColor: isRoomDest ? '#DBEAFE' : meta.fill,
+                        backgroundColor: isRoomDest ? '#DBEAFE' : obj.color || meta.fill,
                         borderColor: isRoomDest ? '#DC2626' : meta.border,
                         borderBottomWidth: 3.5,
                       },
@@ -325,7 +403,7 @@ export function FloorPlan3D({
                     <ThemedText type="caption" numberOfLines={1} style={[styles.roomBlockText, { color: meta.text }]}>
                       {obj.code || meta.shortLabel}
                     </ThemedText>
-                  </Pressable>
+                  </ObjectElement>
                 );
               })}
             </View>
@@ -398,16 +476,43 @@ export function FloorPlan3D({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Phóng to 3D"
-            onPress={() => setZoom((z) => Math.min(1.8, Math.round((z + 0.15) * 100) / 100))}
+            onPress={() => setZoom((z) => Math.min(6, Math.round((z + 0.25) * 100) / 100))}
             style={[styles.ctrlBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <Icon name="add" size={17} color="text" />
           </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Thu nhỏ 3D"
-            onPress={() => setZoom((z) => Math.max(0.6, Math.round((z - 0.15) * 100) / 100))}
+            onPress={() => setZoom((z) => Math.max(0.2, Math.round((z - 0.25) * 100) / 100))}
             style={[styles.ctrlBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <Icon name="remove" size={17} color="text" />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Tách tầng 3D"
+            onPress={() => setExplodeFactor((e) => (e >= 1.8 ? 1 : Math.round((e + 0.4) * 10) / 10))}
+            style={[
+              styles.ctrlBtn,
+              {
+                backgroundColor: explodeFactor > 1 ? theme.primary : theme.surface,
+                borderColor: explodeFactor > 1 ? theme.primary : theme.border,
+              },
+            ]}>
+            <Icon name="layers-outline" size={17} rawColor={explodeFactor > 1 ? '#FFFFFF' : theme.text} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Dịch camera lên"
+            onPress={() => setCamOffset((c) => ({ ...c, y: c.y - 24 }))}
+            style={[styles.ctrlBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <Icon name="chevron-up" size={17} color="text" />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Dịch camera xuống"
+            onPress={() => setCamOffset((c) => ({ ...c, y: c.y + 24 }))}
+            style={[styles.ctrlBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <Icon name="chevron-down" size={17} color="text" />
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -416,6 +521,8 @@ export function FloorPlan3D({
               setYawDeg(-32);
               setPitchDeg(52);
               setZoom(1);
+              setExplodeFactor(1);
+              setCamOffset({ x: 0, y: 0 });
             }}
             style={[styles.ctrlBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <Icon name="refresh-outline" size={17} color="text" />
@@ -425,7 +532,7 @@ export function FloorPlan3D({
 
       <View style={[styles.hintBar, { backgroundColor: theme.surface, borderTopColor: theme.borderSubtle }]}>
         <ThemedText type="caption" themeColor="textSecondary">
-          Kéo ngang/dọc để xoay góc nhìn 3D · Chạm vào bất kỳ phòng nào để xem chính xác tòa nhà và tầng.
+          Kéo ngang/dọc để xoay 3D · Dùng nút Tách tầng ({explodeFactor.toFixed(1)}×) & Camera để quan sát chi tiết · Dùng chung dữ liệu tọa độ 2D{bundle.version.title.includes('MẪU') ? ' (Chiều cao trần mặc định 3.5m — cấu hình mẫu)' : ''}.
         </ThemedText>
       </View>
     </View>

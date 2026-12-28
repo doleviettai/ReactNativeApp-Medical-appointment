@@ -195,7 +195,7 @@ export function insertSlots(doctorId: string, drafts: readonly Pick<TimeSlot, 's
     db.slots.push({
       id: `${doctorId}-${d.slot_date}-${d.start_time.slice(0, 5).replace(':', '')}-${uid().slice(0, 4)}`,
       doctor_id: doctorId,
-      branch_id: db.doctors.find((doc) => doc.id === doctorId)?.branch_id ?? 'b1',
+      branch_id: db.doctors.find((doc) => doc.id === doctorId)?.branch_id ?? db.branches.find((b) => b.is_active)?.id ?? '',
       is_booked: false,
       is_locked: !!activeAbsence,
       locked_reason: activeAbsence?.reason ?? '',

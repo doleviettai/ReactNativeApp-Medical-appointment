@@ -5,6 +5,7 @@ import { FlatList, Linking, Pressable, StyleSheet, View } from 'react-native';
 import {
   extractBranchAreas,
   filterAndSortBranches,
+  formatDistanceWithUnit,
   isValidCoordinates,
   type Coordinates,
   type GeocodedPlace,
@@ -19,6 +20,7 @@ import type { Branch } from '@/core/domain/types';
 import {
   useAddressSearch,
   useBranches,
+  useGpsSettings,
   useRouteEstimate,
   useScheduleTravelReminder,
 } from '@/features/branches/hooks/use-branches';
@@ -48,13 +50,6 @@ import { TextField } from '@/shared/ui/text-field';
 import { ThemedText } from '@/shared/ui/themed-text';
 import { useToast } from '@/shared/ui/toast';
 
-const DISTANCE_FILTERS: { label: string; maxKm: number | null }[] = [
-  { label: 'Mọi khoảng cách', maxKm: null },
-  { label: '≤ 5 km', maxKm: 5 },
-  { label: '≤ 10 km', maxKm: 10 },
-  { label: '≤ 25 km', maxKm: 25 },
-];
-
 export default function ClientBranchesScreen() {
   const theme = useTheme();
   const toast = useToast();
@@ -72,6 +67,18 @@ export default function ClientBranchesScreen() {
     specialtyId: specialtyId || undefined,
     doctorId: doctorId || undefined,
   });
+  const { data: gpsSettings } = useGpsSettings();
+  const distanceUnit = gpsSettings?.distance_unit ?? 'km';
+  const defaultSearchRadiusKm = gpsSettings?.search_radius_km ?? 25;
+  const distanceFilters = useMemo(
+    () => [
+      { label: 'Mọi khoảng cách', maxKm: null },
+      { label: `≤ 5 km`, maxKm: 5 },
+      { label: `≤ 10 km`, maxKm: 10 },
+      { label: `≤ ${defaultSearchRadiusKm} km (mặc định)`, maxKm: defaultSearchRadiusKm },
+    ],
+    [defaultSearchRadiusKm],
+  );
   const { data: specialties } = useSpecialties();
   const { data: doctors } = useDoctors();
   const { data: appointments } = usePatientAppointments(user?.id);
@@ -357,7 +364,7 @@ export default function ClientBranchesScreen() {
           ) : null}
           {userCoords ? (
             <View style={styles.wrap}>
-              {DISTANCE_FILTERS.map((df) => (
+              {distanceFilters.map((df) => (
                 <FilterChip
                   key={df.label}
                   label={df.label}
@@ -536,7 +543,7 @@ export default function ClientBranchesScreen() {
             </ThemedText>
             {selectedItem?.distanceKm !== null && selectedItem?.distanceKm !== undefined ? (
               <ThemedText type="smallBold" themeColor="primary">
-                Cách {selectedItem.distanceKm} km
+                Cách {formatDistanceWithUnit(selectedItem.distanceKm, distanceUnit)}
               </ThemedText>
             ) : null}
           </View>
@@ -558,7 +565,7 @@ export default function ClientBranchesScreen() {
           {activeEstimate ? (
             <View style={[styles.etaBox, { backgroundColor: theme.primarySoft }]}>
               <ThemedText type="smallBold" themeColor="primary">
-                Quãng đường: ~{activeEstimate.distanceKm} km · Dự kiến: ~{activeEstimate.etaMinutes} phút
+                Quãng đường: ~{formatDistanceWithUnit(activeEstimate.distanceKm, distanceUnit)} · Dự kiến: ~{activeEstimate.etaMinutes} phút
               </ThemedText>
               <ThemedText type="caption" themeColor="textSecondary">
                 {activeEstimate.source === 'provider'
@@ -657,7 +664,7 @@ export default function ClientBranchesScreen() {
                 </View>
                 {distanceKm !== null ? (
                   <ThemedText type="smallBold" themeColor="primary">
-                    {distanceKm} km
+                    {formatDistanceWithUnit(distanceKm, distanceUnit)}
                   </ThemedText>
                 ) : null}
               </Pressable>

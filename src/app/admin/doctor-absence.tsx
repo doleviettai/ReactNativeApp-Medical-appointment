@@ -61,8 +61,8 @@ export default function AdminDoctorAbsenceScreen() {
   const bulkMut = useExecuteBulkReschedule();
 
   const today = clinicDate();
-  const [doctorId, setDoctorId] = useState('d1');
-  const [branchId, setBranchId] = useState('b1');
+  const [doctorId, setDoctorId] = useState('');
+  const [branchId, setBranchId] = useState('');
   const [absenceDate, setAbsenceDate] = useState(today);
   const [session, setSession] = useState<AbsenceSession>('full_day');
   const [reason, setReason] = useState('');
@@ -92,17 +92,25 @@ export default function AdminDoctorAbsenceScreen() {
     [branches],
   );
 
+  const selectedDoctorId = doctorOptions.some((o) => o.value === doctorId) ? doctorId : (doctorOptions[0]?.value ?? '');
+  const selectedDoctorBranch = snapshot?.doctors.find((d) => d.doctor.id === selectedDoctorId)?.doctor.branch_id ?? '';
+  const selectedBranchId = branchOptions.some((o) => o.value === branchId)
+    ? branchId
+    : branchOptions.some((o) => o.value === selectedDoctorBranch)
+      ? selectedDoctorBranch
+      : (branchOptions[0]?.value ?? '');
+
   if (!snapshot) return <ScreenFallback error={error} onRetry={reload} />;
   if (!user) return null;
 
   async function handlePreview() {
-    if (!user) return;
-    const res = await previewMut.run(user.id, { doctorId, branchId, absenceDate, session });
+    if (!user || !selectedDoctorId) return;
+    const res = await previewMut.run(user.id, { doctorId: selectedDoctorId, branchId: selectedBranchId, absenceDate, session });
     if (res.ok) {
       setPreview(res.value);
       setLastBatch(null);
       setActiveAbsenceId(null);
-      const topSub = res.value.substitutes[0]?.doctor.doctor.id ?? '';
+      const topSub = res.value.substitutes.find((s) => s.sameSpecialty)?.doctor.doctor.id ?? '';
       setSelectedSubstituteId(topSub);
       const defaults: Record<string, RescheduleStrategy> = {};
       for (const item of res.value.affected.items) {
@@ -242,10 +250,11 @@ export default function AdminDoctorAbsenceScreen() {
 
         <SelectField
           label="Bác sĩ"
-          value={doctorId}
+          value={selectedDoctorId}
           options={doctorOptions}
           onChange={(nextDocId) => {
             setDoctorId(nextDocId);
+            setPreview(null);
             const doc = snapshot.doctors.find((d) => d.doctor.id === nextDocId);
             if (doc?.doctor.branch_id) setBranchId(doc.doctor.branch_id);
           }}
@@ -255,9 +264,12 @@ export default function AdminDoctorAbsenceScreen() {
         {branchOptions.length > 0 ? (
           <SelectField
             label="Chi nhánh"
-            value={branchId}
+            value={selectedBranchId}
             options={branchOptions}
-            onChange={setBranchId}
+            onChange={(nextBranchId) => {
+              setBranchId(nextBranchId);
+              setPreview(null);
+            }}
             placeholder="Chọn chi nhánh"
           />
         ) : null}

@@ -34,12 +34,33 @@ export interface Doctor {
   profile_id: string;
   specialty_id: string;
   branch_id?: string;
+  building_id?: string | null;
+  floor_id?: string | null;
+  room_object_id?: string | null;
   bio: string;
   room: string;
   years_experience: number;
   consultation_fee: number;
   is_active: boolean;
   created_at: string;
+}
+
+export interface DoctorLocationAssignment {
+  id: string;
+  doctor_id: string;
+  branch_id: string;
+  building_id: string;
+  floor_id: string;
+  room_object_id: string;
+  room_code: string;
+  room_name: string;
+  schedule_note: string;
+  effective_from: string | null;
+  effective_to: string | null;
+  is_primary: boolean;
+  status: 'active' | 'inactive' | 'archived';
+  created_at: string;
+  updated_at: string;
 }
 
 export interface TimeSlot {
@@ -148,12 +169,17 @@ export interface AppointmentEvent {
 /** A slot to be created (`HH:mm:ss` times). */
 export type SlotDraft = Pick<TimeSlot, 'slot_date' | 'start_time' | 'end_time'>;
 
-/** Admin: create/edit a doctor (profile part + professional part). */
+/** Admin: create/edit a doctor (profile part + professional part + structured location). */
 export interface DoctorInput {
   email: string;
   full_name: string;
   phone: string;
   specialty_id: string;
+  branch_id?: string;
+  building_id?: string | null;
+  floor_id?: string | null;
+  room_object_id?: string | null;
+  location_schedule_note?: string;
   room: string;
   years_experience: number;
   consultation_fee: number;
@@ -165,7 +191,9 @@ export interface DoctorInput {
 export type PatientRecordInput = Pick<Profile, 'full_name' | 'email' | 'phone' | 'gender' | 'date_of_birth' | 'address'>;
 
 /** Doctor-editable professional info. */
-export type ProfessionalInput = Pick<Doctor, 'bio' | 'room' | 'consultation_fee'>;
+export type ProfessionalInput = Pick<Doctor, 'bio' | 'room' | 'consultation_fee'> & {
+  building_id?: string; floor_id?: string; room_object_id?: string;
+};
 
 export type PersonalInput = Pick<Profile, 'full_name' | 'phone' | 'date_of_birth' | 'gender' | 'address'>;
 
@@ -173,25 +201,169 @@ export type PersonalInput = Pick<Profile, 'full_name' | 'phone' | 'date_of_birth
 // Feature 1–5 Advanced Domain Types
 // ============================================================================
 
+export type EntityLifecycleStatus = 'draft' | 'active' | 'inactive' | 'archived' | 'deleted';
+
+export type BranchSuspendAppointmentAction = 'keep' | 'transfer' | 'notify' | 'cancel';
+
+export interface BranchDependencies {
+  buildings: number;
+  floors: number;
+  rooms: number;
+  doctors: number;
+  appointments: number;
+  futureAppointments: number;
+  prescriptions: number;
+  qrs: number;
+  publishedMaps: number;
+  canHardDelete: boolean;
+  canSoftDelete: boolean;
+}
+
 export interface Branch {
   id: string;
+  code?: string;
   name: string;
   address: string;
+  country?: string;
   city: string;
   district: string;
+  description?: string;
+  avatar_url?: string;
   latitude: number | null;
   longitude: number | null;
   phone: string;
   emergency_phone: string;
   operating_hours: string;
   contact_email: string;
+  status?: EntityLifecycleStatus;
   is_active: boolean;
+  archived_at?: string | null;
+  deleted_at?: string | null;
   /** Monotonically increasing version bumped on every location/branch update to prevent stale cache overwrites. */
   location_version: number;
   updated_by: string | null;
   created_at: string;
   updated_at: string;
 }
+
+export type GpsDistanceUnit = 'km' | 'm';
+export type GpsVisibilityPolicy = 'always_show' | 'active_only' | 'on_request';
+export type GpsRoutingProfile = 'driving' | 'walking' | 'cycling';
+
+export interface GpsSettings {
+  id: string;
+  distance_unit: GpsDistanceUnit;
+  search_radius_km: number;
+  accuracy_threshold_meters: number;
+  update_interval_seconds: number;
+  visibility_policy: GpsVisibilityPolicy;
+  routing_profile: GpsRoutingProfile;
+  updated_by: string | null;
+  updated_at: string;
+}
+
+export type LocationQrType =
+  | 'branch'
+  | 'building'
+  | 'floor'
+  | 'indoor_location'
+  | 'reception'
+  | 'room'
+  | 'doctor_room';
+
+export type LocationQrStatus = 'active' | 'revoked' | 'replaced' | 'expired';
+
+export interface LocationQrCode {
+  id: string;
+  token: string;
+  qr_type: LocationQrType;
+  version: number;
+  branch_id: string;
+  building_id: string | null;
+  floor_id: string | null;
+  room_object_id: string | null;
+  room_code: string;
+  node_id: string | null;
+  map_version_id: string | null;
+  doctor_id: string | null;
+  label: string;
+  location_hint: string;
+  status: LocationQrStatus;
+  replaced_by_id: string | null;
+  expires_at: string | null;
+  revoked_at: string | null;
+  revoked_by: string | null;
+  revoke_reason: string;
+  created_by: string | null;
+  created_by_role: 'admin' | 'doctor';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LocationQrHistory {
+  id: string;
+  qr_id: string;
+  branch_id: string;
+  action: 'created' | 'updated' | 'revoked' | 'replaced' | 'reactivated' | 'auto_revoked_room_changed';
+  actor_id: string | null;
+  actor_role: string;
+  actor_name: string;
+  reason: string;
+  created_at: string;
+}
+
+export type LocationQrVerifyErrorCode =
+  | 'INVALID_QR_FORMAT'
+  | 'QR_NOT_FOUND'
+  | 'QR_EXPIRED'
+  | 'QR_REVOKED'
+  | 'QR_REPLACED'
+  | 'WRONG_BRANCH'
+  | 'ROOM_CLOSED'
+  | 'MAP_UNPUBLISHED';
+
+export interface VerifiedQrLocationInfo {
+  branchId: string;
+  branchName: string;
+  branchAddress: string;
+  buildingId: string | null;
+  buildingName: string;
+  floorId: string | null;
+  floorName: string;
+  roomObjectId: string | null;
+  roomCode: string;
+  roomName: string;
+  nodeId: string | null;
+  mapVersionId: string | null;
+}
+
+export interface VerifiedQrDoctorInfo {
+  id: string;
+  fullName: string;
+  avatarUrl: string;
+  specialtyName: string;
+  roomCode: string;
+  yearsExperience: number;
+}
+
+export type VerifiedLocationQrResult =
+  | {
+      ok: true;
+      qr: {
+        id: string;
+        qrType: LocationQrType;
+        version: number;
+        label: string;
+        locationHint: string;
+      };
+      location: VerifiedQrLocationInfo;
+      doctor: VerifiedQrDoctorInfo | null;
+    }
+  | {
+      ok: false;
+      errorCode: LocationQrVerifyErrorCode;
+      qrBranchId?: string;
+    };
 
 export interface BranchLocationHistory {
   id: string;
@@ -432,6 +604,8 @@ export interface PaymentSettings extends BankAccount {
   auto_confirm: boolean;
   /** Last signed message from SePay for this account; null = never connected. */
   gateway_last_at: string | null;
+  /** That message was pretend money from SePay's test mode, which confirms real bookings all the same. */
+  gateway_test: boolean;
 }
 
 /** Why money that arrived could not be matched to a charge ('' = matched). */
@@ -504,6 +678,7 @@ export type NotificationCategory =
   | 'appointment_confirmed'
   | 'travel_reminder'
   | 'medication_reminder'
+  | 'doctor_room_changed'
   | 'follow_up_reminder'
   | 'no_show_policy'
   | 'payment'
@@ -540,6 +715,13 @@ export type AuditAction =
   | 'update_no_show_policy'
   | 'create_follow_up'
   | 'update_branch'
+  | 'set_branch_status'
+  | 'delete_branch'
+  | 'set_building_status'
+  | 'delete_building'
+  | 'set_floor_status'
+  | 'delete_floor'
+  | 'clone_floor'
   | 'receive_payment'
   | 'reject_transfer'
   | 'dismiss_bank_transaction'
@@ -547,8 +729,18 @@ export type AuditAction =
   | 'save_service'
   | 'update_payment_settings'
   | 'publish_indoor_map'
+  | 'unpublish_indoor_map'
+  | 'delete_indoor_map_version'
   | 'rollback_indoor_map'
-  | 'update_indoor_edge_status';
+  | 'update_indoor_edge_status'
+  | 'update_gps_settings'
+  | 'create_location_qr'
+  | 'update_location_qr'
+  | 'revoke_location_qr'
+  | 'replace_location_qr'
+  | 'reactivate_location_qr'
+  | 'update_doctor_location'
+  | 'delete_doctor_location';
 
 export interface AuditLog {
   id: string;

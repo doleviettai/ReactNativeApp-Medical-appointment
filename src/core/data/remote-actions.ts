@@ -100,7 +100,7 @@ async function updateAppointments(
   ids: readonly string[],
   from: readonly AppointmentStatus[],
   values: Record<string, unknown>,
-  options: { notStarted?: boolean; notCheckedIn?: boolean } = {},
+  options: { notStarted?: boolean; notAwaitingResults?: boolean; notCheckedIn?: boolean; notHeld?: boolean } = {},
 ): Promise<number> {
   let request = remoteClient()
     .from('appointments')
@@ -108,7 +108,9 @@ async function updateAppointments(
     .in('id', ids.map(Number))
     .in('status', [...from]);
   if (options.notStarted) request = request.is('started_at', null);
+  if (options.notAwaitingResults) request = request.is('awaiting_results_at', null);
   if (options.notCheckedIn) request = request.is('checked_in_at', null);
+  if (options.notHeld) request = request.is('hold_expires_at', null);
   const { data, error, status } = await request.select('id');
   if (error) throw toAppError(error, status);
   if (!data.length) throw new AppError('STATE_CHANGED');
@@ -116,10 +118,16 @@ async function updateAppointments(
   return data.length;
 }
 
-export const confirmAppointments = (ids: readonly string[]) => updateAppointments(ids, ['pending'], { status: 'confirmed' });
+export const confirmAppointments = (ids: readonly string[]) =>
+  updateAppointments(ids, ['pending'], { status: 'confirmed' }, { notHeld: true });
 
 export const cancelAppointment = (id: string, reason: string) =>
-  updateAppointments([id], ['pending', 'confirmed'], { status: 'cancelled', cancel_reason: reason.trim() }, { notStarted: true });
+  updateAppointments(
+    [id],
+    ['pending', 'confirmed'],
+    { status: 'cancelled', cancel_reason: reason.trim() },
+    { notStarted: true, notAwaitingResults: true },
+  );
 
 export const completeAppointment = (id: string, note: string) =>
   updateAppointments([id], ['confirmed'], {
@@ -185,18 +193,14 @@ export async function saveDoctor(input: DoctorInput, doctorId?: string): Promise
     ? db.profiles.find((p) => p.id === existing.profile_id)
     : db.profiles.find((p) => p.email && p.email.toLowerCase() === email);
   if (!profile) throw new AppError('NO_ACCOUNT');
-  return rpcWrite<string>('admin_save_doctor', {
+  // One transaction: a failed room assignment rolls back the profile update too.
+  return rpcWrite<string>('app_admin_save_doctor_with_location', {
     p_doctor_id: doctorId ?? null,
-    p_profile_id: existing ? null : profile.id,
-    p_full_name: input.full_name.trim(),
-    p_phone: orNull(input.phone),
-    p_avatar_url: orNull(profile.avatar_url),
-    p_specialty_id: Number(input.specialty_id),
-    p_room: input.room.trim(),
-    p_years_experience: input.years_experience,
-    p_consultation_fee: input.consultation_fee,
-    p_bio: input.bio.trim(),
-    p_is_active: input.is_active,
+    p_input: {
+      ...input,
+      profile_id: existing?.profile_id ?? profile.id,
+      avatar_url: profile.avatar_url || null,
+    },
   });
 }
 

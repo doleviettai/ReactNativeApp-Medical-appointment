@@ -28,6 +28,8 @@ import type {
 import { clinicDate } from '../utils/format';
 import { addPayment, closeMoney, requireServicesClosed, settlePayment } from './payment-store';
 import * as actions from './remote-actions';
+import { doctorChangeMyRoom } from './indoor-repository';
+import { autoRevokeDoctorRoomQrs } from './location-qr-repository';
 import { isRemote, rpc, rpcWrite, sync } from './remote';
 import {
   appointmentView,
@@ -183,13 +185,28 @@ export async function bookAppointment(
   reason: string,
   options: BookingOptions = {},
 ): Promise<AppointmentView> {
-  if (isRemote()) return actions.book(slotId, reason, { pay: options.pay });
+  if (isRemote()) {
+    let followUpId: string | null = null;
+    if (options.followUpOfId) {
+      await sync(['followUps']);
+      followUpId = db.followUps.find((f) => f.appointment_id === options.followUpOfId && f.status === 'pending')?.id ?? null;
+    }
+    return actions.book(slotId, reason, { pay: options.pay, followUpId });
+  }
   await delay(500);
-  requireProfile(userId);
+  const profile = requireProfile(userId);
+  if (profile.role !== 'patient') throw new AppError('FORBIDDEN');
   const slot = db.slots.find((s) => s.id === slotId);
   // Inactive doctors are hidden from the catalog and cannot be booked by patients.
   const doctor = slot && db.doctors.find((d) => d.id === slot.doctor_id);
   if (!slot || !doctor?.is_active) throw new AppError('NOT_FOUND');
+  const targetBranchId = slot.branch_id ?? doctor.branch_id;
+  if (targetBranchId) {
+    const br = db.branches.find((b) => b.id === targetBranchId);
+    if (br && (br.status ? br.status !== 'active' : !br.is_active)) {
+      throw new AppError('ACTION_NOT_ALLOWED');
+    }
+  }
   if (slot.is_locked) throw new AppError('SLOT_LOCKED');
   if (isSlotCoveredByAbsence(slot, db.absences)) throw new AppError('DOCTOR_ABSENT');
   if (isSlotPast(slot)) throw new AppError('SLOT_PAST');
@@ -272,6 +289,13 @@ export async function cancelByPatient(userId: string, appointmentId: string, rea
   a.cancel_reason = reason.trim();
   a.updated_at = nowIso();
   releaseSlot(a);
+  for (const fu of db.followUps) {
+    if (fu.booked_appointment_id === a.id && fu.status === 'booked') {
+      fu.status = 'pending';
+      fu.booked_appointment_id = null;
+      fu.updated_at = a.updated_at;
+    }
+  }
   logEvent(a, 'cancel', 'patient', { reason: a.cancel_reason });
   closeMoney(a, 'patient');
   emitChange();
@@ -336,13 +360,18 @@ export async function getDoctorWorkspace(userId: string): Promise<DoctorWorkspac
 
 /** Web: doctor ProfileView "Lưu chuyên môn". Specialty, experience and status stay admin-only. */
 export async function saveProfessional(userId: string, input: ProfessionalInput): Promise<void> {
-  if (isRemote()) return rpcWrite('doctor_update_profile', { p_profile: {}, p_doctor: { bio: input.bio.trim(), room: input.room.trim(), consultation_fee: input.consultation_fee } });
+  if (!Number.isSafeInteger(input.consultation_fee) || input.consultation_fee < 0) throw new AppError('VALIDATION');
+  if (isRemote()) return rpcWrite('app_doctor_save_professional_with_location', { p_input: input });
   await delay(400);
   const doctor = requireDoctor(userId);
-  if (!Number.isSafeInteger(input.consultation_fee) || input.consultation_fee < 0) throw new AppError('VALIDATION');
+  if (input.room_object_id && input.room_object_id !== doctor.room_object_id) {
+    await doctorChangeMyRoom(userId, { buildingId: input.building_id ?? '', floorId: input.floor_id ?? '', roomObjectId: input.room_object_id });
+  }
+  const prevRoom = doctor.room;
   doctor.bio = input.bio.trim().slice(0, 4000);
   doctor.room = input.room.trim().slice(0, 100);
   doctor.consultation_fee = input.consultation_fee;
+  if (prevRoom !== doctor.room) autoRevokeDoctorRoomQrs(doctor.id);
   emitChange();
 }
 
@@ -443,6 +472,13 @@ export async function doctorAct(
       a.status = 'cancelled';
       a.cancel_reason = input.reason.trim();
       releaseSlot(a);
+      for (const fu of db.followUps) {
+        if (fu.booked_appointment_id === a.id && fu.status === 'booked') {
+          fu.status = 'pending';
+          fu.booked_appointment_id = null;
+          fu.updated_at = ts;
+        }
+      }
       break;
     case 'no_show':
       a.status = 'no_show';

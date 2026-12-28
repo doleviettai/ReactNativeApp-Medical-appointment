@@ -9,6 +9,8 @@ import { clinicDate, fmtDateTime, fmtPct, fmtShortDate, fmtVND, timeLabel } from
 import { useAdminAction, useAdminSnapshot } from '@/features/admin/hooks/use-admin';
 import { doctorStats, upcomingByDoctor } from '@/features/admin/model/admin-selectors';
 import { AdminAppointmentRow, DetailRow, Section } from '@/features/admin/ui/admin-parts';
+import { useBranches } from '@/features/branches/hooks/use-branches';
+import { useDoctorLocationAssignments, usePublishedIndoorMap } from '@/features/indoor/hooks/use-indoor';
 import { ERROR_MESSAGE, STATUS_META } from '@/shared/i18n/vi';
 import { Spacing } from '@/shared/theme/theme';
 import { Avatar } from '@/shared/ui/avatar';
@@ -39,9 +41,12 @@ export default function AdminDoctorDetailScreen() {
   const [tab, setTab] = useState<Tab>('overview');
   const [status, setStatus] = useState<AppointmentStatus | 'all'>('all');
   const [dialog, setDialog] = useState<'deactivate' | 'delete' | null>(null);
+  const { data: branches } = useBranches();
+  const card = data?.doctors.find((d) => d.doctor.id === id);
+  const { data: publishedBundle } = usePublishedIndoorMap(card?.doctor.branch_id || undefined);
+  const { data: assignments } = useDoctorLocationAssignments(card?.doctor.id);
 
   if (!data) return <ScreenFallback error={error} onRetry={reload} count={3} />;
-  const card = data.doctors.find((d) => d.doctor.id === id);
   if (!card) {
     return (
       <Screen scroll>
@@ -128,6 +133,37 @@ export default function AdminDoctorDetailScreen() {
 
       {tab === 'overview' ? (
         <>
+          <Section title="Địa điểm làm việc (Chi nhánh → Tòa → Tầng → Phòng)">
+            <DetailRow
+              label="Chi nhánh"
+              value={(branches ?? []).find((b) => b.id === doctor.branch_id)?.name ?? 'Chưa gắn chi nhánh'}
+            />
+            <DetailRow
+              label="Tòa nhà"
+              value={publishedBundle?.buildings.find((b) => b.id === doctor.building_id)?.name ?? 'Chưa gắn tòa nhà'}
+            />
+            <DetailRow
+              label="Tầng"
+              value={publishedBundle?.floors.find((f) => f.id === doctor.floor_id)?.name ?? 'Chưa gắn tầng'}
+            />
+            <DetailRow
+              label="Phòng chính thức"
+              value={
+                publishedBundle?.objects.find((o) => o.id === doctor.room_object_id)
+                  ? `${publishedBundle.objects.find((o) => o.id === doctor.room_object_id)!.code} · ${publishedBundle.objects.find((o) => o.id === doctor.room_object_id)!.name}`
+                  : doctor.room || 'Chưa phân công phòng'
+              }
+            />
+            {(assignments ?? []).filter((a) => a.status === 'active').length > 1 ? (
+              <DetailRow
+                label="Phòng luân phiên"
+                value={(assignments ?? [])
+                  .filter((a) => a.status === 'active' && !a.is_primary)
+                  .map((a) => `${a.room_code}${a.schedule_note ? ` (${a.schedule_note})` : ''}`)
+                  .join(', ')}
+              />
+            ) : null}
+          </Section>
           <Section title="Giới thiệu">
             <ThemedText themeColor="textSecondary">{doctor.bio || 'Chưa có giới thiệu.'}</ThemedText>
             <DetailRow label="Email" value={profile.email || '—'} />

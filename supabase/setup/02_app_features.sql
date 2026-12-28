@@ -300,8 +300,13 @@ create table if not exists public.payment_settings (
 -- Tự động xác nhận qua SePay: công tắc, và lần cuối SePay gọi tới đúng chữ ký.
 alter table public.payment_settings add column if not exists auto_confirm boolean not null default false;
 alter table public.payment_settings add column if not exists gateway_last_at timestamptz;
+-- Tín hiệu gần nhất là tiền giả của chế độ thử; tín hiệu đầu tiên của tài khoản hiện tại; lần tìm giao dịch bị lỡ gần nhất.
+alter table public.payment_settings add column if not exists gateway_test boolean not null default false;
+alter table public.payment_settings add column if not exists gateway_since timestamptz;
+alter table public.payment_settings add column if not exists synced_at timestamptz;
 
--- Tiền vào tài khoản phòng khám do SePay báo (hàm sepay-webhook). 'sepay_test' là giao dịch giả của chế độ thử.
+-- Tiền vào tài khoản phòng khám do SePay báo (hàm sepay-webhook), hoặc lấy bù khi SePay không báo được (hàm sepay-sync).
+-- 'sepay_test' là giao dịch giả của chế độ thử.
 -- matched: đã ghi nhận cho một khoản thu; review: chờ quản trị viên xử lý; dismissed: đã xử lý bên ngoài app.
 create table if not exists public.bank_transactions (
   id             bigint generated always as identity primary key,
@@ -323,6 +328,7 @@ create table if not exists public.bank_transactions (
   unique (provider, provider_tx_id)
 );
 create index if not exists idx_bank_transactions_payment on public.bank_transactions(payment_id);
+alter table public.bank_transactions add column if not exists source text not null default 'webhook' check (source in ('webhook','sync'));
 
 create table if not exists public.no_show_policies (
   id                         text primary key default 'default' check (id = 'default'),
@@ -1045,6 +1051,7 @@ declare doc uuid := public.app_require_doctor(); a public.appointments; rx publi
 begin
   select * into a from public.appointments where id=p_appointment_id and doctor_id=doc;
   if not found then perform public.app_fail('NOT_FOUND'); end if;
+  if a.status not in ('confirmed','completed') then perform public.app_fail('ACTION_NOT_ALLOWED'); end if;
   insert into public.prescriptions(appointment_id,patient_id,doctor_id,diagnosis,instructions)
   values (a.id,a.patient_id,doc,coalesce(trim(p_diagnosis),''),coalesce(trim(p_instructions),'')) returning * into rx;
   n := public.app_insert_rx_items(rx,p_items);
@@ -1078,6 +1085,7 @@ declare doc uuid := public.app_require_doctor(); a public.appointments; result b
 begin
   select * into a from public.appointments where id=p_appointment_id and doctor_id=doc;
   if not found then perform public.app_fail('NOT_FOUND'); end if;
+  if a.status not in ('confirmed','completed') then perform public.app_fail('ACTION_NOT_ALLOWED'); end if;
   if p_date is null or p_date < (now() at time zone 'Asia/Ho_Chi_Minh')::date then perform public.app_fail('VALIDATION'); end if;
   insert into public.follow_ups(appointment_id,patient_id,doctor_id,specialty_id,recommended_date,reminder_date,reason)
   select a.id,a.patient_id,doc,d.specialty_id,p_date,p_date-3,coalesce(nullif(trim(p_reason),''),'Tái khám theo chỉ định của bác sĩ.')
@@ -1149,7 +1157,7 @@ begin
       if i.strategy is null or i.strategy not in ('reassign_doctor','change_slot','notify_patient_reselect','manual_handling') then perform public.app_fail('VALIDATION'); end if;
       select * into a from public.appointments where id=i."appointmentId" for update;
       if not found then perform public.app_fail('NOT_FOUND'); end if;
-      if a.status not in ('pending','confirmed') or a.checked_in_at is not null or a.started_at is not null then perform public.app_fail('ACTION_NOT_ALLOWED'); end if;
+      if a.status not in ('pending','confirmed') or a.checked_in_at is not null or a.started_at is not null or a.hold_expires_at is not null then perform public.app_fail('ACTION_NOT_ALLOWED'); end if;
       select * into cur from public.time_slots where id=a.slot_id;
       if cur.absence_id is distinct from ab.id then perform public.app_fail('STATE_CHANGED'); end if;
 
@@ -1604,6 +1612,8 @@ begin
     -- Đổi tài khoản: SePay có thể vẫn theo dõi tài khoản cũ, nên phải nối và bật lại.
     auto_confirm=payment_settings.auto_confirm and payment_settings.account_number=excluded.account_number and payment_settings.bank_bin=excluded.bank_bin,
     gateway_last_at=case when payment_settings.account_number=excluded.account_number and payment_settings.bank_bin=excluded.bank_bin then payment_settings.gateway_last_at end,
+    gateway_since=case when payment_settings.account_number=excluded.account_number and payment_settings.bank_bin=excluded.bank_bin then payment_settings.gateway_since end,
+    gateway_test=payment_settings.gateway_test and payment_settings.account_number=excluded.account_number and payment_settings.bank_bin=excluded.bank_bin,
     updated_by=excluded.updated_by,updated_at=now() returning * into s;
   select full_name into who from public.profiles where id=auth.uid();
   perform public.app_audit('admin','update_payment_settings','payment_settings','default',to_jsonb(old_s),to_jsonb(s));
@@ -1626,25 +1636,39 @@ begin
   perform public.app_audit('admin','update_payment_settings','payment_settings','default',jsonb_build_object('auto_confirm',s.auto_confirm),jsonb_build_object('auto_confirm',p_on));
 end $$;
 
--- SePay báo có tiền vào. Chỉ hàm sepay-webhook gọi được (service_role), sau khi đã kiểm chữ ký.
+-- SePay báo có tiền vào. Chỉ hàm sepay-webhook (sau khi đã kiểm chữ ký) và app_bank_sync gọi được.
+-- p_tx.source: 'webhook' (mặc định) hoặc 'sync' (lấy bù qua API). Hai nguồn đánh mã khác nhau cho cùng một giao dịch.
 -- Trả về: matched | review | duplicate | ignored. Lỗi thì không ghi gì, để SePay gửi lại.
 create or replace function public.app_bank_transaction(p_provider text, p_tx jsonb) returns text
 language plpgsql security definer set search_path='' as $$
 declare s public.payment_settings; p public.payments; tx_id text := left(trim(p_tx->>'id'),64); amt numeric; words text; ids bigint[];
   acct text := upper(replace(coalesce(p_tx->>'account',''),' ','')); sub_acct text := upper(replace(coalesce(p_tx->>'sub_account',''),' ',''));
-  at_time timestamptz := now(); ours boolean; why text := ''; rid bigint;
+  ref text := left(trim(coalesce(p_tx->>'reference','')),100); body text := left(coalesce(p_tx->>'content',''),500);
+  src text := coalesce(p_tx->>'source','webhook'); at_time timestamptz := now(); ours boolean; why text := ''; rid bigint;
 begin
-  if p_provider is null or p_provider not in ('sepay','sepay_test') or coalesce(tx_id,'')='' or coalesce(p_tx->>'amount','') !~ '^[0-9]{1,12}$' then
+  if p_provider is null or p_provider not in ('sepay','sepay_test') or src not in ('webhook','sync')
+     or coalesce(tx_id,'')='' or coalesce(p_tx->>'amount','') !~ '^[0-9]{1,12}$' then
     perform public.app_fail('VALIDATION');
   end if;
   amt := (p_tx->>'amount')::numeric;
   if amt=0 then perform public.app_fail('VALIDATION'); end if;
-  -- Khóa dòng cài đặt: các lần gọi cùng lúc lần lượt đi qua đây, nên không có hai lần ghi cùng một giao dịch.
-  update public.payment_settings set gateway_last_at=now() where id='default' returning * into s;
-  if exists (select 1 from public.bank_transactions where provider=p_provider and provider_tx_id=tx_id) then return 'duplicate'; end if;
   if p_tx->>'time' ~ '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$' then
     begin at_time := (p_tx->>'time')::timestamp at time zone 'Asia/Ho_Chi_Minh'; exception when others then at_time := now(); end;
+  elsif src='sync' then
+    perform public.app_fail('VALIDATION'); -- Lấy bù phải có thời điểm chính xác để so trùng ở dưới.
   end if;
+
+  -- Khóa dòng cài đặt: các lần gọi cùng lúc lần lượt đi qua đây, nên không có hai lần ghi cùng một giao dịch.
+  select * into s from public.payment_settings where id='default' for update;
+  ours := coalesce(s.account_number<>'' and s.account_number in (acct,sub_acct),false);
+  -- Chỉ tin báo về đúng tài khoản trong app mới tính là đã kết nối; nhập sai số tài khoản thì không bật được tự động xác nhận.
+  if ours and src='webhook' then
+    update public.payment_settings set gateway_last_at=now(),gateway_since=coalesce(gateway_since,now()),gateway_test=(p_provider='sepay_test') where id='default';
+  end if;
+  if exists (select 1 from public.bank_transactions where provider=p_provider and provider_tx_id=tx_id) then return 'duplicate'; end if;
+  -- Cùng một giao dịch đến từ nguồn kia. So chặt: thà hiện dư một dòng cho quản trị viên còn hơn bỏ sót một khoản tiền.
+  if exists (select 1 from public.bank_transactions b where b.provider=p_provider and b.source<>src and b.amount=amt and b.transacted_at=at_time
+             and b.reference_code=ref and (ref<>'' or b.content=body)) then return 'duplicate'; end if;
 
   -- Mã trong nội dung: CC000125 ở bất kỳ đâu (ngân hàng hay dán thêm chữ), hoặc kiểu cũ CC125 đứng riêng.
   words := upper(coalesce(p_tx->>'content','')||' '||coalesce(p_tx->>'code',''));
@@ -1660,7 +1684,6 @@ begin
   end if;
 
   -- Tài khoản khác của chủ phòng khám: không lưu, trừ khi rõ ràng là tiền trả cho một khoản đang chờ.
-  ours := s.account_number<>'' and s.account_number in (acct,sub_acct);
   if not ours and (p.id is null or p.status not in ('pending','failed')) then return 'ignored'; end if;
 
   if not ours then why := 'other_account';
@@ -1673,15 +1696,17 @@ begin
              and not exists (select 1 from public.bank_transactions b where b.payment_id=p.id)) then why := 'already_paid';
   end if;
 
-  insert into public.bank_transactions(provider,provider_tx_id,bank_name,account_number,reference_code,content,amount,transacted_at,payment_id,status,reason)
-  values (p_provider,tx_id,left(coalesce(p_tx->>'bank',''),60),left(coalesce(nullif(sub_acct,''),acct),40),left(coalesce(p_tx->>'reference',''),100),
-    left(coalesce(p_tx->>'content',''),500),amt,at_time,p.id,case when why='' then 'matched' else 'review' end,why) returning id into rid;
+  insert into public.bank_transactions(provider,provider_tx_id,source,bank_name,account_number,reference_code,content,amount,transacted_at,payment_id,status,reason)
+  values (p_provider,tx_id,src,left(coalesce(p_tx->>'bank',''),60),left(coalesce(nullif(sub_acct,''),acct),40),ref,
+    body,amt,at_time,p.id,case when why='' then 'matched' else 'review' end,why) returning id into rid;
 
   if why='' then
     if p.status<>'paid' then
+      -- Lấy bù muộn: lượt khám vẫn tính theo lúc bệnh nhân chuyển tiền (fee_paid_at).
+      if src='sync' then update public.payments set reported_at=coalesce(reported_at,at_time) where id=p.id; end if;
       perform public.app_settle_payment(p.id,'bank_transfer');
       perform public.app_audit('system','receive_payment','payment',p.id::text,null,
-        jsonb_build_object('amount',amt,'method','bank_transfer','type',p.payment_type,'provider',p_provider,'bank_transaction',rid));
+        jsonb_build_object('amount',amt,'method','bank_transfer','type',p.payment_type,'provider',p_provider,'source',src,'bank_transaction',rid));
     end if;
     return 'matched';
   end if;
@@ -1697,6 +1722,41 @@ begin
       when 'wrong_amount' then 'khác số cần trả '||public.app_vnd(p.amount)||'.' when 'already_paid' then 'nhưng khoản này đã được trả trước đó.'
       else 'vào tài khoản khác với tài khoản trong app.' end,'/admin/cashier','bank-'||rid);
   return 'review';
+end $$;
+
+-- Tìm giao dịch bị lỡ: SePay chỉ gửi lại trong khoảng 33 phút, máy chủ ngừng lâu hơn thì phải hỏi lại qua API (hàm sepay-sync).
+-- Bước 1, bằng quyền của quản trị viên: trả về thời điểm bắt đầu tìm. Không tìm trước lúc nối SePay, để tiền cũ trong tài khoản không lẫn vào.
+create or replace function public.app_admin_bank_sync_start() returns jsonb
+language plpgsql security definer set search_path='' as $$
+declare s public.payment_settings;
+begin
+  perform public.app_require_admin();
+  select * into s from public.payment_settings where id='default' for update;
+  if coalesce(s.account_number,'')='' then perform public.app_fail('ONLINE_PAYMENT_OFF'); end if;
+  if s.gateway_since is null then perform public.app_fail('BANK_SYNC_OFF'); end if;
+  if s.synced_at>now()-interval '1 minute' then perform public.app_fail('TOO_MANY_REQUESTS'); end if;
+  update public.payment_settings set synced_at=now() where id='default';
+  return jsonb_build_object('from',to_char(greatest(s.gateway_since,now()-interval '7 days') at time zone 'Asia/Ho_Chi_Minh','YYYY-MM-DD HH24:MI:SS'));
+end $$;
+
+-- Bước 2, chỉ hàm sepay-sync gọi được (service_role): ghi bù từng giao dịch. Một dòng lỗi không làm hỏng các dòng khác.
+create or replace function public.app_bank_sync(p_provider text, p_list jsonb) returns jsonb
+language plpgsql security definer set search_path='' as $$
+declare tx jsonb; answer text; added integer := 0; matched integer := 0; failed integer := 0;
+begin
+  if p_list is null or jsonb_typeof(p_list)<>'array' then perform public.app_fail('VALIDATION'); end if;
+  if jsonb_array_length(p_list)>100 then perform public.app_fail('VALIDATION'); end if;
+  for tx in select e.value from jsonb_array_elements(p_list) with ordinality e(value,n) order by e.n loop
+    begin
+      answer := public.app_bank_transaction(p_provider,tx||'{"source":"sync"}'::jsonb);
+      if answer in ('matched','review') then added := added+1; end if;
+      if answer='matched' then matched := matched+1; end if;
+    exception when others then
+      failed := failed+1;
+      raise warning 'app_bank_sync: % (%)',sqlerrm,sqlstate;
+    end;
+  end loop;
+  return jsonb_build_object('added',added,'matched',matched,'failed',failed);
 end $$;
 
 -- Quản trị viên xử lý giao dịch app không tự khớp được:
@@ -2227,7 +2287,7 @@ end $$;
 -- Mã QR không có trên bản đồ hiện hành: có phải là bảng QR của bản đồ cũ không? (người dùng không đọc được bản cũ)
 create or replace function public.app_indoor_qr_is_old(p_code text) returns boolean
 language sql stable security definer set search_path='' as $$
-  select exists (select 1 from public.indoor_qr_locations q join public.indoor_map_versions v on v.id=q.map_version_id where q.qr_code=p_code and v.status='archived');
+  select public.has_required_aal() and exists (select 1 from public.indoor_qr_locations q join public.indoor_map_versions v on v.id=q.map_version_id where q.qr_code=p_code and v.status='archived');
 $$;
 
 -- ---------------------------------------------------------------------
@@ -2245,16 +2305,25 @@ begin
       'app_admin_update_no_show_policy','app_admin_set_deposit_flag','app_admin_set_walkin_email',
       'app_reschedule_my_appointment','app_my_queue','app_check_in','app_set_priority','app_await_results',
       'app_release_expired_holds','app_pay_fee','app_report_transfer','app_set_refund_account','app_admin_receive_payment','app_admin_reject_transfer',
-      'app_admin_collect_fee','app_admin_refund','app_admin_save_service','app_admin_save_payment_settings','app_admin_set_auto_confirm','app_admin_resolve_bank_transaction','app_order_services','app_decide_services','app_finish_service',
-      'app_admin_save_indoor_building','app_admin_save_indoor_floor','app_admin_create_indoor_draft','app_admin_save_indoor_draft','app_admin_publish_indoor_map',
-      'app_admin_set_indoor_edge','app_admin_create_indoor_qr','app_indoor_qr_is_old',
+      'app_admin_collect_fee','app_admin_refund','app_admin_save_service','app_admin_save_payment_settings','app_admin_set_auto_confirm','app_admin_resolve_bank_transaction','app_admin_bank_sync_start','app_order_services','app_decide_services','app_finish_service',
+      'app_admin_save_indoor_building','app_admin_check_building_dependencies','app_admin_delete_building',
+      'app_admin_save_indoor_floor','app_admin_check_floor_dependencies','app_admin_delete_floor',
+      'app_admin_create_indoor_draft','app_admin_save_indoor_draft','app_admin_publish_indoor_map',
+      'app_admin_unpublish_indoor_map','app_admin_delete_indoor_version',
+      'app_admin_set_indoor_edge','app_admin_create_indoor_qr','app_admin_deactivate_indoor_qr','app_indoor_qr_is_old',
+      'app_admin_create_location_qr','app_admin_update_location_qr','app_admin_revoke_location_qr',
+      'app_admin_replace_location_qr','app_admin_reactivate_location_qr',
+      'app_doctor_create_room_qr','app_doctor_revoke_my_qr','app_verify_location_qr',
+      'app_admin_save_doctor_assignment','app_admin_delete_doctor_assignment','app_doctor_change_my_room',
+      'app_admin_check_branch_dependencies','app_admin_set_branch_status','app_admin_delete_branch',
+      'app_admin_restore_branch_history','app_admin_update_gps_settings',
       'app_consume_ai_quota','app_save_ai_exchange') then
       execute format('grant execute on function %s to authenticated', f.sig);
     end if;
   end loop;
 end $$;
--- Chỉ hàm sepay-webhook (chạy trên máy chủ Supabase) báo được tiền vào.
-grant execute on function public.app_bank_transaction(text,jsonb) to service_role;
+-- Chỉ hàm sepay-webhook và sepay-sync (chạy trên máy chủ Supabase) báo được tiền vào.
+grant execute on function public.app_bank_transaction(text,jsonb), public.app_bank_sync(text,jsonb) to service_role;
 
 -- Cập nhật tức thời trên các máy (vẫn tuân theo RLS ở trên).
 do $$
@@ -2296,11 +2365,11 @@ begin
   drop policy if exists "avatars: own insert" on storage.objects;
   drop policy if exists "avatars: own delete" on storage.objects;
   create policy "avatars: own read" on storage.objects for select to authenticated
-    using (bucket_id='avatars' and (storage.foldername(name))[1]=(select auth.uid())::text);
+    using (public.has_required_aal() and bucket_id='avatars' and (storage.foldername(name))[1]=(select auth.uid())::text);
   create policy "avatars: own insert" on storage.objects for insert to authenticated
-    with check (bucket_id='avatars' and (storage.foldername(name))[1]=(select auth.uid())::text);
+    with check (public.has_required_aal() and bucket_id='avatars' and (storage.foldername(name))[1]=(select auth.uid())::text);
   create policy "avatars: own delete" on storage.objects for delete to authenticated
-    using (bucket_id='avatars' and (storage.foldername(name))[1]=(select auth.uid())::text);
+    using (public.has_required_aal() and bucket_id='avatars' and (storage.foldername(name))[1]=(select auth.uid())::text);
 end $$;
 
 notify pgrst, 'reload schema';

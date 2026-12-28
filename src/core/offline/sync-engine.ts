@@ -180,9 +180,13 @@ export class OfflineSyncManager {
     for (const item of queue) {
       if (item.status === 'synced') continue;
       if (item.status === 'failed' && !options.forceRetryFailed) continue;
-      if (item.status === 'failed' && options.forceRetryFailed && item.error_kind === 'business') {
-        // Business rule errors (e.g., SLOT_TAKEN) must not be blindly retried.
-        continue;
+      if (item.status === 'failed' && options.forceRetryFailed) {
+        if (item.error_kind === 'business') {
+          // Business rule errors (e.g., SLOT_TAKEN) must not be blindly retried.
+          continue;
+        }
+        // Reset attempts budget when user explicitly retries a network-failed item.
+        item.attempts = 0;
       }
       if (
         !options.forceRetryFailed &&
@@ -220,17 +224,27 @@ export class OfflineSyncManager {
         } else {
           item.status = 'pending';
           const delayMs = computeBackoffMs(item.attempts);
-          item.next_retry_at = new Date(now.getTime() + delayMs).toISOString();
+          const baseTime = options.now ? options.now.getTime() : Date.now();
+          item.next_retry_at = new Date(baseTime + delayMs).toISOString();
           summary.deferred++;
         }
       }
     }
 
-    // Re-read latest queue before saving so items enqueued concurrently during execution are never overwritten.
+    // Re-read latest queue before saving so items enqueued concurrently during execution are never overwritten,
+    // and avoid resurrecting storage keys if clearUserData() cleared the user's queue on logout.
     const latestQueue = await this.getQueue(userId);
+    if (latestQueue.length === 0) return summary;
     const updatedById = new Map(queue.map((it) => [it.id, it]));
     const mergedQueue = latestQueue.map((it) => updatedById.get(it.id) ?? it);
-    await this.saveQueue(userId, mergedQueue);
+    // Keep all non-synced items + at most the 50 most recent synced items to prevent unbounded growth.
+    let syncedKept = 0;
+    const prunedQueue = mergedQueue.filter((it) => {
+      if (it.status !== 'synced') return true;
+      syncedKept++;
+      return syncedKept <= 50;
+    });
+    await this.saveQueue(userId, prunedQueue);
     return summary;
   }
 

@@ -1,8 +1,10 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useMemo } from 'react';
-import { Linking, Pressable, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { fmtVND } from '@/core/utils/format';
+import { useBranches } from '@/features/branches/hooks/use-branches';
+import { usePublishedIndoorMap } from '@/features/indoor/hooks/use-indoor';
 import { useDoctor, useDoctorsAvailability } from '@/features/patient/hooks/use-patient';
 import { Radius, Spacing, statusPalette } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
@@ -11,12 +13,11 @@ import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
 import { Chip } from '@/shared/ui/chip';
 import { ErrorState, Notice, SkeletonList } from '@/shared/ui/feedback';
-import { Icon } from '@/shared/ui/icon';
 import { InfoBox, InfoRow } from '@/shared/ui/misc';
 import { Screen } from '@/shared/ui/screen';
 import { ThemedText } from '@/shared/ui/themed-text';
 
-/** Doctor detail (web: modal on /client/doctors — a full screen on mobile). */
+/** Doctor detail for patients: shows published branch/building/floor/room & indoor map navigation (no private contact info). */
 export default function DoctorDetailScreen() {
   const theme = useTheme();
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -24,6 +25,9 @@ export default function DoctorDetailScreen() {
   const doctorIds = useMemo(() => (id ? [id] : []), [id]);
   const availabilityMap = useDoctorsAvailability(doctorIds);
   const availability = id ? availabilityMap.data?.[id] : undefined;
+  const { data: branches } = useBranches();
+  const branchId = data?.doctor.branch_id ?? '';
+  const { data: publishedBundle } = usePublishedIndoorMap(branchId || undefined);
 
   if (loading && !data) {
     return (
@@ -41,6 +45,27 @@ export default function DoctorDetailScreen() {
   }
 
   const { doctor, profile, specialty } = data;
+  const branch = (branches ?? []).find((b) => b.id === doctor.branch_id);
+  const roomObj = publishedBundle
+    ? (doctor.room_object_id
+        ? publishedBundle.objects.find((o) => o.id === doctor.room_object_id && o.is_active && o.is_visible)
+        : undefined) ??
+      publishedBundle.objects.find(
+        (o) =>
+          o.is_active &&
+          o.is_visible &&
+          (o.object_type === 'room' || o.object_type === 'doctor_office') &&
+          (o.doctor_ids.includes(doctor.id) ||
+            (doctor.room.trim() !== '' && o.code.trim().toLowerCase() === doctor.room.trim().toLowerCase())),
+      )
+    : undefined;
+  const building = roomObj
+    ? publishedBundle?.buildings.find((b) => b.id === roomObj.building_id)
+    : publishedBundle?.buildings.find((b) => b.id === doctor.building_id);
+  const floor = roomObj
+    ? publishedBundle?.floors.find((f) => f.id === roomObj.floor_id)
+    : publishedBundle?.floors.find((f) => f.id === doctor.floor_id);
+
   const availConfig = availability
     ? availability.status === 'today'
       ? { tone: 'success' as const, label: `Còn ${availability.todayCount} khung giờ hôm nay` }
@@ -69,19 +94,6 @@ export default function DoctorDetailScreen() {
               </View>
             ) : null}
           </View>
-          {profile.phone ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Gọi ${profile.phone}`}
-              onPress={() => Linking.openURL('tel:' + profile.phone)}
-              hitSlop={8}
-              style={styles.phoneRow}>
-              <Icon name="call-outline" size={15} color="primary" />
-              <ThemedText type="link" selectable>
-                {profile.phone}
-              </ThemedText>
-            </Pressable>
-          ) : null}
         </View>
       </Card>
 
@@ -104,11 +116,38 @@ export default function DoctorDetailScreen() {
         </View>
       </View>
 
-      {doctor.room ? (
+      <Card style={styles.bioCard}>
+        <ThemedText type="heading">Địa điểm làm việc đã công bố</ThemedText>
         <InfoBox>
-          <InfoRow icon="location-outline" label="Phòng làm việc" value={doctor.room} />
+          <View style={styles.locationList}>
+            <InfoRow icon="business-outline" label="Chi nhánh" value={branch?.name ?? 'Chưa cập nhật'} />
+            {branch?.address ? <InfoRow icon="map-outline" label="Địa chỉ" value={branch.address} /> : null}
+            <InfoRow icon="layers-outline" label="Tòa nhà / Tầng" value={[building?.name, floor?.name].filter(Boolean).join(' · ') || 'Chưa gắn trên sơ đồ'} />
+            <InfoRow
+              icon="location-outline"
+              label="Phòng khám"
+              value={roomObj ? `${roomObj.code} · ${roomObj.name}` : doctor.room || 'Chưa phân công phòng'}
+            />
+          </View>
         </InfoBox>
-      ) : null}
+        {branch ? (
+          <Button
+            title="Xem trên bản đồ & Chỉ đường nội viện"
+            icon="navigate-outline"
+            variant="secondary"
+            fullWidth
+            onPress={() =>
+              router.push({
+                pathname: '/client/indoor-nav',
+                params: {
+                  branchId: branch.id,
+                  ...(roomObj ? { roomId: roomObj.id } : {}),
+                },
+              })
+            }
+          />
+        ) : null}
+      </Card>
 
       <Card style={styles.bioCard}>
         <ThemedText type="heading">Tiểu sử & chuyên môn</ThemedText>
@@ -146,7 +185,6 @@ const styles = StyleSheet.create({
   },
   availDot: { width: 6, height: 6, borderRadius: 3 },
   availText: { fontWeight: '600' },
-  phoneRow: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingVertical: 2 },
   stats: { flexDirection: 'row', gap: Spacing.md },
   stat: {
     flex: 1,
@@ -158,4 +196,5 @@ const styles = StyleSheet.create({
   },
   tabular: { fontVariant: ['tabular-nums'] },
   bioCard: { gap: Spacing.sm },
+  locationList: { gap: Spacing.xs + 2 },
 });

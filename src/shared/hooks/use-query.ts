@@ -30,7 +30,7 @@ export function useQuery<T>(key: string | null, fetcher: () => Promise<T>): Quer
     fetcherRef
       .current()
       .then((data) => active && setResult({ key, data, error: null }))
-      .catch((error: unknown) => active && setResult({ key, error }))
+      .catch((error: unknown) => active && setResult((previous) => ({ key, data: previous.key === key ? previous.data : undefined, error })))
       .finally(() => active && setReloading(false));
     return () => {
       active = false;

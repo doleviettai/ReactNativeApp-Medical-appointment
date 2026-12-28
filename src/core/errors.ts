@@ -64,6 +64,10 @@ export type AppErrorCode =
   | 'SERVICES_OPEN'
   /** The patient reported a transfer that nobody has checked yet. */
   | 'TRANSFER_PENDING'
+  /** SePay's API cannot be asked for transfers: not connected yet, or its token is missing or wrong. */
+  | 'BANK_SYNC_OFF'
+  /** SePay's API or the server gave no usable answer. */
+  | 'BANK_SYNC_FAILED'
   /** Operation cannot be completed while offline (requires server verification). */
   | 'OFFLINE_NOT_ALLOWED'
   /** Duplicate request suppressed by idempotency key. */
@@ -76,6 +80,8 @@ export type AppErrorCode =
   | 'INDOOR_VERSION_LOCKED'
   /** Indoor map failed pre-publish validation. */
   | 'INDOOR_MAP_INVALID'
+  /** Database schema or RPC migration is missing on the connected Supabase project. */
+  | 'SCHEMA_OUTDATED'
   /** Network failure (retryable). */
   | 'NETWORK_ERROR'
   | 'UNKNOWN';

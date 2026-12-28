@@ -11,6 +11,7 @@ import type {
   IndoorRouteCriteria,
   ResolvedIndoorPosition,
 } from '@/core/domain/indoor-types';
+import type { VerifiedQrDoctorInfo, VerifiedQrLocationInfo } from '@/core/domain/types';
 import { fmtDate, fmtDateTime, timeLabel } from '@/core/utils/format';
 import { useBranches } from '@/features/branches/hooks/use-branches';
 import {
@@ -18,10 +19,12 @@ import {
   useCalculateIndoorRoute,
   useIndoorRoomSearch,
   usePublishedIndoorMap,
-  useResolveIndoorQr,
+  usePublishedMapRoomDoctors,
+  useVerifyLocationQr,
 } from '@/features/indoor/hooks/use-indoor';
 import { FloorPlan2D } from '@/features/indoor/ui/floor-plan-2d';
 import { FloorPlan3D } from '@/features/indoor/ui/floor-plan-3d';
+import { RoomInfoCard } from '@/features/indoor/ui/room-info-card';
 import {
   floorAccentColor,
   INDOOR_CRITERIA_OPTIONS,
@@ -32,6 +35,7 @@ import {
 } from '@/features/indoor/ui/indoor-labels';
 import { usePatientAppointments } from '@/features/patient/hooks/use-patient';
 import { nextAppointment } from '@/features/patient/model/patient-selectors';
+import { ERROR_MESSAGE } from '@/shared/i18n/vi';
 import { INDOOR_GPS_DISCLAIMER } from '@/shared/i18n/location-vi';
 import { useOffline } from '@/shared/offline/offline-context';
 import { getIndoorOfflineSyncedAt } from '@/shared/platform/indoor-sync';
@@ -45,6 +49,7 @@ import { useSession } from '@/shared/session/session';
 import { useTextScale, type TextScale } from '@/shared/theme/text-scale';
 import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
+import { Avatar } from '@/shared/ui/avatar';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
 import { EmptyState, ErrorState, Notice } from '@/shared/ui/feedback';
@@ -99,6 +104,7 @@ export default function PatientIndoorNavScreen() {
     '';
 
   const { data: bundle, loading, error: mapError, reload: reloadMap } = usePublishedIndoorMap(selectedBranchId);
+  const { data: roomDoctorsMap } = usePublishedMapRoomDoctors(selectedBranchId || undefined);
   const mapLoading = loading || (!selectedBranchId && branchesLoading);
 
   // Search & Amenity filter state
@@ -118,6 +124,10 @@ export default function PatientIndoorNavScreen() {
   const [qrInput, setQrInput] = useState('');
   const [qrError, setQrError] = useState<string | null>(null);
   const [showQrPanel, setShowQrPanel] = useState(false);
+  const [scannedDoctor, setScannedDoctor] = useState<{
+    doctor: VerifiedQrDoctorInfo;
+    location: VerifiedQrLocationInfo;
+  } | null>(null);
 
   // Navigation state
   const [criteria, setCriteria] = useState<IndoorRouteCriteria>('shortest');
@@ -133,8 +143,16 @@ export default function PatientIndoorNavScreen() {
   const [viewingBuildingId, setViewingBuildingId] = useState<string>('');
   const [viewingFloorId, setViewingFloorId] = useState<string>('');
   const [inspectedRoom, setInspectedRoom] = useState<IndoorMapObject | null>(null);
+  const [dismissedParamRoom, setDismissedParamRoom] = useState(false);
 
-  const resolveQrMut = useResolveIndoorQr();
+  const paramRoom = useMemo(() => {
+    if (!params.roomId || !bundle) return null;
+    return bundle.objects.find((o) => o.id === params.roomId && o.is_active && o.is_visible) ?? null;
+  }, [params.roomId, bundle]);
+
+  const activeInspectedRoom = inspectedRoom ?? (!dismissedParamRoom ? paramRoom : null);
+
+  const resolveQrMut = useVerifyLocationQr();
   const routeMut = useCalculateIndoorRoute();
 
   const effectiveBuildingId = useMemo(() => {
@@ -142,16 +160,22 @@ export default function PatientIndoorNavScreen() {
     if (viewingBuildingId && bundle.buildings.some((b) => b.id === viewingBuildingId)) {
       return viewingBuildingId;
     }
+    if (paramRoom && bundle.buildings.some((b) => b.id === paramRoom.building_id)) {
+      return paramRoom.building_id;
+    }
     return bundle.buildings[0]?.id ?? '';
-  }, [bundle, viewingBuildingId]);
+  }, [bundle, viewingBuildingId, paramRoom]);
 
   const effectiveFloorId = useMemo(() => {
     if (!bundle) return '';
     if (viewingFloorId && bundle.floors.some((f) => f.id === viewingFloorId)) {
       return viewingFloorId;
     }
+    if (paramRoom && bundle.floors.some((f) => f.id === paramRoom.floor_id)) {
+      return paramRoom.floor_id;
+    }
     return bundle.floors.find((f) => f.building_id === effectiveBuildingId)?.id ?? bundle.floors[0]?.id ?? '';
-  }, [bundle, viewingFloorId, effectiveBuildingId]);
+  }, [bundle, viewingFloorId, effectiveBuildingId, paramRoom]);
 
   useEffect(() => {
     return () => stopVoiceGuidance();
@@ -311,42 +335,94 @@ export default function PatientIndoorNavScreen() {
     }
   };
 
+  const qrVerifying = useRef(false);
   const handleVerifyQr = async (codeToVerify?: string) => {
+    if (qrVerifying.current) return;
     const raw = (codeToVerify ?? qrInput).trim();
     if (!raw) {
-      setQrError('Vui lòng nhập hoặc quét mã QR nội viện.');
+      setQrError('Vui lòng nhập hoặc quét mã QR bệnh viện.');
       return;
     }
     setQrError(null);
-    const res = await resolveQrMut.run(raw, selectedBranchId);
+    qrVerifying.current = true;
+    const res = await resolveQrMut.run(raw, selectedBranchId || undefined);
+    qrVerifying.current = false;
     if (!res.ok) {
-      setQrError('Không thể xác thực mã QR. Vui lòng thử lại.');
+      setQrError(ERROR_MESSAGE[res.code].description ?? ERROR_MESSAGE[res.code].title);
       return;
     }
     if (!res.value.ok) {
       const msg =
         res.value.errorCode === 'WRONG_BRANCH'
-          ? 'Mã QR này thuộc một chi nhánh bệnh viện khác. Vui lòng chọn đúng chi nhánh hoặc quét mã QR tại nơi bạn đang đứng.'
-          : res.value.errorCode === 'QR_OUTDATED_VERSION'
-            ? 'Mã QR này thuộc phiên bản bản đồ cũ đã hết hiệu lực. Vui lòng quét mã QR mới nhất hoặc chọn vị trí thủ công.'
-            : res.value.errorCode === 'INVALID_QR_FORMAT'
-              ? 'Mã QR không hợp lệ hoặc bị sai định dạng xác thực.'
-              : res.value.errorCode === 'QR_INACTIVE'
-                ? 'Mã QR này đã bị vô hiệu hóa.'
-                : 'Không tìm thấy vị trí tương ứng với mã QR này trên bản đồ hiện hành.';
+          ? 'Mã QR này thuộc một chi nhánh bệnh viện khác. Vui lòng chuyển sang đúng chi nhánh hoặc quét mã QR tại nơi bạn đang đứng.'
+          : res.value.errorCode === 'QR_EXPIRED'
+            ? 'Mã QR này đã hết hạn sử dụng. Vui lòng quét mã QR mới nhất hoặc chọn vị trí thủ công.'
+            : res.value.errorCode === 'QR_REVOKED'
+              ? 'Mã QR này đã bị thu hồi và không còn hiệu lực. Vui lòng liên hệ quầy tiếp nhận hoặc chọn vị trí thủ công.'
+              : res.value.errorCode === 'QR_REPLACED'
+                ? 'Mã QR này đã được thay thế bằng phiên bản mới hơn. Vui lòng quét mã QR mới nhất.'
+                : res.value.errorCode === 'ROOM_CLOSED'
+                  ? 'Phòng khám hoặc cơ sở được liên kết với mã QR này hiện đã đóng / tạm ngừng hoạt động.'
+                  : res.value.errorCode === 'MAP_UNPUBLISHED'
+                    ? 'Sơ đồ nội viện của cơ sở này chưa được xuất bản. Vui lòng hỏi quầy tiếp nhận để được hướng dẫn.'
+                    : res.value.errorCode === 'INVALID_QR_FORMAT'
+                      ? 'Mã QR không hợp lệ hoặc sai định dạng xác thực của hệ thống.'
+                      : 'Không tìm thấy mã QR này trong hệ thống.';
       setQrError(msg);
       return;
     }
-    const pos = res.value.position;
-    setPosition(pos);
-    setViewingBuildingId(pos.buildingId);
-    setViewingFloorId(pos.floorId);
-    setShowQrPanel(false);
-    setQrInput(raw);
-    toast({ tone: 'success', title: 'Đã xác định vị trí từ QR', description: pos.label });
-    if (selectedDestRoom) {
-      void computeAndApplyRoute(pos.nodeId, selectedDestRoom, criteria).then(() => showSection('route'));
+
+    const { qr, location, doctor } = res.value;
+    const switchedBranch = Boolean(location.branchId && location.branchId !== selectedBranchId);
+    if (switchedBranch && location.branchId) {
+      setManualBranchId(location.branchId);
+      setSelectedDestRoom(null);
+      setRoute(null);
     }
+
+    if (doctor) {
+      setScannedDoctor({ doctor, location });
+    } else {
+      setScannedDoctor(null);
+    }
+
+    if (location.nodeId && location.buildingId && location.floorId) {
+      const pos: ResolvedIndoorPosition = {
+        source: 'qr_verified',
+        branchId: location.branchId,
+        buildingId: location.buildingId,
+        floorId: location.floorId,
+        nodeId: location.nodeId,
+        label: qr.label,
+        qrId: qr.id,
+        mapVersionId: location.mapVersionId ?? bundle?.version.id ?? '',
+        resolvedAtIso: new Date().toISOString(),
+      };
+      setPosition(pos);
+      setViewingBuildingId(location.buildingId);
+      setViewingFloorId(location.floorId);
+      if (selectedDestRoom && !switchedBranch) {
+        void computeAndApplyRoute(pos.nodeId, selectedDestRoom, criteria).then(() => showSection('route'));
+      }
+    } else if (location.buildingId) {
+      setPosition(null);
+      setRoute(null);
+      setViewingBuildingId(location.buildingId);
+      if (location.floorId) setViewingFloorId(location.floorId);
+    }
+
+    if (!location.nodeId) {
+      setPosition(null);
+      setRoute(null);
+      setQrError('QR đã xác thực cơ sở nhưng chưa có điểm xuất phát. Hãy chọn vị trí cụ thể hoặc quét QR tại phòng / hành lang.');
+    }
+    setShowQrPanel(!location.nodeId);
+    setQrInput(raw);
+    toast({
+      tone: 'success',
+      title: doctor ? `Đã xác thực QR của BS. ${doctor.fullName}` : 'Đã xác thực mã QR định vị',
+      description: [location.roomName, location.floorName, location.buildingName, location.branchName].filter(Boolean).join(' · '),
+    });
   };
 
   const handleStartToRoom = async (room: IndoorMapObject) => {
@@ -601,6 +677,33 @@ export default function PatientIndoorNavScreen() {
                     }}>
                     {POSITION_SOURCE_META[position.source].label}
                   </ThemedText>
+                </View>
+              ) : null}
+
+              {/* Verified Doctor Public Card when scanning a Doctor Room QR */}
+              {scannedDoctor ? (
+                <View style={[styles.subPanel, { backgroundColor: theme.primarySoft, borderColor: theme.primary }]}>
+                  <View style={styles.posRow}>
+                    <Avatar
+                      name={scannedDoctor.doctor.fullName || 'Bác sĩ'}
+                      url={scannedDoctor.doctor.avatarUrl || undefined}
+                      size={48}
+                    />
+                    <View style={styles.flex}>
+                      <ThemedText type="caption" themeColor="primary" style={styles.bold}>
+                        THÔNG TIN BÁC SĨ TỪ MÃ QR XÁC THỰC
+                      </ThemedText>
+                      <ThemedText type="smallBold">BS. {scannedDoctor.doctor.fullName}</ThemedText>
+                      <ThemedText type="caption" themeColor="textSecondary">
+                        Chuyên khoa: {scannedDoctor.doctor.specialtyName || '—'} · Phòng {scannedDoctor.doctor.roomCode}
+                      </ThemedText>
+                      <ThemedText type="caption" themeColor="textSecondary">
+                        {[scannedDoctor.location.floorName, scannedDoctor.location.buildingName, scannedDoctor.location.branchName]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </ThemedText>
+                    </View>
+                  </View>
                 </View>
               ) : null}
 
@@ -1083,29 +1186,20 @@ export default function PatientIndoorNavScreen() {
               />
             ) : null}
 
-            {/* Tapped Room Info Card */}
-            {inspectedRoom && inspectedRoom.object_type !== 'wall' && inspectedRoom.object_type !== 'corridor' ? (
-              <View style={[styles.subPanel, { backgroundColor: theme.surfaceSubtle, borderColor: theme.border }]}>
-                <View style={styles.rowBetween}>
-                  <View style={styles.flex}>
-                    <ThemedText type="smallBold">
-                      {inspectedRoom.name} {inspectedRoom.code ? `(${inspectedRoom.code})` : ''}
-                    </ThemedText>
-                    <ThemedText type="caption" themeColor="textSecondary">
-                      {bundle.buildings.find((b) => b.id === inspectedRoom.building_id)?.name} ·{' '}
-                      {bundle.floors.find((f) => f.id === inspectedRoom.floor_id)?.name}
-                      {inspectedRoom.description ? ` · ${inspectedRoom.description}` : ''}
-                    </ThemedText>
-                  </View>
-                  {inspectedRoom.entry_node_id ? (
-                    <Button
-                      title="Chỉ đường tới đây"
-                      size="sm"
-                      onPress={() => void handleStartToRoom(inspectedRoom)}
-                    />
-                  ) : null}
-                </View>
-              </View>
+            {/* Tapped Room Info Card (shows room + assigned doctors ONLY on tap, no sensitive doctor data) */}
+            {activeInspectedRoom && activeInspectedRoom.object_type !== 'wall' && activeInspectedRoom.object_type !== 'corridor' ? (
+              <RoomInfoCard
+                room={activeInspectedRoom}
+                building={bundle.buildings.find((b) => b.id === activeInspectedRoom.building_id) ?? null}
+                floor={bundle.floors.find((f) => f.id === activeInspectedRoom.floor_id) ?? null}
+                doctors={roomDoctorsMap?.[activeInspectedRoom.id] ?? []}
+                onClose={() => {
+                  setInspectedRoom(null);
+                  setDismissedParamRoom(true);
+                }}
+                onOpenDoctor={(doctorId) => router.push({ pathname: '/client/doctor/[id]', params: { id: doctorId } })}
+                onNavigate={activeInspectedRoom.entry_node_id ? (rm) => void handleStartToRoom(rm) : undefined}
+              />
             ) : null}
 
             {/* Full Step-by-Step Text List (always visible below map, and primary in steps_only mode) */}

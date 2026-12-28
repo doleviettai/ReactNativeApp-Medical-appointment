@@ -269,8 +269,8 @@ export function InAppRouteMap({
   };
 
   const tiles = useMemo(
-    () => (isOnline ? computeVisibleTiles(center, zoom, size.width, size.height, mapStyle) : []),
-    [isOnline, center, zoom, size.width, size.height, mapStyle],
+    () => computeVisibleTiles(center, zoom, size.width, size.height, mapStyle),
+    [center, zoom, size.width, size.height, mapStyle],
   );
 
   const polylineSegments = useMemo(

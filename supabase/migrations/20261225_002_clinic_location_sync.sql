@@ -60,7 +60,7 @@ BEGIN
         is_active = TRUE
         OR EXISTS (
           SELECT 1 FROM public.profiles p
-          WHERE p.id = auth.uid()::text AND p.role = 'admin'
+          WHERE p.id = auth.uid() AND p.role = 'admin'
         )
       );
   END IF;
@@ -74,13 +74,13 @@ BEGIN
       USING (
         EXISTS (
           SELECT 1 FROM public.profiles p
-          WHERE p.id = auth.uid()::text AND p.role = 'admin'
+          WHERE p.id = auth.uid() AND p.role = 'admin'
         )
       )
       WITH CHECK (
         EXISTS (
           SELECT 1 FROM public.profiles p
-          WHERE p.id = auth.uid()::text AND p.role = 'admin'
+          WHERE p.id = auth.uid() AND p.role = 'admin'
         )
       );
   END IF;
@@ -94,13 +94,13 @@ BEGIN
       USING (
         EXISTS (
           SELECT 1 FROM public.profiles p
-          WHERE p.id = auth.uid()::text AND p.role = 'admin'
+          WHERE p.id = auth.uid() AND p.role = 'admin'
         )
       )
       WITH CHECK (
         EXISTS (
           SELECT 1 FROM public.profiles p
-          WHERE p.id = auth.uid()::text AND p.role = 'admin'
+          WHERE p.id = auth.uid() AND p.role = 'admin'
         )
       );
   END IF;

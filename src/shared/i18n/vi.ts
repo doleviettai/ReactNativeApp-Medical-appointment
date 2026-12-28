@@ -232,6 +232,14 @@ export const ERROR_MESSAGE: Record<AppErrorCode, { title: string; description: s
     title: 'Có chuyển khoản đang chờ kiểm tra',
     description: 'Bệnh nhân đã báo chuyển khoản. Hãy kiểm tra ở mục Thu ngân trước khi thu tiền.',
   },
+  BANK_SYNC_OFF: {
+    title: 'Chưa tra cứu được SePay',
+    description: 'Khóa API của SePay chưa được cài hoặc không đúng. Người quản lý hệ thống cần kiểm tra lại.',
+  },
+  BANK_SYNC_FAILED: {
+    title: 'Không lấy được giao dịch từ SePay',
+    description: 'Vui lòng thử lại sau vài phút. Trong lúc chờ, hãy đối chiếu sao kê ngân hàng.',
+  },
   OFFLINE_NOT_ALLOWED: {
     title: 'Cần kết nối Internet',
     description: 'Thao tác này bắt buộc phải được hệ thống máy chủ xác thực trực tuyến.',
@@ -256,9 +264,13 @@ export const ERROR_MESSAGE: Record<AppErrorCode, { title: string; description: s
     title: 'Sơ đồ chưa hợp lệ để xuất bản',
     description: 'Sơ đồ còn lỗi định tuyến hoặc phòng chưa hợp lệ. Hãy kiểm tra danh sách lỗi trước khi xuất bản.',
   },
+  SCHEMA_OUTDATED: {
+    title: 'CSDL Supabase chưa cập nhật đủ bảng/hàm mới',
+    description: 'Cần cập nhật các migration trong supabase/migrations theo thứ tự, gồm migration 011 cho bản đồ, phòng bác sĩ và QR, rồi thử lại.',
+  },
   NETWORK_ERROR: {
     title: 'Mất kết nối mạng',
-    description: 'Không thể kết nối máy chủ. Thao tác sẽ được lưu vào hàng đợi đồng bộ.',
+    description: 'Không thể kết nối máy chủ. Kiểm tra trạng thái lưu và thử lại khi có mạng.',
   },
   UNKNOWN: { title: 'Đã có lỗi xảy ra', description: 'Vui lòng thử lại.' },
 };

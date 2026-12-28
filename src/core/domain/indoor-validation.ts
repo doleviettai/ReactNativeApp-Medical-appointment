@@ -10,6 +10,7 @@
  * 6. Active rooms must have an entry node and be reachable from an entrance.
  * 7. Navigation edges must NOT cut through walls or restricted areas (2D segment-AABB check).
  */
+import { computeRotatedAABB, SOLID_ROOM_OBJECT_TYPES } from './indoor-measurement';
 import {
   OBJECT_TYPES_REQUIRING_ROOM_META,
   type IndoorMapBundle,
@@ -18,6 +19,7 @@ import {
   type IndoorValidationCode,
   type IndoorValidationIssue,
   type IndoorValidationReport,
+  type IndoorValidationSeverity,
 } from './indoor-types';
 
 const EPS = 0.001;
@@ -90,7 +92,7 @@ export function validateIndoorMapBundle(bundle: IndoorMapBundle): IndoorValidati
   const issues: IndoorValidationIssue[] = [];
   let seq = 1;
   const addIssue = (
-    severity: 'error' | 'warning',
+    severity: IndoorValidationSeverity,
     code: IndoorValidationCode,
     detail: string,
     ctx: { floorId?: string | null; buildingId?: string | null; entityId?: string | null } = {},
@@ -106,11 +108,44 @@ export function validateIndoorMapBundle(bundle: IndoorMapBundle): IndoorValidati
     });
   };
 
-  const activeFloors = bundle.floors.filter((f) => f.is_active);
+  const activeBuildings = bundle.buildings.filter((b) => (b.status ? b.status === 'active' : b.is_active));
+  const buildingById = new Map(activeBuildings.map((b) => [b.id, b]));
+  const activeFloors = bundle.floors.filter(
+    (f) => (f.status ? f.status === 'active' : f.is_active) && buildingById.has(f.building_id),
+  );
   const floorById = new Map(activeFloors.map((f) => [f.id, f]));
   const activeNodes = bundle.nodes.filter((n) => n.is_active);
   const nodeById = new Map(activeNodes.map((n) => [n.id, n]));
   const activeObjects = bundle.objects.filter((o) => o.is_active);
+  const minCorridorWidth = bundle.version.min_corridor_width_meters ?? 1.5;
+
+  // Check floors have valid buildings & valid measurement scale
+  for (const fl of bundle.floors) {
+    if (!fl.building_id || !bundle.buildings.some((b) => b.id === fl.building_id && b.branch_id === fl.branch_id)) {
+      addIssue(
+        'error',
+        'FLOOR_MISSING_BUILDING',
+        `Tầng "${fl.name}" không thuộc tòa nhà hợp lệ trong chi nhánh.`,
+        { floorId: fl.id, buildingId: fl.building_id },
+      );
+    }
+    if (fl.pixels_per_meter !== undefined && (!Number.isFinite(fl.pixels_per_meter) || fl.pixels_per_meter <= 0)) {
+      addIssue(
+        'error',
+        'INVALID_SCALE',
+        `Tầng "${fl.name}" có tỷ lệ bản đồ (pixels/m) không hợp lệ.`,
+        { floorId: fl.id, buildingId: fl.building_id },
+      );
+    }
+    if (fl.grid_size_meters !== undefined && (!Number.isFinite(fl.grid_size_meters) || fl.grid_size_meters <= 0)) {
+      addIssue(
+        'error',
+        'INVALID_SCALE',
+        `Tầng "${fl.name}" có kích thước lưới (grid) không hợp lệ.`,
+        { floorId: fl.id, buildingId: fl.building_id },
+      );
+    }
+  }
 
   // 1. Check image-only / empty routing graph
   if (activeNodes.length < 2 || bundle.edges.length === 0) {
@@ -134,22 +169,41 @@ export function validateIndoorMapBundle(bundle: IndoorMapBundle): IndoorValidati
       continue;
     }
 
-    if (
-      !isFiniteNonNeg(obj.x) ||
-      !isFiniteNonNeg(obj.y) ||
-      !isFinitePositive(obj.width) ||
-      !isFinitePositive(obj.height)
-    ) {
-      addIssue('error', 'INVALID_COORDINATES', `Đối tượng "${obj.name || obj.code || obj.id}" có tọa độ hoặc kích thước không hợp lệ.`, {
+    if (!isFinitePositive(obj.width) || !isFinitePositive(obj.height)) {
+      addIssue('error', 'ZERO_DIMENSION', `Đối tượng "${obj.name || obj.code || obj.id}" có kích thước bằng 0 hoặc âm (${obj.width}m × ${obj.height}m).`, {
         floorId: floor.id,
         buildingId: floor.building_id,
         entityId: obj.id,
       });
-    } else if (obj.x + obj.width > floor.width_meters + 0.05 || obj.y + obj.height > floor.height_meters + 0.05) {
+    } else if (!isFiniteNonNeg(obj.x) || !isFiniteNonNeg(obj.y)) {
+      addIssue('error', 'INVALID_COORDINATES', `Đối tượng "${obj.name || obj.code || obj.id}" có tọa độ không hợp lệ.`, {
+        floorId: floor.id,
+        buildingId: floor.building_id,
+        entityId: obj.id,
+      });
+    } else {
+      const aabb = computeRotatedAABB(obj.x, obj.y, obj.width, obj.height, obj.rotation_deg ?? 0);
+      if (
+        aabb.minX < -0.05 ||
+        aabb.minY < -0.05 ||
+        aabb.maxX > floor.width_meters + 0.05 ||
+        aabb.maxY > floor.height_meters + 0.05
+      ) {
+        addIssue(
+          'error',
+          'OUT_OF_FLOOR_BOUNDS',
+          `Đối tượng "${obj.name || obj.code || obj.id}" nằm vượt ra ngoài phạm vi tầng ${floor.name} (${floor.width_meters}m × ${floor.height_meters}m${obj.rotation_deg ? `, góc xoay ${obj.rotation_deg}°` : ''}).`,
+          { floorId: floor.id, buildingId: floor.building_id, entityId: obj.id },
+        );
+      }
+    }
+
+    // Corridor minimum operational width warning (never auto-modifies real dimensions)
+    if (obj.object_type === 'corridor' && Math.min(obj.width, obj.height) < minCorridorWidth) {
       addIssue(
-        'error',
-        'OUT_OF_FLOOR_BOUNDS',
-        `Đối tượng "${obj.name || obj.code || obj.id}" nằm vượt ra ngoài phạm vi tầng ${floor.name} (${floor.width_meters}m × ${floor.height_meters}m).`,
+        'warning',
+        'CORRIDOR_TOO_NARROW',
+        `Hành lang "${obj.name || obj.id}" có bề rộng ${Math.min(obj.width, obj.height)}m nhỏ hơn mức tối thiểu vận hành (${minCorridorWidth}m).`,
         { floorId: floor.id, buildingId: floor.building_id, entityId: obj.id },
       );
     }
@@ -191,6 +245,70 @@ export function validateIndoorMapBundle(bundle: IndoorMapBundle): IndoorValidati
           `Phòng "${obj.name || obj.code}" chưa được gắn điểm định tuyến trước cửa (entry node).`,
           { floorId: floor.id, buildingId: floor.building_id, entityId: obj.id },
         );
+      } else {
+        const entryNode = nodeById.get(obj.entry_node_id)!;
+        const dx = Math.max(obj.x - entryNode.x, 0, entryNode.x - (obj.x + obj.width));
+        const dy = Math.max(obj.y - entryNode.y, 0, entryNode.y - (obj.y + obj.height));
+        const distFromRoom = Math.hypot(dx, dy);
+        if (distFromRoom > 4) {
+          addIssue(
+            'warning',
+            'DOOR_NOT_ADJACENT',
+            `Điểm cửa (entry node) của phòng "${obj.name || obj.code}" cách mép phòng ${Math.round(distFromRoom * 10) / 10}m, nên đặt sát cửa phòng và nối với hành lang.`,
+            { floorId: floor.id, buildingId: floor.building_id, entityId: obj.id },
+          );
+        }
+      }
+    }
+  }
+
+  // 2b. Check abnormal overlap between solid rooms/facilities (and rooms blocking corridors) on the same floor
+  const solidsByFloor = new Map<string, IndoorMapObject[]>();
+  const corridorsByFloor = new Map<string, IndoorMapObject[]>();
+  for (const obj of activeObjects) {
+    if (SOLID_ROOM_OBJECT_TYPES.has(obj.object_type)) {
+      const list = solidsByFloor.get(obj.floor_id) ?? [];
+      list.push(obj);
+      solidsByFloor.set(obj.floor_id, list);
+    } else if (obj.object_type === 'corridor') {
+      const list = corridorsByFloor.get(obj.floor_id) ?? [];
+      list.push(obj);
+      corridorsByFloor.set(obj.floor_id, list);
+    }
+  }
+  for (const [floorId, floorSolids] of solidsByFloor) {
+    for (let i = 0; i < floorSolids.length; i++) {
+      for (let j = i + 1; j < floorSolids.length; j++) {
+        const a = floorSolids[i];
+        const b = floorSolids[j];
+        const aabbA = computeRotatedAABB(a.x, a.y, a.width, a.height, a.rotation_deg ?? 0);
+        const aabbB = computeRotatedAABB(b.x, b.y, b.width, b.height, b.rotation_deg ?? 0);
+        const overlapX = Math.min(aabbA.maxX, aabbB.maxX) - Math.max(aabbA.minX, aabbB.minX);
+        const overlapY = Math.min(aabbA.maxY, aabbB.maxY) - Math.max(aabbA.minY, aabbB.minY);
+        if (overlapX > 0.25 && overlapY > 0.25) {
+          addIssue(
+            'warning',
+            'ROOM_OVERLAP',
+            `Hai đối tượng "${a.name || a.code}" và "${b.name || b.code}" bị chồng lấn nhau (${Math.round(overlapX * 10) / 10}m × ${Math.round(overlapY * 10) / 10}m).`,
+            { floorId, buildingId: a.building_id, entityId: b.id },
+          );
+        }
+      }
+      const corrList = corridorsByFloor.get(floorId) ?? [];
+      const a = floorSolids[i];
+      const aabbA = computeRotatedAABB(a.x, a.y, a.width, a.height, a.rotation_deg ?? 0);
+      for (const corr of corrList) {
+        const aabbC = computeRotatedAABB(corr.x, corr.y, corr.width, corr.height, corr.rotation_deg ?? 0);
+        const overlapX = Math.min(aabbA.maxX, aabbC.maxX) - Math.max(aabbA.minX, aabbC.minX);
+        const overlapY = Math.min(aabbA.maxY, aabbC.maxY) - Math.max(aabbA.minY, aabbC.minY);
+        if (overlapX > 0.25 && overlapY > 0.25) {
+          addIssue(
+            'warning',
+            'ROOM_OVERLAP',
+            `Đối tượng "${a.name || a.code}" đang chắn lên hành lang "${corr.name || 'Hành lang'}" (${Math.round(overlapX * 10) / 10}m × ${Math.round(overlapY * 10) / 10}m).`,
+            { floorId, buildingId: a.building_id, entityId: a.id },
+          );
+        }
       }
     }
   }
@@ -289,11 +407,12 @@ export function validateIndoorMapBundle(bundle: IndoorMapBundle): IndoorValidati
       );
     }
 
-    // Same-floor geometric collision check against walls & restricted areas
+    // Same-floor geometric collision check against walls & restricted areas (using rotated AABB)
     if (a.floor_id === b.floor_id && edge.is_open && !edge.is_restricted) {
       const floorWalls = wallsByFloor.get(a.floor_id) ?? [];
       for (const wall of floorWalls) {
-        if (segmentIntersectsRectInterior(a.x, a.y, b.x, b.y, wall.x, wall.y, wall.width, wall.height)) {
+        const wb = computeRotatedAABB(wall.x, wall.y, wall.width, wall.height, wall.rotation_deg ?? 0);
+        if (segmentIntersectsRectInterior(a.x, a.y, b.x, b.y, wb.minX, wb.minY, wb.maxX - wb.minX, wb.maxY - wb.minY)) {
           addIssue(
             'error',
             'EDGE_CROSSES_WALL',
@@ -306,7 +425,8 @@ export function validateIndoorMapBundle(bundle: IndoorMapBundle): IndoorValidati
 
       const floorRestricted = restrictedByFloor.get(a.floor_id) ?? [];
       for (const area of floorRestricted) {
-        if (segmentIntersectsRectInterior(a.x, a.y, b.x, b.y, area.x, area.y, area.width, area.height)) {
+        const ab = computeRotatedAABB(area.x, area.y, area.width, area.height, area.rotation_deg ?? 0);
+        if (segmentIntersectsRectInterior(a.x, a.y, b.x, b.y, ab.minX, ab.minY, ab.maxX - ab.minX, ab.maxY - ab.minY)) {
           addIssue(
             'error',
             'EDGE_CROSSES_RESTRICTED_AREA',
@@ -389,9 +509,9 @@ export function validateIndoorMapBundle(bundle: IndoorMapBundle): IndoorValidati
       }
     }
 
-    // Check every active room is reachable from an entrance
+    // Check every active room / doctor office is reachable from an entrance
     for (const obj of activeObjects) {
-      if (obj.object_type === 'room' && obj.entry_node_id && nodeById.has(obj.entry_node_id)) {
+      if ((obj.object_type === 'room' || obj.object_type === 'doctor_office') && obj.entry_node_id && nodeById.has(obj.entry_node_id)) {
         if (!visited.has(obj.entry_node_id)) {
           addIssue(
             'error',
@@ -404,12 +524,89 @@ export function validateIndoorMapBundle(bundle: IndoorMapBundle): IndoorValidati
     }
   }
 
+  const activeRoomCount = activeObjects.filter((o) => o.object_type === 'room').length;
+  addIssue(
+    'info',
+    'MAP_SUMMARY_INFO',
+    `Tổng quan kiểm tra: ${activeBuildings.length} tòa nhà, ${activeFloors.length} tầng, ${activeRoomCount} phòng hoạt động, ${activeNodes.length} điểm định tuyến, ${bundle.edges.length} đoạn đường.`,
+  );
+
   const errorCount = issues.filter((i) => i.severity === 'error').length;
   const warningCount = issues.filter((i) => i.severity === 'warning').length;
+  const infoCount = issues.filter((i) => i.severity === 'info').length;
   return {
     isValid: errorCount === 0,
     errorCount,
     warningCount,
+    infoCount,
     issues,
+  };
+}
+
+export interface IndoorMapDiffSummary {
+  baseVersionNumber: number;
+  targetVersionNumber: number;
+  addedObjects: { code: string; name: string; objectType: string }[];
+  removedObjects: { code: string; name: string; objectType: string }[];
+  modifiedObjects: { code: string; name: string; changes: string[] }[];
+  nodeDelta: number;
+  edgeDelta: number;
+}
+
+/** Compares two indoor map bundles (e.g. published vs draft, or two versions) by object code/name & geometry. */
+export function compareIndoorMapBundles(
+  base: IndoorMapBundle,
+  target: IndoorMapBundle,
+): IndoorMapDiffSummary {
+  const keyOf = (o: IndoorMapObject) =>
+    `${o.floor_id}:${o.object_type}:${(o.code || o.name || o.id).trim().toLowerCase()}`;
+
+  const baseMap = new Map<string, IndoorMapObject>();
+  for (const o of base.objects) baseMap.set(keyOf(o), o);
+
+  const targetMap = new Map<string, IndoorMapObject>();
+  for (const o of target.objects) targetMap.set(keyOf(o), o);
+
+  const addedObjects: IndoorMapDiffSummary['addedObjects'] = [];
+  const removedObjects: IndoorMapDiffSummary['removedObjects'] = [];
+  const modifiedObjects: IndoorMapDiffSummary['modifiedObjects'] = [];
+
+  for (const [k, obj] of targetMap) {
+    const prev = baseMap.get(k);
+    if (!prev) {
+      addedObjects.push({ code: obj.code, name: obj.name || obj.code, objectType: obj.object_type });
+      continue;
+    }
+    const changes: string[] = [];
+    if (Math.abs(prev.x - obj.x) > 0.05 || Math.abs(prev.y - obj.y) > 0.05) {
+      changes.push(`vị trí (${prev.x},${prev.y}) → (${obj.x},${obj.y})`);
+    }
+    if (Math.abs(prev.width - obj.width) > 0.05 || Math.abs(prev.height - obj.height) > 0.05) {
+      changes.push(`kích thước ${prev.width}×${prev.height}m → ${obj.width}×${obj.height}m`);
+    }
+    if ((prev.rotation_deg ?? 0) !== (obj.rotation_deg ?? 0)) {
+      changes.push(`xoay ${prev.rotation_deg ?? 0}° → ${obj.rotation_deg ?? 0}°`);
+    }
+    if (prev.name !== obj.name) changes.push(`tên "${prev.name}" → "${obj.name}"`);
+    if (prev.is_active !== obj.is_active) changes.push(obj.is_active ? 'kích hoạt lại' : 'tạm ngừng');
+    if (changes.length > 0) {
+      modifiedObjects.push({ code: obj.code, name: obj.name || obj.code, changes });
+    }
+  }
+
+  for (const [k, obj] of baseMap) {
+    if (!targetMap.has(k)) {
+      removedObjects.push({ code: obj.code, name: obj.name || obj.code, objectType: obj.object_type });
+    }
+  }
+
+  return {
+    baseVersionNumber: base.version.version_number,
+    targetVersionNumber: target.version.version_number,
+    addedObjects,
+    removedObjects,
+    modifiedObjects,
+    nodeDelta: target.nodes.length - base.nodes.length,
+    edgeDelta: target.edges.length - base.edges.length,
   };
 }

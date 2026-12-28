@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { FlatList, RefreshControl, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, View } from 'react-native';
 
 import type { DoctorCard } from '@/core/domain/types';
 import { fmtVND } from '@/core/utils/format';
@@ -169,13 +169,16 @@ export default function AdminDoctorsScreen() {
       width: 84,
       align: 'center',
       render: (item) => (
-        <Switch
-          value={item.doctor.is_active}
-          onValueChange={(v) => toggle(item, v)}
-          trackColor={{ false: theme.border, true: theme.primarySoft }}
-          thumbColor={item.doctor.is_active ? theme.primary : theme.textTertiary}
-          accessibilityLabel={`Trạng thái hoạt động của ${item.profile.full_name}`}
-        />
+        <Pressable onPress={(e) => e.stopPropagation?.()}>
+          <Switch
+            value={item.doctor.is_active}
+            disabled={setActive.busy}
+            onValueChange={(v) => toggle(item, v)}
+            trackColor={{ false: theme.border, true: theme.primarySoft }}
+            thumbColor={item.doctor.is_active ? theme.primary : theme.textTertiary}
+            accessibilityLabel={`Trạng thái hoạt động của ${item.profile.full_name}`}
+          />
+        </Pressable>
       ),
     },
   ];
