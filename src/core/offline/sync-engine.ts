@@ -226,8 +226,10 @@ export class OfflineSyncManager {
       }
     }
 
-    // Re-read latest queue before saving so items enqueued concurrently during execution are never overwritten.
+    // Re-read latest queue before saving so items enqueued concurrently during execution are never overwritten,
+    // and avoid resurrecting storage keys if clearUserData() cleared the user's queue on logout.
     const latestQueue = await this.getQueue(userId);
+    if (latestQueue.length === 0) return summary;
     const updatedById = new Map(queue.map((it) => [it.id, it]));
     const mergedQueue = latestQueue.map((it) => updatedById.get(it.id) ?? it);
     await this.saveQueue(userId, mergedQueue);

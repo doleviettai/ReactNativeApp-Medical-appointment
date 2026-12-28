@@ -29,16 +29,19 @@ function ProfessionalForm({ me }: { me: DoctorCard }) {
   const [room, setRoom] = useState(me.doctor.room);
   const [fee, setFee] = useState(String(me.doctor.consultation_fee));
   const [bio, setBio] = useState(me.doctor.bio);
-  const feeValue = Number(fee.replace(/\D/g, ''));
-  const feeError = fee.trim() === '' || !Number.isSafeInteger(feeValue) ? 'Nhập phí khám hợp lệ' : '';
+  const cleanedFee = fee.replace(/[\s.,]/g, '');
+  const feeValue = /^\d+$/.test(cleanedFee) ? Number(cleanedFee) : Number.NaN;
+  const roomError = room.trim().length < 2 ? 'Nhập tên/mã phòng khám (tối thiểu 2 ký tự)' : '';
+  const feeError = !Number.isSafeInteger(feeValue) || feeValue < 1000 ? 'Nhập phí khám hợp lệ (tối thiểu 1.000 ₫)' : '';
 
   return (
     <Screen scroll>
       <Card style={styles.gap}>
         <InfoBox>{`Chuyên khoa: ${me.specialty?.name ?? 'Chưa cập nhật'} · ${me.doctor.years_experience} năm kinh nghiệm. Liên hệ quản trị viên để thay đổi các thông tin này.`}</InfoBox>
-        <TextField label="Phòng khám" value={room} onChangeText={setRoom} maxLength={100} returnKeyType="next" />
+        <TextField label="Phòng khám" required value={room} onChangeText={setRoom} maxLength={100} returnKeyType="next" error={roomError || undefined} />
         <TextField
           label="Phí khám (VND)"
+          required
           keyboardType="number-pad"
           value={fee}
           onChangeText={setFee}
@@ -52,11 +55,11 @@ function ProfessionalForm({ me }: { me: DoctorCard }) {
         <Button
           title="Lưu"
           icon="checkmark"
-          disabled={!!feeError}
+          disabled={!!roomError || !!feeError}
           loading={save.busy}
           style={styles.flex}
           onPress={async () => {
-            const r = await save.run({ room, bio, consultation_fee: feeValue });
+            const r = await save.run({ room: room.trim(), bio: bio.trim(), consultation_fee: feeValue });
             if (!r.ok) return toast({ tone: 'error', ...ERROR_MESSAGE[r.code] });
             toast({ tone: 'success', title: 'Đã cập nhật thông tin chuyên môn' });
             router.back();

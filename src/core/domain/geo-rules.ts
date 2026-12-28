@@ -2,7 +2,15 @@
  * Pure TypeScript geographic, routing, deep-link, and travel reminder rules (R5).
  */
 import { slotInstant } from './appointment-rules';
-import type { Appointment, Branch, TimeSlot } from './types';
+import type {
+  Appointment,
+  Branch,
+  GpsDistanceUnit,
+  GpsRoutingProfile,
+  GpsSettings,
+  GpsVisibilityPolicy,
+  TimeSlot,
+} from './types';
 
 export interface Coordinates {
   latitude: number;
@@ -334,4 +342,85 @@ export function buildTravelReminderPlan(
     title: 'Nhắc giờ di chuyển đến phòng khám',
     body: `Bạn còn ${minutesBeforeAppointment} phút đến giờ khám. Thời gian di chuyển dự kiến khoảng ${safeEta} phút. Hãy chuẩn bị đến phòng khám.`,
   };
+}
+
+// ============================================================================
+// Admin-managed GPS Business Settings & Safe Bounds
+// ============================================================================
+
+export const GPS_SETTINGS_BOUNDS = {
+  searchRadiusKm: { min: 1, max: 200 },
+  accuracyThresholdMeters: { min: 10, max: 500 },
+  updateIntervalSeconds: { min: 2, max: 60 },
+} as const;
+
+export const DEFAULT_GPS_SETTINGS: GpsSettings = {
+  id: 'default',
+  distance_unit: 'km',
+  search_radius_km: 25,
+  accuracy_threshold_meters: 100,
+  update_interval_seconds: 5,
+  visibility_policy: 'active_only',
+  routing_profile: 'driving',
+  updated_by: null,
+  updated_at: '',
+};
+
+const VALID_UNITS: ReadonlySet<GpsDistanceUnit> = new Set(['km', 'm']);
+const VALID_VISIBILITY: ReadonlySet<GpsVisibilityPolicy> = new Set(['always_show', 'active_only', 'on_request']);
+const VALID_PROFILES: ReadonlySet<GpsRoutingProfile> = new Set(['driving', 'walking', 'cycling']);
+
+/** Validates an Admin GPS configuration patch against safe operational bounds. */
+export function validateGpsSettingsPatch(patch: Partial<GpsSettings>): { ok: true } | { ok: false; field: string } {
+  if (patch.distance_unit !== undefined && !VALID_UNITS.has(patch.distance_unit)) {
+    return { ok: false, field: 'distance_unit' };
+  }
+  if (patch.search_radius_km !== undefined) {
+    if (
+      typeof patch.search_radius_km !== 'number' ||
+      !Number.isFinite(patch.search_radius_km) ||
+      patch.search_radius_km < GPS_SETTINGS_BOUNDS.searchRadiusKm.min ||
+      patch.search_radius_km > GPS_SETTINGS_BOUNDS.searchRadiusKm.max
+    ) {
+      return { ok: false, field: 'search_radius_km' };
+    }
+  }
+  if (patch.accuracy_threshold_meters !== undefined) {
+    if (
+      typeof patch.accuracy_threshold_meters !== 'number' ||
+      !Number.isFinite(patch.accuracy_threshold_meters) ||
+      !Number.isInteger(patch.accuracy_threshold_meters) ||
+      patch.accuracy_threshold_meters < GPS_SETTINGS_BOUNDS.accuracyThresholdMeters.min ||
+      patch.accuracy_threshold_meters > GPS_SETTINGS_BOUNDS.accuracyThresholdMeters.max
+    ) {
+      return { ok: false, field: 'accuracy_threshold_meters' };
+    }
+  }
+  if (patch.update_interval_seconds !== undefined) {
+    if (
+      typeof patch.update_interval_seconds !== 'number' ||
+      !Number.isFinite(patch.update_interval_seconds) ||
+      !Number.isInteger(patch.update_interval_seconds) ||
+      patch.update_interval_seconds < GPS_SETTINGS_BOUNDS.updateIntervalSeconds.min ||
+      patch.update_interval_seconds > GPS_SETTINGS_BOUNDS.updateIntervalSeconds.max
+    ) {
+      return { ok: false, field: 'update_interval_seconds' };
+    }
+  }
+  if (patch.visibility_policy !== undefined && !VALID_VISIBILITY.has(patch.visibility_policy)) {
+    return { ok: false, field: 'visibility_policy' };
+  }
+  if (patch.routing_profile !== undefined && !VALID_PROFILES.has(patch.routing_profile)) {
+    return { ok: false, field: 'routing_profile' };
+  }
+  return { ok: true };
+}
+
+/** Formats a distance in km using the Admin-configured unit (`km` or `m`). */
+export function formatDistanceWithUnit(distanceKm: number, unit: GpsDistanceUnit = 'km'): string {
+  if (!Number.isFinite(distanceKm) || distanceKm < 0) return '—';
+  if (unit === 'm' || distanceKm < 1) {
+    return `${Math.round(distanceKm * 1000)} m`;
+  }
+  return `${distanceKm.toFixed(1)} km`;
 }

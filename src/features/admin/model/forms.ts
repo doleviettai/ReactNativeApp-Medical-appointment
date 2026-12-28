@@ -31,6 +31,10 @@ export interface DoctorDraft {
   full_name: string;
   phone: string;
   specialty_id: string;
+  branch_id: string;
+  building_id: string;
+  floor_id: string;
+  room_object_id: string;
   room: string;
   years: string;
   fee: string;
@@ -56,6 +60,10 @@ export const toDoctorInput = (d: DoctorDraft): DoctorInput => ({
   full_name: d.full_name.trim(),
   phone: d.phone.trim(),
   specialty_id: d.specialty_id,
+  branch_id: d.branch_id || undefined,
+  building_id: d.building_id || null,
+  floor_id: d.floor_id || null,
+  room_object_id: d.room_object_id || null,
   room: d.room.trim(),
   years_experience: Number(d.years),
   consultation_fee: parseMoney(d.fee),

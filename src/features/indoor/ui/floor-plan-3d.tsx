@@ -52,6 +52,8 @@ export function FloorPlan3D({
   const [yawDeg, setYawDeg] = useState(-32);
   const [pitchDeg, setPitchDeg] = useState(52);
   const [zoom, setZoom] = useState(1);
+  const [explodeFactor, setExplodeFactor] = useState(1);
+  const [camOffset, setCamOffset] = useState({ x: 0, y: 0 });
   const [hiddenFloorIds, setHiddenFloorIds] = useState<string[]>([]);
   const dragRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
 
@@ -92,10 +94,17 @@ export function FloorPlan3D({
     const sinP = Math.sin(pitch);
 
     const floorCount = Math.max(1, buildingFloors.length);
-    const baseScale = Math.min(viewport.width / (maxW * 1.45), (viewport.height - 60) / (maxH * 1.3 + floorCount * 9)) * zoom;
-    const cx = viewport.width / 2;
-    const cy = viewport.height * 0.62 + (floorCount - 1) * 14;
-    const floorElevationMeters = 10.5;
+    const avgCeiling =
+      buildingFloors.reduce((acc, f) => acc + (f.ceiling_height_meters && f.ceiling_height_meters > 0 ? f.ceiling_height_meters : 3.5), 0) /
+      floorCount;
+    const floorElevationMeters = Math.max(8, avgCeiling * 3) * explodeFactor;
+    const baseScale =
+      Math.min(
+        viewport.width / (maxW * 1.45),
+        (viewport.height - 60) / (maxH * 1.3 + floorCount * (floorElevationMeters * 0.85)),
+      ) * zoom;
+    const cx = viewport.width / 2 + camOffset.x;
+    const cy = viewport.height * 0.62 + (floorCount - 1) * 14 * explodeFactor + camOffset.y;
 
     return (mx: number, my: number, floorIdx: number) => {
       const lx = mx - maxW / 2;
@@ -108,7 +117,7 @@ export function FloorPlan3D({
       const sy = cy + ry * cosP * baseScale - lz * sinP * baseScale;
       return { x: sx, y: sy, scale: baseScale };
     };
-  }, [yawDeg, pitchDeg, zoom, viewport.width, viewport.height, maxW, maxH, buildingFloors.length]);
+  }, [yawDeg, pitchDeg, zoom, explodeFactor, camOffset.x, camOffset.y, viewport.width, viewport.height, maxW, maxH, buildingFloors]);
 
   const handleLayout = (e: LayoutChangeEvent) => {
     const { width, height: h } = e.nativeEvent.layout;
@@ -411,11 +420,40 @@ export function FloorPlan3D({
           </Pressable>
           <Pressable
             accessibilityRole="button"
+            accessibilityLabel="Tách tầng 3D"
+            onPress={() => setExplodeFactor((e) => (e >= 1.8 ? 1 : Math.round((e + 0.4) * 10) / 10))}
+            style={[
+              styles.ctrlBtn,
+              {
+                backgroundColor: explodeFactor > 1 ? theme.primary : theme.surface,
+                borderColor: explodeFactor > 1 ? theme.primary : theme.border,
+              },
+            ]}>
+            <Icon name="layers-outline" size={17} rawColor={explodeFactor > 1 ? '#FFFFFF' : theme.text} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Dịch camera lên"
+            onPress={() => setCamOffset((c) => ({ ...c, y: c.y - 24 }))}
+            style={[styles.ctrlBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <Icon name="chevron-up" size={17} color="text" />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Dịch camera xuống"
+            onPress={() => setCamOffset((c) => ({ ...c, y: c.y + 24 }))}
+            style={[styles.ctrlBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <Icon name="chevron-down" size={17} color="text" />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
             accessibilityLabel="Đặt lại góc nhìn 3D"
             onPress={() => {
               setYawDeg(-32);
               setPitchDeg(52);
               setZoom(1);
+              setExplodeFactor(1);
+              setCamOffset({ x: 0, y: 0 });
             }}
             style={[styles.ctrlBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <Icon name="refresh-outline" size={17} color="text" />
@@ -425,7 +463,7 @@ export function FloorPlan3D({
 
       <View style={[styles.hintBar, { backgroundColor: theme.surface, borderTopColor: theme.borderSubtle }]}>
         <ThemedText type="caption" themeColor="textSecondary">
-          Kéo ngang/dọc để xoay góc nhìn 3D · Chạm vào bất kỳ phòng nào để xem chính xác tòa nhà và tầng.
+          Kéo ngang/dọc để xoay 3D · Dùng nút Tách tầng ({explodeFactor.toFixed(1)}×) & Camera để quan sát chi tiết · Dùng chung dữ liệu tọa độ 2D{bundle.version.title.includes('MẪU') ? ' (Chiều cao trần mặc định 3.5m — cấu hình mẫu)' : ''}.
         </ThemedText>
       </View>
     </View>

@@ -1045,6 +1045,7 @@ declare doc uuid := public.app_require_doctor(); a public.appointments; rx publi
 begin
   select * into a from public.appointments where id=p_appointment_id and doctor_id=doc;
   if not found then perform public.app_fail('NOT_FOUND'); end if;
+  if a.status not in ('confirmed','completed') then perform public.app_fail('ACTION_NOT_ALLOWED'); end if;
   insert into public.prescriptions(appointment_id,patient_id,doctor_id,diagnosis,instructions)
   values (a.id,a.patient_id,doc,coalesce(trim(p_diagnosis),''),coalesce(trim(p_instructions),'')) returning * into rx;
   n := public.app_insert_rx_items(rx,p_items);
@@ -1078,6 +1079,7 @@ declare doc uuid := public.app_require_doctor(); a public.appointments; result b
 begin
   select * into a from public.appointments where id=p_appointment_id and doctor_id=doc;
   if not found then perform public.app_fail('NOT_FOUND'); end if;
+  if a.status not in ('confirmed','completed') then perform public.app_fail('ACTION_NOT_ALLOWED'); end if;
   if p_date is null or p_date < (now() at time zone 'Asia/Ho_Chi_Minh')::date then perform public.app_fail('VALIDATION'); end if;
   insert into public.follow_ups(appointment_id,patient_id,doctor_id,specialty_id,recommended_date,reminder_date,reason)
   select a.id,a.patient_id,doc,d.specialty_id,p_date,p_date-3,coalesce(nullif(trim(p_reason),''),'Tái khám theo chỉ định của bác sĩ.')
@@ -1149,7 +1151,7 @@ begin
       if i.strategy is null or i.strategy not in ('reassign_doctor','change_slot','notify_patient_reselect','manual_handling') then perform public.app_fail('VALIDATION'); end if;
       select * into a from public.appointments where id=i."appointmentId" for update;
       if not found then perform public.app_fail('NOT_FOUND'); end if;
-      if a.status not in ('pending','confirmed') or a.checked_in_at is not null or a.started_at is not null then perform public.app_fail('ACTION_NOT_ALLOWED'); end if;
+      if a.status not in ('pending','confirmed') or a.checked_in_at is not null or a.started_at is not null or a.hold_expires_at is not null then perform public.app_fail('ACTION_NOT_ALLOWED'); end if;
       select * into cur from public.time_slots where id=a.slot_id;
       if cur.absence_id is distinct from ab.id then perform public.app_fail('STATE_CHANGED'); end if;
 
@@ -2227,7 +2229,7 @@ end $$;
 -- Mã QR không có trên bản đồ hiện hành: có phải là bảng QR của bản đồ cũ không? (người dùng không đọc được bản cũ)
 create or replace function public.app_indoor_qr_is_old(p_code text) returns boolean
 language sql stable security definer set search_path='' as $$
-  select exists (select 1 from public.indoor_qr_locations q join public.indoor_map_versions v on v.id=q.map_version_id where q.qr_code=p_code and v.status='archived');
+  select public.has_required_aal() and exists (select 1 from public.indoor_qr_locations q join public.indoor_map_versions v on v.id=q.map_version_id where q.qr_code=p_code and v.status='archived');
 $$;
 
 -- ---------------------------------------------------------------------
@@ -2295,11 +2297,11 @@ begin
   drop policy if exists "avatars: own insert" on storage.objects;
   drop policy if exists "avatars: own delete" on storage.objects;
   create policy "avatars: own read" on storage.objects for select to authenticated
-    using (bucket_id='avatars' and (storage.foldername(name))[1]=(select auth.uid())::text);
+    using (public.has_required_aal() and bucket_id='avatars' and (storage.foldername(name))[1]=(select auth.uid())::text);
   create policy "avatars: own insert" on storage.objects for insert to authenticated
-    with check (bucket_id='avatars' and (storage.foldername(name))[1]=(select auth.uid())::text);
+    with check (public.has_required_aal() and bucket_id='avatars' and (storage.foldername(name))[1]=(select auth.uid())::text);
   create policy "avatars: own delete" on storage.objects for delete to authenticated
-    using (bucket_id='avatars' and (storage.foldername(name))[1]=(select auth.uid())::text);
+    using (public.has_required_aal() and bucket_id='avatars' and (storage.foldername(name))[1]=(select auth.uid())::text);
 end $$;
 
 notify pgrst, 'reload schema';

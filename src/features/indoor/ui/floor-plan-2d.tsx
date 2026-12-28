@@ -1,5 +1,5 @@
 import { Image } from 'expo-image';
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -8,6 +8,10 @@ import {
   type LayoutChangeEvent,
 } from 'react-native';
 
+import {
+  snapToGrid,
+  snapToNearbyObjects,
+} from '@/core/domain/indoor-measurement';
 import type {
   IndoorFloor,
   IndoorMapObject,
@@ -39,12 +43,27 @@ export interface FloorPlan2DProps {
   /** Admin editor mode enables node/edge visualization, selection, and tap-to-place. */
   editorMode?: boolean;
   selectedObjectId?: string | null;
+  selectedObjectIds?: ReadonlySet<string>;
   selectedNodeId?: string | null;
   selectedEdgeId?: string | null;
   connectFromNodeId?: string | null;
+  /** Grid & measurement display options */
+  gridSizeMeters?: number;
+  showGrid?: boolean;
+  showRuler?: boolean;
+  snapEnabled?: boolean;
+  snapObjectsEnabled?: boolean;
+  /** Allow direct dragging of objects & nodes on the canvas (true in select mode). */
+  dragEnabled?: boolean;
+  /** 2-point blueprint calibration mode */
+  calibrationMode?: boolean;
+  calibrationPoints?: readonly { xPx: number; yPx: number }[];
+  onCalibrationTap?: (xPx: number, yPx: number) => void;
   onSelectObject?: (obj: IndoorMapObject) => void;
   onSelectNode?: (node: IndoorNavNode) => void;
   onSelectEdge?: (edge: IndoorNavEdge) => void;
+  onMoveObject?: (obj: IndoorMapObject, nextX: number, nextY: number) => void;
+  onMoveNode?: (node: IndoorNavNode, nextX: number, nextY: number) => void;
   onCanvasTap?: (xMeters: number, yMeters: number) => void;
   height?: number;
 }
@@ -70,20 +89,46 @@ export function FloorPlan2D({
   destinationRoomId = null,
   editorMode = false,
   selectedObjectId = null,
+  selectedObjectIds,
   selectedNodeId = null,
   selectedEdgeId = null,
   connectFromNodeId = null,
+  gridSizeMeters,
+  showGrid = true,
+  showRuler = false,
+  snapEnabled = true,
+  snapObjectsEnabled = true,
+  dragEnabled = false,
+  calibrationMode = false,
+  calibrationPoints = [],
+  onCalibrationTap,
   onSelectObject,
   onSelectNode,
   onSelectEdge,
+  onMoveObject,
+  onMoveNode,
   onCanvasTap,
   height = 360,
 }: FloorPlan2DProps) {
   const theme = useTheme();
+  const canvasRef = useRef<ComponentRef<typeof View> | null>(null);
+  const canvasOriginRef = useRef<{ x: number; y: number } | null>(null);
   const [viewport, setViewport] = useState({ width: 340, height });
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const dragRef = useRef<{ startX: number; startY: number; panX: number; panY: number; moved: boolean } | null>(null);
+  const itemDragRef = useRef<{
+    kind: 'object' | 'node';
+    id: string;
+    startPageX: number;
+    startPageY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+    obj?: IndoorMapObject;
+    node?: IndoorNavNode;
+  } | null>(null);
+  const [dragPreview, setDragPreview] = useState<{ kind: 'object' | 'node'; id: string; x: number; y: number } | null>(null);
 
   const floorObjects = useMemo(
     () => objects.filter((o) => o.floor_id === floor.id && (editorMode || (o.is_active && o.is_visible))),
@@ -169,12 +214,22 @@ export function FloorPlan2D({
   const currentNode = currentNodeId ? nodeById.get(currentNodeId) ?? null : null;
   const destNode = route ? nodeById.get(route.destinationNodeId) ?? null : null;
 
+  const measureCanvasOrigin = () => {
+    canvasRef.current?.measureInWindow((x: number, y: number) => {
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        canvasOriginRef.current = { x, y };
+      }
+    });
+  };
+
   const handleLayout = (e: LayoutChangeEvent) => {
     const { width, height: h } = e.nativeEvent.layout;
     if (width > 0 && h > 0) setViewport({ width, height: h });
+    measureCanvasOrigin();
   };
 
   const handleResponderGrant = (e: GestureResponderEvent) => {
+    measureCanvasOrigin();
     const { pageX, pageY } = e.nativeEvent;
     dragRef.current = { startX: pageX, startY: pageY, panX: pan.x, panY: pan.y, moved: false };
   };
@@ -194,15 +249,54 @@ export function FloorPlan2D({
     const d = dragRef.current;
     dragRef.current = null;
     if (!d || d.moved) return;
+
+    // Compute canvas-relative coordinates via pageX/pageY + measured canvas origin
+    // so tapping is NEVER offset by zoom, pan, or child event targets on web/native.
+    const origin = canvasOriginRef.current;
+    const canvasX = origin ? e.nativeEvent.pageX - origin.x : e.nativeEvent.locationX;
+    const canvasY = origin ? e.nativeEvent.pageY - origin.y : e.nativeEvent.locationY;
+
+    if (calibrationMode && onCalibrationTap) {
+      const localX = Math.round((canvasX - offsetX) * 10) / 10;
+      const localY = Math.round((canvasY - offsetY) * 10) / 10;
+      onCalibrationTap(localX, localY);
+      return;
+    }
     if (editorMode && onCanvasTap) {
-      const localX = e.nativeEvent.locationX;
-      const localY = e.nativeEvent.locationY;
-      const mx = Math.round(((localX - offsetX) / pxPerMeter) * 2) / 2;
-      const my = Math.round(((localY - offsetY) / pxPerMeter) * 2) / 2;
+      const step = snapEnabled ? Math.max(0.25, gridSizeMeters ?? floor.grid_size_meters ?? 0.5) : 0.1;
+      const rawX = (canvasX - offsetX) / pxPerMeter;
+      const rawY = (canvasY - offsetY) / pxPerMeter;
+      const mx = Math.round(Math.round(rawX / step) * step * 100) / 100;
+      const my = Math.round(Math.round(rawY / step) * step * 100) / 100;
       if (mx >= 0 && mx <= floor.width_meters && my >= 0 && my <= floor.height_meters) {
         onCanvasTap(mx, my);
       }
     }
+  };
+
+  const computeDraggedObjectCoords = (obj: IndoorMapObject, dxPx: number, dyPx: number) => {
+    const step = Math.max(0.25, gridSizeMeters ?? floor.grid_size_meters ?? 0.5);
+    let nx = obj.x + dxPx / pxPerMeter;
+    let ny = obj.y + dyPx / pxPerMeter;
+    nx = snapToGrid(nx, step, snapEnabled);
+    ny = snapToGrid(ny, step, snapEnabled);
+    if (snapObjectsEnabled) {
+      const snapped = snapToNearbyObjects(nx, ny, obj.width, obj.height, floorObjects, obj.id, 0.35);
+      nx = snapped.x;
+      ny = snapped.y;
+    }
+    nx = Math.max(0, Math.min(floor.width_meters - obj.width, nx));
+    ny = Math.max(0, Math.min(floor.height_meters - obj.height, ny));
+    return { x: Math.round(nx * 100) / 100, y: Math.round(ny * 100) / 100 };
+  };
+
+  const computeDraggedNodeCoords = (node: IndoorNavNode, dxPx: number, dyPx: number) => {
+    const step = Math.max(0.25, gridSizeMeters ?? floor.grid_size_meters ?? 0.5);
+    let nx = snapToGrid(node.x + dxPx / pxPerMeter, step, snapEnabled);
+    let ny = snapToGrid(node.y + dyPx / pxPerMeter, step, snapEnabled);
+    nx = Math.max(0, Math.min(floor.width_meters, nx));
+    ny = Math.max(0, Math.min(floor.height_meters, ny));
+    return { x: Math.round(nx * 100) / 100, y: Math.round(ny * 100) / 100 };
   };
 
   const handleRecenter = () => {
@@ -228,10 +322,10 @@ export function FloorPlan2D({
 
   const accent = floorAccentColor(floor.floor_number);
 
-  // Layer order: corridors first, then rooms/amenities, then walls/restricted
+  // Layer order: corridors/outdoor walkways first, then rooms/amenities, then walls/restricted
   const sortedObjects = useMemo(() => {
     const order = (t: IndoorMapObject['object_type']) =>
-      t === 'corridor' ? 0 : t === 'waiting_area' ? 1 : t === 'wall' ? 3 : 2;
+      t === 'corridor' || t === 'outdoor_walkway' ? 0 : t === 'waiting_area' ? 1 : t === 'wall' ? 3 : 2;
     return [...floorObjects].sort((a, b) => order(a.object_type) - order(b.object_type));
   }, [floorObjects]);
 
@@ -239,6 +333,7 @@ export function FloorPlan2D({
     <View style={[styles.wrapper, { height, borderColor: theme.border, backgroundColor: theme.surfaceSubtle }]}>
       {/* Interactive Pan/Zoom Canvas */}
       <View
+        ref={canvasRef}
         style={styles.canvas}
         onLayout={handleLayout}
         onStartShouldSetResponder={() => true}
@@ -274,25 +369,77 @@ export function FloorPlan2D({
             />
           ) : null}
 
-          {/* Subtle Meter Grid (every 5 meters) */}
-          {Array.from({ length: Math.floor(floor.width_meters / 5) + 1 }, (_, i) => i * 5).map((m) => (
+          {/* Configurable Meter Grid */}
+          {showGrid ? (() => {
+            const gStep = Math.max(1, gridSizeMeters ?? floor.grid_size_meters ?? 5);
+            const displayStep = gStep < 2 && floor.width_meters > 30 ? 2 : gStep;
+            return (
+              <>
+                {Array.from({ length: Math.floor(floor.width_meters / displayStep) + 1 }, (_, i) => i * displayStep).map((m) => (
+                  <View
+                    key={`gx-${m}`}
+                    pointerEvents="none"
+                    style={[
+                      styles.gridV,
+                      { left: m * pxPerMeter, backgroundColor: theme.borderSubtle },
+                    ]}
+                  />
+                ))}
+                {Array.from({ length: Math.floor(floor.height_meters / displayStep) + 1 }, (_, i) => i * displayStep).map((m) => (
+                  <View
+                    key={`gy-${m}`}
+                    pointerEvents="none"
+                    style={[
+                      styles.gridH,
+                      { top: m * pxPerMeter, backgroundColor: theme.borderSubtle },
+                    ]}
+                  />
+                ))}
+              </>
+            );
+          })() : null}
+
+          {/* Optional Meter Ruler Labels */}
+          {showRuler ? (
+            <>
+              {Array.from({ length: Math.floor(floor.width_meters / 5) + 1 }, (_, i) => i * 5).map((m) => (
+                <ThemedText
+                  key={`rx-${m}`}
+                  type="caption"
+                  style={{ position: 'absolute', left: m * pxPerMeter + 2, top: 2, fontSize: 8, color: theme.textTertiary }}>
+                  {m}m
+                </ThemedText>
+              ))}
+              {Array.from({ length: Math.floor(floor.height_meters / 5) + 1 }, (_, i) => i * 5).map((m) => (
+                m > 0 ? (
+                  <ThemedText
+                    key={`ry-${m}`}
+                    type="caption"
+                    style={{ position: 'absolute', left: 2, top: m * pxPerMeter + 2, fontSize: 8, color: theme.textTertiary }}>
+                    {m}m
+                  </ThemedText>
+                ) : null
+              ))}
+            </>
+          ) : null}
+
+          {/* 2-Point Calibration Markers */}
+          {calibrationPoints.map((pt, idx) => (
             <View
-              key={`gx-${m}`}
+              key={`cal-${idx}`}
               pointerEvents="none"
-              style={[
-                styles.gridV,
-                { left: m * pxPerMeter, backgroundColor: theme.borderSubtle },
-              ]}
-            />
-          ))}
-          {Array.from({ length: Math.floor(floor.height_meters / 5) + 1 }, (_, i) => i * 5).map((m) => (
-            <View
-              key={`gy-${m}`}
-              pointerEvents="none"
-              style={[
-                styles.gridH,
-                { top: m * pxPerMeter, backgroundColor: theme.borderSubtle },
-              ]}
+              style={{
+                position: 'absolute',
+                left: pt.xPx - 7,
+                top: pt.yPx - 7,
+                width: 14,
+                height: 14,
+                borderRadius: 7,
+                backgroundColor: '#EF4444',
+                borderWidth: 2,
+                borderColor: '#FFFFFF',
+                zIndex: 40,
+              }}
             />
           ))}
 
@@ -300,20 +447,127 @@ export function FloorPlan2D({
           {sortedObjects.map((obj) => {
             const meta = INDOOR_OBJECT_META[obj.object_type];
             const isDest = destinationRoomId === obj.id;
-            const isSelected = selectedObjectId === obj.id;
-            const left = obj.x * pxPerMeter;
-            const top = obj.y * pxPerMeter;
+            const isSelected = selectedObjectId === obj.id || (selectedObjectIds?.has(obj.id) ?? false);
+            const isDraggingThis = dragPreview?.kind === 'object' && dragPreview.id === obj.id;
+            const dispX = isDraggingThis ? dragPreview.x : obj.x;
+            const dispY = isDraggingThis ? dragPreview.y : obj.y;
+            const left = dispX * pxPerMeter;
+            const top = dispY * pxPerMeter;
             const w = Math.max(8, obj.width * pxPerMeter);
             const h = Math.max(6, obj.height * pxPerMeter);
             const isWall = obj.object_type === 'wall';
-            const isCorridor = obj.object_type === 'corridor';
+            const isCorridor = obj.object_type === 'corridor' || obj.object_type === 'outdoor_walkway';
+            const rot = obj.rotation_deg ?? 0;
+            const fillBg = isDest ? '#DBEAFE' : obj.color?.trim() ? obj.color.trim() : meta.fill;
+            const objOpacity = isDraggingThis ? 0.88 : !obj.is_active ? 0.38 : !obj.is_visible ? 0.45 : 1;
+            const canDragObj = editorMode && dragEnabled && !calibrationMode && !obj.is_locked && !!onMoveObject;
+
+            if (canDragObj) {
+              return (
+                <View
+                  key={obj.id}
+                  accessible
+                  accessibilityRole="button"
+                  accessibilityLabel={`${meta.label} ${obj.name || obj.code}`}
+                  onStartShouldSetResponder={() => true}
+                  onMoveShouldSetResponder={() => true}
+                  onResponderTerminationRequest={() => false}
+                  onResponderGrant={(e) => {
+                    e.stopPropagation?.();
+                    itemDragRef.current = {
+                      kind: 'object',
+                      id: obj.id,
+                      startPageX: e.nativeEvent.pageX,
+                      startPageY: e.nativeEvent.pageY,
+                      origX: obj.x,
+                      origY: obj.y,
+                      moved: false,
+                      obj,
+                    };
+                  }}
+                  onResponderMove={(e) => {
+                    e.stopPropagation?.();
+                    const d = itemDragRef.current;
+                    if (!d || d.kind !== 'object' || d.id !== obj.id) return;
+                    const dx = e.nativeEvent.pageX - d.startPageX;
+                    const dy = e.nativeEvent.pageY - d.startPageY;
+                    if (Math.hypot(dx, dy) > 4) d.moved = true;
+                    if (d.moved) {
+                      const next = computeDraggedObjectCoords(obj, dx, dy);
+                      setDragPreview({ kind: 'object', id: obj.id, x: next.x, y: next.y });
+                    }
+                  }}
+                  onResponderRelease={(e) => {
+                    e.stopPropagation?.();
+                    const d = itemDragRef.current;
+                    itemDragRef.current = null;
+                    setDragPreview(null);
+                    if (!d) return;
+                    if (d.moved) {
+                      const dx = e.nativeEvent.pageX - d.startPageX;
+                      const dy = e.nativeEvent.pageY - d.startPageY;
+                      const next = computeDraggedObjectCoords(obj, dx, dy);
+                      if (next.x !== obj.x || next.y !== obj.y) {
+                        onMoveObject(obj, next.x, next.y);
+                      }
+                    } else {
+                      onSelectObject?.(obj);
+                    }
+                  }}
+                  onResponderTerminate={() => {
+                    itemDragRef.current = null;
+                    setDragPreview(null);
+                  }}
+                  style={[
+                    styles.mapObj,
+                    {
+                      left,
+                      top,
+                      width: w,
+                      height: h,
+                      backgroundColor: fillBg,
+                      borderColor: isDraggingThis ? '#0284C7' : isSelected ? '#F59E0B' : isDest ? '#1D4ED8' : meta.border,
+                      borderWidth: isDraggingThis || isSelected || isDest ? 2.5 : isCorridor ? 1 : 1.5,
+                      borderStyle: !obj.is_visible && editorMode ? 'dashed' : 'solid',
+                      opacity: objOpacity,
+                      zIndex: isDraggingThis ? 30 : isSelected ? 10 : undefined,
+                      transform: rot !== 0 ? [{ rotate: `${rot}deg` }] : undefined,
+                    },
+                  ]}>
+                  {!isWall && !isCorridor && w >= 24 && h >= 20 ? (
+                    <View style={styles.objContent} pointerEvents="none">
+                      {w >= 34 && h >= 28 ? (
+                        <Icon name={meta.icon} size={Math.min(14, Math.max(10, h * 0.28))} rawColor={meta.text} />
+                      ) : null}
+                      <ThemedText
+                        type="caption"
+                        numberOfLines={1}
+                        style={[styles.objCode, { color: meta.text, fontSize: Math.max(8, Math.min(11, w / 5.5)) }]}>
+                        {obj.code || meta.shortLabel}
+                      </ThemedText>
+                      {h >= 40 && w >= 48 && obj.name ? (
+                        <ThemedText
+                          type="caption"
+                          numberOfLines={1}
+                          style={[styles.objName, { color: meta.text, fontSize: 8 }]}>
+                          {obj.name}
+                        </ThemedText>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              );
+            }
 
             return (
               <Pressable
                 key={obj.id}
                 accessibilityRole="button"
                 accessibilityLabel={`${meta.label} ${obj.name || obj.code}`}
-                onPress={() => onSelectObject?.(obj)}
+                onPress={(e) => {
+                  e.stopPropagation?.();
+                  onSelectObject?.(obj);
+                }}
                 style={[
                   styles.mapObj,
                   {
@@ -321,12 +575,19 @@ export function FloorPlan2D({
                     top,
                     width: w,
                     height: h,
-                    backgroundColor: isDest ? '#DBEAFE' : meta.fill,
+                    backgroundColor: fillBg,
                     borderColor: isSelected ? '#F59E0B' : isDest ? '#1D4ED8' : meta.border,
                     borderWidth: isSelected || isDest ? 2.5 : isCorridor ? 1 : 1.5,
-                    opacity: obj.is_active ? 1 : 0.45,
+                    borderStyle: !obj.is_visible && editorMode ? 'dashed' : 'solid',
+                    opacity: objOpacity,
+                    transform: rot !== 0 ? [{ rotate: `${rot}deg` }] : undefined,
                   },
                 ]}>
+                {editorMode && obj.is_locked && w >= 18 && h >= 16 ? (
+                  <View pointerEvents="none" style={{ position: 'absolute', top: 2, right: 2 }}>
+                    <Icon name="lock-closed" size={9} rawColor="#92400E" />
+                  </View>
+                ) : null}
                 {!isWall && !isCorridor && w >= 24 && h >= 20 ? (
                   <View style={styles.objContent}>
                     {w >= 34 && h >= 28 ? (
@@ -377,7 +638,10 @@ export function FloorPlan2D({
                 key={edge.id}
                 accessibilityRole="button"
                 accessibilityLabel={`Đoạn đường ${edge.id}`}
-                onPress={() => onSelectEdge?.(edge)}
+                onPress={(e) => {
+                  e.stopPropagation?.();
+                  onSelectEdge?.(edge);
+                }}
                 style={[
                   styles.edgeLine,
                   {
@@ -450,17 +714,95 @@ export function FloorPlan2D({
                         : node.node_type === 'stairs'
                           ? '#EA580C'
                           : '#0284C7';
+                const isDraggingThis = dragPreview?.kind === 'node' && dragPreview.id === node.id;
+                const nx = isDraggingThis ? dragPreview.x : node.x;
+                const ny = isDraggingThis ? dragPreview.y : node.y;
+                const canDragNode = editorMode && dragEnabled && !calibrationMode && !connectFromNodeId && !!onMoveNode;
+                if (canDragNode) {
+                  return (
+                    <View
+                      key={node.id}
+                      accessible
+                      accessibilityRole="button"
+                      accessibilityLabel={`Điểm ${node.label || node.id}`}
+                      onStartShouldSetResponder={() => true}
+                      onMoveShouldSetResponder={() => true}
+                      onResponderTerminationRequest={() => false}
+                      onResponderGrant={(e) => {
+                        e.stopPropagation?.();
+                        itemDragRef.current = {
+                          kind: 'node',
+                          id: node.id,
+                          startPageX: e.nativeEvent.pageX,
+                          startPageY: e.nativeEvent.pageY,
+                          origX: node.x,
+                          origY: node.y,
+                          moved: false,
+                          node,
+                        };
+                      }}
+                      onResponderMove={(e) => {
+                        e.stopPropagation?.();
+                        const d = itemDragRef.current;
+                        if (!d || d.kind !== 'node' || d.id !== node.id) return;
+                        const dx = e.nativeEvent.pageX - d.startPageX;
+                        const dy = e.nativeEvent.pageY - d.startPageY;
+                        if (Math.hypot(dx, dy) > 4) d.moved = true;
+                        if (d.moved) {
+                          const next = computeDraggedNodeCoords(node, dx, dy);
+                          setDragPreview({ kind: 'node', id: node.id, x: next.x, y: next.y });
+                        }
+                      }}
+                      onResponderRelease={(e) => {
+                        e.stopPropagation?.();
+                        const d = itemDragRef.current;
+                        itemDragRef.current = null;
+                        setDragPreview(null);
+                        if (!d) return;
+                        if (d.moved) {
+                          const dx = e.nativeEvent.pageX - d.startPageX;
+                          const dy = e.nativeEvent.pageY - d.startPageY;
+                          const next = computeDraggedNodeCoords(node, dx, dy);
+                          if (next.x !== node.x || next.y !== node.y) {
+                            onMoveNode(node, next.x, next.y);
+                          }
+                        } else {
+                          onSelectNode?.(node);
+                        }
+                      }}
+                      onResponderTerminate={() => {
+                        itemDragRef.current = null;
+                        setDragPreview(null);
+                      }}
+                      style={[
+                        styles.navNode,
+                        {
+                          left: nx * pxPerMeter - 8,
+                          top: ny * pxPerMeter - 8,
+                          backgroundColor: isDraggingThis ? '#0284C7' : bg,
+                          borderColor: hasQr ? '#10B981' : '#FFFFFF',
+                          borderWidth: isDraggingThis || isSelected || hasQr ? 2.5 : 1.5,
+                          zIndex: isDraggingThis ? 35 : 15,
+                        },
+                      ]}>
+                      {hasQr ? <Icon name="qr-code" size={8} rawColor="#FFFFFF" /> : null}
+                    </View>
+                  );
+                }
                 return (
                   <Pressable
                     key={node.id}
                     accessibilityRole="button"
                     accessibilityLabel={`Điểm ${node.label || node.id}`}
-                    onPress={() => onSelectNode?.(node)}
+                    onPress={(e) => {
+                      e.stopPropagation?.();
+                      onSelectNode?.(node);
+                    }}
                     style={[
                       styles.navNode,
                       {
-                        left: node.x * pxPerMeter - 8,
-                        top: node.y * pxPerMeter - 8,
+                        left: nx * pxPerMeter - 8,
+                        top: ny * pxPerMeter - 8,
                         backgroundColor: bg,
                         borderColor: hasQr ? '#10B981' : '#FFFFFF',
                         borderWidth: isSelected || hasQr ? 2.5 : 1.5,
@@ -533,7 +875,7 @@ export function FloorPlan2D({
       {/* Top-Left Floor Badge */}
       <View style={[styles.floorBadge, { backgroundColor: accent }]}>
         <ThemedText type="caption" style={styles.floorBadgeText}>
-          {floor.name} · {floor.width_meters}m × {floor.height_meters}m
+          {floor.name} · {floor.width_meters}m × {floor.height_meters}m · {Math.round(zoom * 100)}% ({Math.round(pxPerMeter)} px/m)
         </ThemedText>
       </View>
 

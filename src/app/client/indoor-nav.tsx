@@ -11,6 +11,7 @@ import type {
   IndoorRouteCriteria,
   ResolvedIndoorPosition,
 } from '@/core/domain/indoor-types';
+import type { VerifiedQrDoctorInfo, VerifiedQrLocationInfo } from '@/core/domain/types';
 import { fmtDate, fmtDateTime, timeLabel } from '@/core/utils/format';
 import { useBranches } from '@/features/branches/hooks/use-branches';
 import {
@@ -18,7 +19,7 @@ import {
   useCalculateIndoorRoute,
   useIndoorRoomSearch,
   usePublishedIndoorMap,
-  useResolveIndoorQr,
+  useVerifyLocationQr,
 } from '@/features/indoor/hooks/use-indoor';
 import { FloorPlan2D } from '@/features/indoor/ui/floor-plan-2d';
 import { FloorPlan3D } from '@/features/indoor/ui/floor-plan-3d';
@@ -45,6 +46,7 @@ import { useSession } from '@/shared/session/session';
 import { useTextScale, type TextScale } from '@/shared/theme/text-scale';
 import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
+import { Avatar } from '@/shared/ui/avatar';
 import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
 import { EmptyState, ErrorState, Notice } from '@/shared/ui/feedback';
@@ -118,6 +120,10 @@ export default function PatientIndoorNavScreen() {
   const [qrInput, setQrInput] = useState('');
   const [qrError, setQrError] = useState<string | null>(null);
   const [showQrPanel, setShowQrPanel] = useState(false);
+  const [scannedDoctor, setScannedDoctor] = useState<{
+    doctor: VerifiedQrDoctorInfo;
+    location: VerifiedQrLocationInfo;
+  } | null>(null);
 
   // Navigation state
   const [criteria, setCriteria] = useState<IndoorRouteCriteria>('shortest');
@@ -134,7 +140,7 @@ export default function PatientIndoorNavScreen() {
   const [viewingFloorId, setViewingFloorId] = useState<string>('');
   const [inspectedRoom, setInspectedRoom] = useState<IndoorMapObject | null>(null);
 
-  const resolveQrMut = useResolveIndoorQr();
+  const resolveQrMut = useVerifyLocationQr();
   const routeMut = useCalculateIndoorRoute();
 
   const effectiveBuildingId = useMemo(() => {
@@ -314,39 +320,77 @@ export default function PatientIndoorNavScreen() {
   const handleVerifyQr = async (codeToVerify?: string) => {
     const raw = (codeToVerify ?? qrInput).trim();
     if (!raw) {
-      setQrError('Vui lòng nhập hoặc quét mã QR nội viện.');
+      setQrError('Vui lòng nhập hoặc quét mã QR bệnh viện.');
       return;
     }
     setQrError(null);
-    const res = await resolveQrMut.run(raw, selectedBranchId);
+    const res = await resolveQrMut.run(raw, selectedBranchId || undefined);
     if (!res.ok) {
-      setQrError('Không thể xác thực mã QR. Vui lòng thử lại.');
+      setQrError('Không thể xác thực mã QR. Vui lòng kiểm tra kết nối mạng và thử lại.');
       return;
     }
     if (!res.value.ok) {
       const msg =
         res.value.errorCode === 'WRONG_BRANCH'
-          ? 'Mã QR này thuộc một chi nhánh bệnh viện khác. Vui lòng chọn đúng chi nhánh hoặc quét mã QR tại nơi bạn đang đứng.'
-          : res.value.errorCode === 'QR_OUTDATED_VERSION'
-            ? 'Mã QR này thuộc phiên bản bản đồ cũ đã hết hiệu lực. Vui lòng quét mã QR mới nhất hoặc chọn vị trí thủ công.'
-            : res.value.errorCode === 'INVALID_QR_FORMAT'
-              ? 'Mã QR không hợp lệ hoặc bị sai định dạng xác thực.'
-              : res.value.errorCode === 'QR_INACTIVE'
-                ? 'Mã QR này đã bị vô hiệu hóa.'
-                : 'Không tìm thấy vị trí tương ứng với mã QR này trên bản đồ hiện hành.';
+          ? 'Mã QR này thuộc một chi nhánh bệnh viện khác. Vui lòng chuyển sang đúng chi nhánh hoặc quét mã QR tại nơi bạn đang đứng.'
+          : res.value.errorCode === 'QR_EXPIRED'
+            ? 'Mã QR này đã hết hạn sử dụng. Vui lòng quét mã QR mới nhất hoặc chọn vị trí thủ công.'
+            : res.value.errorCode === 'QR_REVOKED'
+              ? 'Mã QR này đã bị thu hồi và không còn hiệu lực. Vui lòng liên hệ quầy tiếp nhận hoặc chọn vị trí thủ công.'
+              : res.value.errorCode === 'QR_REPLACED'
+                ? 'Mã QR này đã được thay thế bằng phiên bản mới hơn. Vui lòng quét mã QR mới nhất.'
+                : res.value.errorCode === 'ROOM_CLOSED'
+                  ? 'Phòng khám hoặc cơ sở được liên kết với mã QR này hiện đã đóng / tạm ngừng hoạt động.'
+                  : res.value.errorCode === 'MAP_UNPUBLISHED'
+                    ? 'Sơ đồ nội viện của cơ sở này chưa được xuất bản. Vui lòng hỏi quầy tiếp nhận để được hướng dẫn.'
+                    : res.value.errorCode === 'INVALID_QR_FORMAT'
+                      ? 'Mã QR không hợp lệ hoặc sai định dạng xác thực của hệ thống.'
+                      : 'Không tìm thấy mã QR này trong hệ thống.';
       setQrError(msg);
       return;
     }
-    const pos = res.value.position;
-    setPosition(pos);
-    setViewingBuildingId(pos.buildingId);
-    setViewingFloorId(pos.floorId);
+
+    const { qr, location, doctor } = res.value;
+    if (location.branchId && location.branchId !== selectedBranchId) {
+      setManualBranchId(location.branchId);
+    }
+
+    if (doctor) {
+      setScannedDoctor({ doctor, location });
+    } else {
+      setScannedDoctor(null);
+    }
+
+    if (location.nodeId && location.buildingId && location.floorId) {
+      const pos: ResolvedIndoorPosition = {
+        source: 'qr_verified',
+        branchId: location.branchId,
+        buildingId: location.buildingId,
+        floorId: location.floorId,
+        nodeId: location.nodeId,
+        label: qr.label,
+        qrId: qr.id,
+        mapVersionId: location.mapVersionId ?? bundle?.version.id ?? '',
+        resolvedAtIso: new Date().toISOString(),
+      };
+      setPosition(pos);
+      setViewingBuildingId(location.buildingId);
+      setViewingFloorId(location.floorId);
+      if (selectedDestRoom) {
+        void computeAndApplyRoute(pos.nodeId, selectedDestRoom, criteria).then(() => showSection('route'));
+      }
+    } else if (location.buildingId) {
+      setViewingBuildingId(location.buildingId);
+      if (location.floorId) setViewingFloorId(location.floorId);
+    }
+
     setShowQrPanel(false);
     setQrInput(raw);
-    toast({ tone: 'success', title: 'Đã xác định vị trí từ QR', description: pos.label });
-    if (selectedDestRoom) {
-      void computeAndApplyRoute(pos.nodeId, selectedDestRoom, criteria).then(() => showSection('route'));
-    }
+    toast({
+      tone: 'success',
+      title: doctor ? `Đã xác thực QR của BS. ${doctor.fullName}` : 'Đã xác thực mã QR định vị',
+      description: [location.roomName, location.floorName, location.buildingName, location.branchName].filter(Boolean).join(' · '),
+    });
   };
 
   const handleStartToRoom = async (room: IndoorMapObject) => {
@@ -601,6 +645,33 @@ export default function PatientIndoorNavScreen() {
                     }}>
                     {POSITION_SOURCE_META[position.source].label}
                   </ThemedText>
+                </View>
+              ) : null}
+
+              {/* Verified Doctor Public Card when scanning a Doctor Room QR */}
+              {scannedDoctor ? (
+                <View style={[styles.subPanel, { backgroundColor: theme.primarySoft, borderColor: theme.primary }]}>
+                  <View style={styles.posRow}>
+                    <Avatar
+                      name={scannedDoctor.doctor.fullName || 'Bác sĩ'}
+                      url={scannedDoctor.doctor.avatarUrl || undefined}
+                      size={48}
+                    />
+                    <View style={styles.flex}>
+                      <ThemedText type="caption" themeColor="primary" style={styles.bold}>
+                        THÔNG TIN BÁC SĨ TỪ MÃ QR XÁC THỰC
+                      </ThemedText>
+                      <ThemedText type="smallBold">BS. {scannedDoctor.doctor.fullName}</ThemedText>
+                      <ThemedText type="caption" themeColor="textSecondary">
+                        Chuyên khoa: {scannedDoctor.doctor.specialtyName || '—'} · Phòng {scannedDoctor.doctor.roomCode}
+                      </ThemedText>
+                      <ThemedText type="caption" themeColor="textSecondary">
+                        {[scannedDoctor.location.floorName, scannedDoctor.location.buildingName, scannedDoctor.location.branchName]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </ThemedText>
+                    </View>
+                  </View>
                 </View>
               ) : null}
 

@@ -15,8 +15,12 @@ export function validateProfile(input: PersonalInput, now: Date = new Date()) {
   if (name.length < 2 || name.length > 100) errors.full_name = 'NAME_LENGTH';
   if (input.phone && !/^0\d{9}$/.test(input.phone.trim())) errors.phone = 'PHONE_FORMAT';
   const dob = input.date_of_birth;
-  if (dob && (!/^\d{4}-\d{2}-\d{2}$/.test(dob) || dob < '1900-01-01' || dob > clinicDate(now))) {
-    errors.date_of_birth = 'DOB_INVALID';
+  if (dob) {
+    const parsedDob = /^\d{4}-\d{2}-\d{2}$/.test(dob) ? new Date(`${dob}T00:00:00Z`) : null;
+    const validCal = !!parsedDob && !Number.isNaN(parsedDob.getTime()) && parsedDob.toISOString().slice(0, 10) === dob;
+    if (!validCal || dob < '1900-01-01' || dob > clinicDate(now)) {
+      errors.date_of_birth = 'DOB_INVALID';
+    }
   }
   if (!['', 'male', 'female', 'other'].includes(input.gender)) errors.gender = 'GENDER_INVALID';
   if (input.address.length > 500) errors.address = 'ADDRESS_LENGTH';

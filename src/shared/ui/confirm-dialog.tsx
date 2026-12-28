@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { Radius, Spacing } from '@/shared/theme/theme';
 import { useTheme } from '@/shared/theme/use-theme';
@@ -37,7 +37,7 @@ export function ConfirmDialog({
 }) {
   const theme = useTheme();
   return (
-    <Modal visible={open} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={open} transparent animationType="fade" onRequestClose={() => { if (!loading) onClose(); }}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.flex}>
         <View style={[styles.backdrop, { backgroundColor: theme.overlay }]}>
           <Pressable style={StyleSheet.absoluteFill} onPress={loading ? undefined : onClose} accessibilityLabel="Đóng" />
@@ -45,13 +45,18 @@ export function ConfirmDialog({
             style={[styles.sheet, { backgroundColor: theme.surface }]}
             accessibilityViewIsModal
             accessibilityRole="alert">
-            <ThemedText type="subtitle">{title}</ThemedText>
-            {typeof message === 'string' ? (
-              <ThemedText themeColor="textSecondary">{message}</ThemedText>
-            ) : (
-              message
-            )}
-            {children}
+            <ScrollView
+              bounces={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.scrollContent}>
+              <ThemedText type="subtitle">{title}</ThemedText>
+              {typeof message === 'string' ? (
+                <ThemedText themeColor="textSecondary">{message}</ThemedText>
+              ) : (
+                message
+              )}
+              {children}
+            </ScrollView>
             <View style={styles.actions}>
               <Button title={cancelLabel} variant="secondary" onPress={onClose} disabled={loading} style={styles.flex} />
               <Button
@@ -73,6 +78,7 @@ export function ConfirmDialog({
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   backdrop: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: Spacing.xxl },
-  sheet: { width: '100%', maxWidth: 480, borderRadius: Radius.md, borderCurve: 'continuous', padding: Spacing.xxl, gap: Spacing.lg },
+  sheet: { width: '100%', maxWidth: 480, maxHeight: '90%', borderRadius: Radius.md, borderCurve: 'continuous', padding: Spacing.xxl, gap: Spacing.lg },
+  scrollContent: { gap: Spacing.lg },
   actions: { flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.sm },
 });

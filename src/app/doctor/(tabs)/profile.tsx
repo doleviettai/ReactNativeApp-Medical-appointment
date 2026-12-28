@@ -31,6 +31,7 @@ export default function DoctorProfileScreen() {
       <Card style={styles.menu}>
         <MenuRow icon="bar-chart-outline" label="Báo cáo" hint="Số ca, tỷ lệ hoàn thành, thời gian khám" onPress={() => router.push('/doctor/reports')} />
         <MenuRow icon="time-outline" label="Nhật ký hoạt động" hint="Các thay đổi trạng thái lịch hẹn gần đây" onPress={() => router.push('/doctor/activity')} />
+        <MenuRow icon="map-outline" label="Sơ đồ bệnh viện" hint="Tìm đường nội viện 2D/3D đến các phòng khám" onPress={() => router.push('/doctor/indoor-map')} />
       </Card>
       {data ? (
         <Card style={styles.gap}>
