@@ -49,3 +49,6 @@ supabase/functions/.env
 
 # SQL có mật khẩu thật, chỉ để trên máy
 *.local.sql
+# @generated expo skills start
+.agents/skills/expo-sqlite
+# @generated expo skills end
