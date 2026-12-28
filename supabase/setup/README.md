@@ -16,6 +16,10 @@ dừng, không thay đổi gì.
 
 ## Các bước
 
+Trợ lý AI là phần tùy chọn: chạy thêm [04_ai_assistant.sql](04_ai_assistant.sql), cấu hình Gemini Secrets và deploy theo [AI_ASSISTANT.md](AI_ASSISTANT.md).
+
+Để lưu/mở lại hội thoại AI, chạy thêm [05_ai_conversation_history.sql](05_ai_conversation_history.sql). Project hiện tại đã được áp dụng file này; không cần chạy lại hoặc deploy lại Gemini cho phần lịch sử.
+
 1. Trong Supabase, mở **SQL Editor**, dán nội dung từng file theo thứ tự trên rồi bấm **Run**.
    Nếu project đang có dữ liệu, hãy sao lưu trước (**Database > Backups**).
 2. Mở **Project Settings > API Keys**, sao chép Project URL và **Publishable key** vào `.env.local`:
