@@ -159,19 +159,29 @@ export function ProfilePanel({
             ) : null}
           </View>
           <View style={styles.stats}>
-            {statistics.map((s) => (
-              <Pressable
-                key={s.label}
-                onPress={s.onPress}
-                accessibilityRole="button"
-                style={[styles.stat, { backgroundColor: theme.backgroundElement }]}>
-                <Icon name={s.icon} size={18} color="primary" />
-                <ThemedText type="small" themeColor="textSecondary">
-                  {s.label}
-                </ThemedText>
-                <ThemedText type="number">{s.value}</ThemedText>
-              </Pressable>
-            ))}
+            {statistics.map((s) =>
+              s.onPress ? (
+                <Pressable
+                  key={s.label}
+                  onPress={s.onPress}
+                  accessibilityRole="button"
+                  style={[styles.stat, { backgroundColor: theme.backgroundElement }]}>
+                  <Icon name={s.icon} size={18} color="primary" />
+                  <ThemedText type="small" themeColor="textSecondary">
+                    {s.label}
+                  </ThemedText>
+                  <ThemedText type="number">{s.value}</ThemedText>
+                </Pressable>
+              ) : (
+                <View key={s.label} style={[styles.stat, { backgroundColor: theme.backgroundElement }]}>
+                  <Icon name={s.icon} size={18} color="primary" />
+                  <ThemedText type="small" themeColor="textSecondary">
+                    {s.label}
+                  </ThemedText>
+                  <ThemedText type="number">{s.value}</ThemedText>
+                </View>
+              ),
+            )}
           </View>
         </Card>
       ) : null}
@@ -213,7 +223,7 @@ export function ProfilePanel({
                   {label}
                 </ThemedText>
                 {label === 'Số điện thoại' && profile.phone ? (
-                  <ThemedText type="link" onPress={() => Linking.openURL('tel:' + profile.phone)}>
+                  <ThemedText type="link" onPress={() => void Linking.openURL('tel:' + profile.phone).catch(() => undefined)}>
                     {value}
                   </ThemedText>
                 ) : (
@@ -272,7 +282,17 @@ export function ProfilePanel({
               error={fieldErrors.address}
             />
             <View style={styles.actions}>
-              <Button title="Bỏ thay đổi" variant="secondary" onPress={() => setDraft(null)} disabled={saving} style={styles.flex} />
+              <Button
+                title="Bỏ thay đổi"
+                variant="secondary"
+                onPress={() => {
+                  setDraft(null);
+                  setFieldErrors({});
+                  setFormError('');
+                }}
+                disabled={saving}
+                style={styles.flex}
+              />
               <Button title="Lưu hồ sơ" icon="save-outline" onPress={save} loading={saving} style={styles.flex} />
             </View>
           </View>

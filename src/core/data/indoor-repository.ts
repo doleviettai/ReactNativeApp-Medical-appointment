@@ -9,12 +9,19 @@
  * (supabase/setup/02_app_features.sql §8f) check permissions and do the writing.
  */
 import {
+  parseAndValidateIndoorMapImport,
+  serializeIndoorMapExport,
+} from '../domain/indoor-measurement';
+import { validateDoctorLocationHierarchy } from '../domain/doctor-assignment-rules';
+import {
   buildIndoorQrCode,
   computeIndoorRoute,
   verifyIndoorQrFormat,
 } from '../domain/indoor-routing';
 import {
   AMENITY_OBJECT_TYPES,
+  type BuildingDependencies,
+  type FloorDependencies,
   type IndoorBuilding,
   type IndoorFloor,
   type IndoorMapBundle,
@@ -31,13 +38,16 @@ import {
   type IndoorRouteCriteria,
   type IndoorRouteResult,
   type IndoorValidationReport,
+  type MeasurementUnit,
   type ResolvedIndoorPosition,
 } from '../domain/indoor-types';
+import type { DoctorLocationAssignment, EntityLifecycleStatus } from '../domain/types';
+import { autoRevokeDoctorRoomQrs } from './location-qr-repository';
 import { validateIndoorMapBundle } from '../domain/indoor-validation';
 import { AppError } from '../errors';
 import { searchText } from '../utils/format';
 import type { IndoorDbSlice } from './indoor-seed';
-import { isRemote, rpc, rpcWrite, sync } from './remote';
+import { isRemote, remoteClient, rpc, rpcWrite, sync } from './remote';
 import { db, delay, emitChange, nowIso, requireAdmin, uid, writeAuditLog } from './store';
 
 export interface IndoorSyncSnapshot {
@@ -123,18 +133,34 @@ function recordHistory(
   });
 }
 
+export function resolveBuildingStatus(b: Pick<IndoorBuilding, 'status' | 'is_active'>): EntityLifecycleStatus {
+  return b.status ?? (b.is_active ? 'active' : 'inactive');
+}
+
+export function resolveFloorStatus(f: Pick<IndoorFloor, 'status' | 'is_active'>): EntityLifecycleStatus {
+  return f.status ?? (f.is_active ? 'active' : 'inactive');
+}
+
+function defaultFloorCode(floorNumber: number): string {
+  if (floorNumber < 0) return `B${Math.abs(floorNumber)}`;
+  if (floorNumber === 0) return 'G';
+  return `F${floorNumber}`;
+}
+
 function assembleBundle(branchId: string, version: IndoorMapVersion): IndoorMapBundle {
+  const activeBuildings = db.indoor.buildings
+    .filter((b) => b.branch_id === branchId && resolveBuildingStatus(b) === 'active')
+    .sort((a, b) => a.sort_order - b.sort_order)
+    .map((b) => ({ ...b, status: resolveBuildingStatus(b) }));
+  const activeBuildingIds = new Set(activeBuildings.map((b) => b.id));
   return {
     branchId,
     version: { ...version },
-    buildings: db.indoor.buildings
-      .filter((b) => b.branch_id === branchId && b.is_active)
-      .sort((a, b) => a.sort_order - b.sort_order)
-      .map((b) => ({ ...b })),
+    buildings: activeBuildings,
     floors: db.indoor.floors
-      .filter((f) => f.branch_id === branchId && f.is_active)
-      .sort((a, b) => a.floor_number - b.floor_number || a.sort_order - b.sort_order)
-      .map((f) => ({ ...f })),
+      .filter((f) => f.branch_id === branchId && resolveFloorStatus(f) === 'active' && activeBuildingIds.has(f.building_id))
+      .sort((a, b) => a.sort_order - b.sort_order || a.floor_number - b.floor_number)
+      .map((f) => ({ ...f, status: resolveFloorStatus(f), code: f.code || defaultFloorCode(f.floor_number) })),
     objects: db.indoor.objects
       .filter((o) => o.map_version_id === version.id && o.branch_id === branchId)
       .sort((a, b) => a.sort_order - b.sort_order)
@@ -241,10 +267,22 @@ async function loadPublishedBundle(branchId: string): Promise<IndoorMapBundle | 
 // PUBLIC / PATIENT / DOCTOR READ APIS (strictly published versions only!)
 // ============================================================================
 
-/** Returns the currently published indoor map bundle for a branch (never exposes drafts). */
+/** Returns the currently published indoor map bundle for an ACTIVE branch (never exposes drafts, saved-only, or suspended branches). */
 export async function getPublishedIndoorMap(branchId: string): Promise<IndoorMapBundle | null> {
-  if (isRemote()) return loadPublishedBundle(branchId);
+  if (isRemote()) {
+    try {
+      await sync(['branches'], 0, MAP_MAX_AGE_MS);
+    } catch (error) {
+      // Offline fallback: do not abort before loadPublishedBundle can serve the device's saved map copy.
+      if (!isOfflineError(error)) throw error;
+    }
+    const br = db.branches.find((b) => b.id === branchId);
+    if (br && (br.status ? br.status !== 'active' : !br.is_active)) return null;
+    return loadPublishedBundle(branchId);
+  }
   await delay(40);
+  const br = db.branches.find((b) => b.id === branchId);
+  if (br && (br.status ? br.status !== 'active' : !br.is_active)) return null;
   const published = db.indoor.mapVersions
     .filter((v) => v.branch_id === branchId && v.status === 'published')
     .sort((a, b) => b.version_number - a.version_number)[0];
@@ -277,7 +315,7 @@ export async function searchIndoorRooms(
   // Rooms drawn in the editor carry no doctor list; those doctors are found by the room code in their profile.
   const assigned = new Set(bundle.objects.filter((o) => o.is_active).flatMap((o) => o.doctor_ids));
   const doctorIdsOf = (room: IndoorMapObject) => {
-    const code = room.object_type === 'room' ? searchText(room.code) : '';
+    const code = room.object_type === 'room' || room.object_type === 'doctor_office' ? searchText(room.code) : '';
     if (!code) return room.doctor_ids;
     const byCode = db.doctors.filter((d) => !assigned.has(d.id) && (d.branch_id ?? branchId) === branchId && searchText(d.room) === code);
     return [...room.doctor_ids, ...byCode.map((d) => d.id)];
@@ -287,7 +325,7 @@ export async function searchIndoorRooms(
 
   for (const obj of bundle.objects) {
     if (!obj.is_active || !obj.is_visible) continue;
-    if (obj.object_type === 'wall' || obj.object_type === 'corridor' || obj.object_type === 'restricted_area') continue;
+    if (obj.object_type === 'wall' || obj.object_type === 'corridor' || obj.object_type === 'outdoor_walkway' || obj.object_type === 'restricted_area') continue;
     if (!obj.entry_node_id) continue;
     if (options.buildingId && obj.building_id !== options.buildingId) continue;
     if (options.floorId && obj.floor_id !== options.floorId) continue;
@@ -372,7 +410,7 @@ export async function getAppointmentIndoorTarget(appointmentId: string): Promise
   if (!doc) return null;
   const prof = db.profiles.find((p) => p.id === doc.profile_id);
   const spec = db.specialties.find((s) => s.id === doc.specialty_id);
-  const branchId = appt.branch_id ?? doc.branch_id ?? 'b1';
+  const branchId = appt.branch_id ?? doc.branch_id ?? db.branches.find((b) => b.is_active)?.id ?? '';
 
   const bundle = await getPublishedIndoorMap(branchId);
   if (!bundle) {
@@ -440,7 +478,7 @@ export async function getDoctorIndoorWorkspace(userId: string): Promise<{
   await syncPeople();
   const doc = db.doctors.find((d) => d.profile_id === userId || d.id === userId);
   if (!doc) return null;
-  const branchId = doc.branch_id ?? 'b1';
+  const branchId = doc.branch_id ?? db.branches.find((b) => b.is_active)?.id ?? '';
   const bundle = await getPublishedIndoorMap(branchId);
   if (!bundle) {
     return {
@@ -630,13 +668,13 @@ export async function adminListIndoorVersions(
       .sort((a, b) => b.version_number - a.version_number)
       .map((v) => ({ ...v })),
     buildings: db.indoor.buildings
-      .filter((b) => b.branch_id === branchId)
+      .filter((b) => b.branch_id === branchId && resolveBuildingStatus(b) !== 'deleted')
       .sort((a, b) => a.sort_order - b.sort_order)
-      .map((b) => ({ ...b })),
+      .map((b) => ({ ...b, status: resolveBuildingStatus(b) })),
     floors: db.indoor.floors
-      .filter((f) => f.branch_id === branchId)
-      .sort((a, b) => a.floor_number - b.floor_number || a.sort_order - b.sort_order)
-      .map((f) => ({ ...f })),
+      .filter((f) => f.branch_id === branchId && resolveFloorStatus(f) !== 'deleted')
+      .sort((a, b) => a.sort_order - b.sort_order || a.floor_number - b.floor_number)
+      .map((f) => ({ ...f, status: resolveFloorStatus(f), code: f.code || defaultFloorCode(f.floor_number) })),
     history: db.indoor.changeHistory
       .filter((h) => h.branch_id === branchId)
       .map((h) => ({ ...h })),
@@ -664,18 +702,37 @@ export async function adminSaveBuilding(
     name: string;
     zone_name?: string;
     description?: string;
+    expected_floors?: number;
+    display_info?: string;
     sort_order?: number;
+    status?: EntityLifecycleStatus;
     is_active?: boolean;
   },
 ): Promise<IndoorBuilding> {
-  if (isRemote()) return rpcWrite<IndoorBuilding>('app_admin_save_indoor_building', { p_building: input });
+  const nextStatus: EntityLifecycleStatus =
+    input.status ?? (input.is_active === false ? 'inactive' : 'active');
+  if (isRemote()) {
+    return rpcWrite<IndoorBuilding>('app_admin_save_indoor_building', {
+      p_building: { ...input, status: nextStatus, is_active: nextStatus === 'active' },
+    });
+  }
   await delay(60);
   const admin = requireAdmin(adminId);
-  const branch = db.branches.find((b) => b.id === input.branch_id);
+  if (!input.branch_id?.trim()) throw new AppError('VALIDATION');
+  const branch = db.branches.find((b) => b.id === input.branch_id && (b.status ?? 'active') !== 'deleted');
   if (!branch) throw new AppError('NOT_FOUND');
   const name = input.name.trim();
   const code = input.code.trim().toUpperCase();
   if (!name || !code) throw new AppError('VALIDATION');
+
+  const dup = db.indoor.buildings.some(
+    (b) =>
+      b.branch_id === input.branch_id &&
+      b.id !== input.id &&
+      resolveBuildingStatus(b) !== 'deleted' &&
+      b.code.trim().toUpperCase() === code,
+  );
+  if (dup) throw new AppError('NAME_TAKEN');
 
   const ts = nowIso();
   if (input.id) {
@@ -686,8 +743,13 @@ export async function adminSaveBuilding(
       name,
       zone_name: (input.zone_name ?? existing.zone_name).trim(),
       description: (input.description ?? existing.description).trim(),
+      expected_floors: input.expected_floors !== undefined ? Math.max(0, input.expected_floors) : (existing.expected_floors ?? 1),
+      display_info: (input.display_info ?? existing.display_info ?? '').trim(),
       sort_order: input.sort_order ?? existing.sort_order,
-      is_active: input.is_active ?? existing.is_active,
+      status: nextStatus,
+      is_active: nextStatus === 'active',
+      archived_at: nextStatus === 'archived' ? (existing.archived_at ?? ts) : nextStatus === 'active' ? null : (existing.archived_at ?? null),
+      deleted_at: nextStatus === 'deleted' ? (existing.deleted_at ?? ts) : null,
       updated_at: ts,
     });
     recordHistory(input.branch_id, null, 'update_building', adminId, admin.full_name, `Cập nhật tòa nhà ${name} (${code})`);
@@ -702,8 +764,13 @@ export async function adminSaveBuilding(
     name,
     zone_name: (input.zone_name ?? '').trim(),
     description: (input.description ?? '').trim(),
+    expected_floors: Math.max(0, input.expected_floors ?? 1),
+    display_info: (input.display_info ?? '').trim(),
     sort_order: input.sort_order ?? db.indoor.buildings.filter((b) => b.branch_id === input.branch_id).length + 1,
-    is_active: input.is_active ?? true,
+    status: nextStatus,
+    is_active: nextStatus === 'active',
+    archived_at: nextStatus === 'archived' ? ts : null,
+    deleted_at: null,
     created_at: ts,
     updated_at: ts,
   };
@@ -713,48 +780,259 @@ export async function adminSaveBuilding(
   return { ...created };
 }
 
+export async function adminCheckBuildingDependencies(
+  adminId: string,
+  buildingId: string,
+): Promise<BuildingDependencies> {
+  if (isRemote()) {
+    const raw = await rpc<Partial<BuildingDependencies>>('app_admin_check_building_dependencies', {
+      p_building_id: buildingId,
+    });
+    return {
+      floors: raw.floors ?? 0,
+      rooms: raw.rooms ?? 0,
+      nodes: raw.nodes ?? 0,
+      edges: raw.edges ?? 0,
+      qrs: raw.qrs ?? 0,
+      doctors: raw.doctors ?? 0,
+      appointments: raw.appointments ?? 0,
+      canHardDelete: Boolean(raw.canHardDelete),
+    };
+  }
+  await delay(30);
+  requireAdmin(adminId);
+  const floors = db.indoor.floors.filter((f) => f.building_id === buildingId && resolveFloorStatus(f) !== 'deleted').length;
+  const bldObjects = db.indoor.objects.filter((o) => o.building_id === buildingId);
+  const rooms = bldObjects.filter((o) => o.object_type === 'room').length;
+  const nodes = db.indoor.nodes.filter((n) => n.building_id === buildingId);
+  const nodeIds = new Set(nodes.map((n) => n.id));
+  const edges = db.indoor.edges.filter((e) => nodeIds.has(e.from_node_id) || nodeIds.has(e.to_node_id)).length;
+  const qrs =
+    db.indoor.qrLocations.filter((q) => q.building_id === buildingId && q.is_active).length +
+    db.locationQrCodes.filter((q) => q.building_id === buildingId && q.status === 'active').length;
+  const docIds = new Set<string>();
+  for (const o of bldObjects) for (const d of o.doctor_ids) docIds.add(d);
+  const appointments = db.appointments.filter((a) => docIds.has(a.doctor_id)).length;
+
+  return {
+    floors,
+    rooms,
+    nodes: nodes.length,
+    edges,
+    qrs,
+    doctors: docIds.size,
+    appointments,
+    canHardDelete: floors === 0 && rooms === 0 && nodes.length === 0 && edges === 0 && qrs === 0 && docIds.size === 0 && appointments === 0,
+  };
+}
+
+export async function adminSetBuildingStatus(
+  adminId: string,
+  buildingId: string,
+  status: EntityLifecycleStatus,
+  reason = '',
+): Promise<IndoorBuilding> {
+  const bld = db.indoor.buildings.find((b) => b.id === buildingId);
+  if (isRemote()) {
+    if (!bld) throw new AppError('NOT_FOUND');
+    return adminSaveBuilding(adminId, { ...bld, status, is_active: status === 'active' });
+  }
+  await delay(50);
+  const admin = requireAdmin(adminId);
+  if (!bld) throw new AppError('NOT_FOUND');
+  const before = { ...bld };
+  const ts = nowIso();
+  Object.assign(bld, {
+    status,
+    is_active: status === 'active',
+    archived_at: status === 'archived' ? ts : status === 'active' ? null : (bld.archived_at ?? null),
+    deleted_at: status === 'deleted' ? ts : null,
+    updated_at: ts,
+  });
+  recordHistory(bld.branch_id, null, 'set_building_status', adminId, admin.full_name, `Đổi trạng thái tòa nhà ${bld.name} sang ${status}`);
+  writeAuditLog({
+    actorId: adminId,
+    actorRole: 'admin',
+    action: 'set_building_status',
+    entityType: 'indoor_building',
+    entityId: bld.id,
+    beforeData: before as unknown as Record<string, unknown>,
+    afterData: { ...bld } as unknown as Record<string, unknown>,
+    reason: reason.trim() || `Chuyển trạng thái tòa nhà sang ${status}`,
+  });
+  await persistAndEmit();
+  return { ...bld };
+}
+
+export async function adminDeleteBuilding(
+  adminId: string,
+  buildingId: string,
+  mode: 'hard' | 'soft' = 'soft',
+  reason = '',
+): Promise<{ deleted: true; mode: 'hard' | 'soft' }> {
+  if (isRemote()) {
+    return rpcWrite<{ deleted: true; mode: 'hard' | 'soft' }>('app_admin_delete_building', {
+      p_building_id: buildingId,
+      p_mode: mode,
+      p_reason: reason.trim(),
+    });
+  }
+  await delay(50);
+  const admin = requireAdmin(adminId);
+  const idx = db.indoor.buildings.findIndex((b) => b.id === buildingId);
+  if (idx === -1) throw new AppError('NOT_FOUND');
+  const bld = db.indoor.buildings[idx];
+  const deps = await adminCheckBuildingDependencies(adminId, buildingId);
+  const why = reason.trim() || (mode === 'hard' ? 'Xóa vĩnh viễn tòa nhà trống' : 'Xóa mềm tòa nhà');
+
+  if (mode === 'hard') {
+    if (!deps.canHardDelete) throw new AppError('IN_USE');
+    db.indoor.buildings.splice(idx, 1);
+    recordHistory(bld.branch_id, null, 'delete_building', adminId, admin.full_name, `Xóa vĩnh viễn tòa nhà ${bld.name}`);
+    writeAuditLog({
+      actorId: adminId,
+      actorRole: 'admin',
+      action: 'delete_building',
+      entityType: 'indoor_building',
+      entityId: buildingId,
+      beforeData: bld as unknown as Record<string, unknown>,
+      afterData: null,
+      reason: why,
+    });
+    await persistAndEmit();
+    return { deleted: true, mode: 'hard' };
+  }
+
+  const ts = nowIso();
+  Object.assign(bld, { status: 'deleted' as EntityLifecycleStatus, is_active: false, deleted_at: ts, updated_at: ts });
+  // Keep child floors consistent: archive non-deleted child floors so no orphan active floors remain
+  for (const fl of db.indoor.floors) {
+    if (fl.building_id === buildingId && resolveFloorStatus(fl) !== 'deleted') {
+      fl.status = 'archived';
+      fl.is_active = false;
+      fl.archived_at = fl.archived_at ?? ts;
+      fl.updated_at = ts;
+    }
+  }
+  recordHistory(bld.branch_id, null, 'delete_building', adminId, admin.full_name, `Xóa mềm tòa nhà ${bld.name}`);
+  writeAuditLog({
+    actorId: adminId,
+    actorRole: 'admin',
+    action: 'delete_building',
+    entityType: 'indoor_building',
+    entityId: buildingId,
+    beforeData: null,
+    afterData: { status: 'deleted' },
+    reason: why,
+  });
+  await persistAndEmit();
+  return { deleted: true, mode: 'soft' };
+}
+
 export async function adminSaveFloor(
   adminId: string,
   input: {
     id?: string;
     branch_id: string;
     building_id: string;
+    code?: string;
     floor_number: number;
     name: string;
+    description?: string;
     width_meters: number;
     height_meters: number;
+    ceiling_height_meters?: number;
     reference_image_uri?: string;
     reference_image_opacity?: number;
     reference_scale?: number;
+    calibration_unit?: MeasurementUnit;
+    pixels_per_meter?: number;
+    grid_size_meters?: number;
+    verification_status?: 'sample' | 'draft' | 'verified';
+    sort_order?: number;
+    status?: EntityLifecycleStatus;
     is_active?: boolean;
   },
 ): Promise<IndoorFloor> {
-  if (isRemote()) return rpcWrite<IndoorFloor>('app_admin_save_indoor_floor', { p_floor: input });
-  await delay(60);
-  const admin = requireAdmin(adminId);
-  const building = db.indoor.buildings.find((b) => b.id === input.building_id && b.branch_id === input.branch_id);
-  if (!building) throw new AppError('NOT_FOUND');
-  const name = input.name.trim();
-  if (!name || !Number.isFinite(input.width_meters) || input.width_meters <= 0 || !Number.isFinite(input.height_meters) || input.height_meters <= 0) {
+  if (!input.branch_id?.trim() || !input.building_id?.trim()) {
     throw new AppError('VALIDATION');
   }
+  const name = input.name.trim();
+  const code = (input.code?.trim() || defaultFloorCode(input.floor_number)).toUpperCase();
+  const nextStatus: EntityLifecycleStatus =
+    input.status ?? (input.is_active === false ? 'inactive' : 'active');
+  const ceilingHeight = input.ceiling_height_meters ?? 3.5;
+
+  if (
+    !name ||
+    !Number.isFinite(input.floor_number) ||
+    !Number.isFinite(input.width_meters) ||
+    input.width_meters <= 0 ||
+    !Number.isFinite(input.height_meters) ||
+    input.height_meters <= 0 ||
+    !Number.isFinite(ceilingHeight) ||
+    ceilingHeight <= 0
+  ) {
+    throw new AppError('VALIDATION');
+  }
+
+  if (isRemote()) {
+    return rpcWrite<IndoorFloor>('app_admin_save_indoor_floor', {
+      p_floor: { ...input, code, name, status: nextStatus, is_active: nextStatus === 'active' },
+    });
+  }
+  await delay(60);
+  const admin = requireAdmin(adminId);
+  // Strictly enforce building belongs to the selected branch and is not deleted
+  const building = db.indoor.buildings.find(
+    (b) => b.id === input.building_id && b.branch_id === input.branch_id && resolveBuildingStatus(b) !== 'deleted',
+  );
+  if (!building) throw new AppError('VALIDATION');
+
+  // Unique floor code within the SAME building (other buildings may reuse the same code)
+  const dupCode = db.indoor.floors.some(
+    (f) =>
+      f.building_id === input.building_id &&
+      f.id !== input.id &&
+      resolveFloorStatus(f) !== 'deleted' &&
+      (f.code || defaultFloorCode(f.floor_number)).trim().toUpperCase() === code,
+  );
+  if (dupCode) throw new AppError('NAME_TAKEN');
 
   const ts = nowIso();
   if (input.id) {
     const existing = db.indoor.floors.find((f) => f.id === input.id && f.branch_id === input.branch_id);
     if (!existing) throw new AppError('NOT_FOUND');
     Object.assign(existing, {
+      building_id: input.building_id,
+      code,
       floor_number: input.floor_number,
       name,
+      description: (input.description ?? existing.description ?? '').trim(),
       width_meters: input.width_meters,
       height_meters: input.height_meters,
+      ceiling_height_meters: ceilingHeight,
       reference_image_uri: input.reference_image_uri ?? existing.reference_image_uri,
       reference_image_opacity: input.reference_image_opacity ?? existing.reference_image_opacity,
       reference_scale: input.reference_scale ?? existing.reference_scale,
-      is_active: input.is_active ?? existing.is_active,
+      calibration_unit: input.calibration_unit ?? existing.calibration_unit ?? 'm',
+      pixels_per_meter:
+        input.pixels_per_meter && input.pixels_per_meter > 0
+          ? input.pixels_per_meter
+          : (existing.pixels_per_meter ?? 20),
+      grid_size_meters:
+        input.grid_size_meters && input.grid_size_meters > 0
+          ? input.grid_size_meters
+          : (existing.grid_size_meters ?? 1),
+      verification_status: input.verification_status ?? existing.verification_status ?? 'draft',
+      sort_order: input.sort_order ?? existing.sort_order,
+      status: nextStatus,
+      is_active: nextStatus === 'active',
+      archived_at: nextStatus === 'archived' ? (existing.archived_at ?? ts) : nextStatus === 'active' ? null : (existing.archived_at ?? null),
+      deleted_at: nextStatus === 'deleted' ? (existing.deleted_at ?? ts) : null,
       updated_at: ts,
     });
-    recordHistory(input.branch_id, null, 'update_floor', adminId, admin.full_name, `Cập nhật ${name} (${building.name})`);
+    recordHistory(input.branch_id, null, 'update_floor', adminId, admin.full_name, `Cập nhật ${name} (${code}) tại ${building.name}`);
     await persistAndEmit();
     return { ...existing };
   }
@@ -763,22 +1041,282 @@ export async function adminSaveFloor(
     id: 'fl-' + uid(),
     branch_id: input.branch_id,
     building_id: input.building_id,
+    code,
     floor_number: input.floor_number,
     name,
+    description: (input.description ?? '').trim(),
     width_meters: input.width_meters,
     height_meters: input.height_meters,
+    ceiling_height_meters: ceilingHeight,
     reference_image_uri: input.reference_image_uri ?? '',
     reference_image_opacity: input.reference_image_opacity ?? 0.45,
     reference_scale: input.reference_scale ?? 1,
-    sort_order: input.floor_number,
-    is_active: input.is_active ?? true,
+    calibration_unit: input.calibration_unit ?? 'm',
+    pixels_per_meter: input.pixels_per_meter && input.pixels_per_meter > 0 ? input.pixels_per_meter : 20,
+    grid_size_meters: input.grid_size_meters && input.grid_size_meters > 0 ? input.grid_size_meters : 1,
+    verification_status: input.verification_status ?? 'draft',
+    sort_order: input.sort_order ?? input.floor_number,
+    status: nextStatus,
+    is_active: nextStatus === 'active',
+    archived_at: nextStatus === 'archived' ? ts : null,
+    deleted_at: null,
     created_at: ts,
     updated_at: ts,
   };
   db.indoor.floors.push(created);
-  recordHistory(input.branch_id, null, 'create_floor', adminId, admin.full_name, `Tạo ${name} tại ${building.name}`);
+  recordHistory(input.branch_id, null, 'create_floor', adminId, admin.full_name, `Tạo ${name} (${code}) tại ${building.name}`);
   await persistAndEmit();
   return { ...created };
+}
+
+export async function adminCheckFloorDependencies(
+  adminId: string,
+  floorId: string,
+): Promise<FloorDependencies> {
+  if (isRemote()) {
+    const raw = await rpc<Partial<FloorDependencies>>('app_admin_check_floor_dependencies', {
+      p_floor_id: floorId,
+    });
+    return {
+      rooms: raw.rooms ?? 0,
+      objects: raw.objects ?? 0,
+      nodes: raw.nodes ?? 0,
+      edges: raw.edges ?? 0,
+      qrs: raw.qrs ?? 0,
+      doctors: raw.doctors ?? 0,
+      appointments: raw.appointments ?? 0,
+      canHardDelete: Boolean(raw.canHardDelete),
+    };
+  }
+  await delay(30);
+  requireAdmin(adminId);
+  const flObjects = db.indoor.objects.filter((o) => o.floor_id === floorId);
+  const rooms = flObjects.filter((o) => o.object_type === 'room').length;
+  const nodes = db.indoor.nodes.filter((n) => n.floor_id === floorId);
+  const nodeIds = new Set(nodes.map((n) => n.id));
+  const edges = db.indoor.edges.filter((e) => nodeIds.has(e.from_node_id) || nodeIds.has(e.to_node_id)).length;
+  const qrs =
+    db.indoor.qrLocations.filter((q) => q.floor_id === floorId && q.is_active).length +
+    db.locationQrCodes.filter((q) => q.floor_id === floorId && q.status === 'active').length;
+  const docIds = new Set<string>();
+  for (const o of flObjects) for (const d of o.doctor_ids) docIds.add(d);
+  const appointments = db.appointments.filter((a) => docIds.has(a.doctor_id)).length;
+
+  return {
+    rooms,
+    objects: flObjects.length,
+    nodes: nodes.length,
+    edges,
+    qrs,
+    doctors: docIds.size,
+    appointments,
+    canHardDelete: flObjects.length === 0 && nodes.length === 0 && edges === 0 && qrs === 0 && docIds.size === 0 && appointments === 0,
+  };
+}
+
+export async function adminSetFloorStatus(
+  adminId: string,
+  floorId: string,
+  status: EntityLifecycleStatus,
+  reason = '',
+): Promise<IndoorFloor> {
+  const fl = db.indoor.floors.find((f) => f.id === floorId);
+  if (isRemote()) {
+    if (!fl) throw new AppError('NOT_FOUND');
+    return adminSaveFloor(adminId, { ...fl, status, is_active: status === 'active' });
+  }
+  await delay(50);
+  const admin = requireAdmin(adminId);
+  if (!fl) throw new AppError('NOT_FOUND');
+  const before = { ...fl };
+  const ts = nowIso();
+  Object.assign(fl, {
+    status,
+    is_active: status === 'active',
+    archived_at: status === 'archived' ? ts : status === 'active' ? null : (fl.archived_at ?? null),
+    deleted_at: status === 'deleted' ? ts : null,
+    updated_at: ts,
+  });
+  recordHistory(fl.branch_id, null, 'set_floor_status', adminId, admin.full_name, `Đổi trạng thái ${fl.name} sang ${status}`);
+  writeAuditLog({
+    actorId: adminId,
+    actorRole: 'admin',
+    action: 'set_floor_status',
+    entityType: 'indoor_floor',
+    entityId: fl.id,
+    beforeData: before as unknown as Record<string, unknown>,
+    afterData: { ...fl } as unknown as Record<string, unknown>,
+    reason: reason.trim() || `Chuyển trạng thái tầng sang ${status}`,
+  });
+  await persistAndEmit();
+  return { ...fl };
+}
+
+export async function adminDeleteFloor(
+  adminId: string,
+  floorId: string,
+  mode: 'hard' | 'soft' = 'soft',
+  reason = '',
+): Promise<{ deleted: true; mode: 'hard' | 'soft' }> {
+  if (isRemote()) {
+    return rpcWrite<{ deleted: true; mode: 'hard' | 'soft' }>('app_admin_delete_floor', {
+      p_floor_id: floorId,
+      p_mode: mode,
+      p_reason: reason.trim(),
+    });
+  }
+  await delay(50);
+  const admin = requireAdmin(adminId);
+  const idx = db.indoor.floors.findIndex((f) => f.id === floorId);
+  if (idx === -1) throw new AppError('NOT_FOUND');
+  const fl = db.indoor.floors[idx];
+  const deps = await adminCheckFloorDependencies(adminId, floorId);
+  const why = reason.trim() || (mode === 'hard' ? 'Xóa vĩnh viễn tầng trống' : 'Xóa mềm tầng');
+
+  if (mode === 'hard') {
+    if (!deps.canHardDelete) throw new AppError('IN_USE');
+    db.indoor.floors.splice(idx, 1);
+    recordHistory(fl.branch_id, null, 'delete_floor', adminId, admin.full_name, `Xóa vĩnh viễn ${fl.name}`);
+    writeAuditLog({
+      actorId: adminId,
+      actorRole: 'admin',
+      action: 'delete_floor',
+      entityType: 'indoor_floor',
+      entityId: floorId,
+      beforeData: fl as unknown as Record<string, unknown>,
+      afterData: null,
+      reason: why,
+    });
+    await persistAndEmit();
+    return { deleted: true, mode: 'hard' };
+  }
+
+  const ts = nowIso();
+  Object.assign(fl, { status: 'deleted' as EntityLifecycleStatus, is_active: false, deleted_at: ts, updated_at: ts });
+  recordHistory(fl.branch_id, null, 'delete_floor', adminId, admin.full_name, `Xóa mềm ${fl.name}`);
+  writeAuditLog({
+    actorId: adminId,
+    actorRole: 'admin',
+    action: 'delete_floor',
+    entityType: 'indoor_floor',
+    entityId: floorId,
+    beforeData: null,
+    afterData: { status: 'deleted' },
+    reason: why,
+  });
+  await persistAndEmit();
+  return { deleted: true, mode: 'soft' };
+}
+
+/**
+ * Clones a floor's structure & optional map objects/corridors into a valid target building.
+ * NEVER copies IDs, QR tokens, appointments, or doctor assignments!
+ */
+export async function adminCloneFloor(
+  adminId: string,
+  input: {
+    sourceFloorId: string;
+    targetBuildingId: string;
+    newCode: string;
+    newName: string;
+    newFloorNumber: number;
+    draftVersionId?: string | null;
+  },
+): Promise<{ floor: IndoorFloor; clonedObjects: number; clonedNodes: number; clonedEdges: number }> {
+  await delay(60);
+  if (!isRemote()) requireAdmin(adminId);
+  const srcFloor = db.indoor.floors.find((f) => f.id === input.sourceFloorId);
+  if (!srcFloor) throw new AppError('NOT_FOUND');
+  const targetBld = db.indoor.buildings.find(
+    (b) => b.id === input.targetBuildingId && resolveBuildingStatus(b) !== 'deleted',
+  );
+  if (!targetBld) throw new AppError('VALIDATION');
+
+  const newFloor = await adminSaveFloor(adminId, {
+    branch_id: targetBld.branch_id,
+    building_id: targetBld.id,
+    code: input.newCode,
+    floor_number: input.newFloorNumber,
+    name: input.newName,
+    description: srcFloor.description,
+    width_meters: srcFloor.width_meters,
+    height_meters: srcFloor.height_meters,
+    reference_image_uri: srcFloor.reference_image_uri,
+    reference_image_opacity: srcFloor.reference_image_opacity,
+    reference_scale: srcFloor.reference_scale,
+    calibration_unit: srcFloor.calibration_unit,
+    pixels_per_meter: srcFloor.pixels_per_meter,
+    grid_size_meters: srcFloor.grid_size_meters,
+    sort_order: input.newFloorNumber,
+    status: 'active',
+  });
+
+  let clonedObjects = 0;
+  let clonedNodes = 0;
+  let clonedEdges = 0;
+
+  if (input.draftVersionId && !isRemote()) {
+    const ver = db.indoor.mapVersions.find(
+      (v) => v.id === input.draftVersionId && (v.status === 'draft' || v.status === 'saved'),
+    );
+    if (ver) {
+      const srcObjs = db.indoor.objects.filter((o) => o.map_version_id === ver.id && o.floor_id === srcFloor.id);
+      const srcNodes = db.indoor.nodes.filter((n) => n.map_version_id === ver.id && n.floor_id === srcFloor.id);
+      const srcNodeSet = new Set(srcNodes.map((n) => n.id));
+      const srcEdges = db.indoor.edges.filter(
+        (e) => e.map_version_id === ver.id && srcNodeSet.has(e.from_node_id) && srcNodeSet.has(e.to_node_id),
+      );
+
+      const objMap = new Map<string, string>();
+      const nodeMap = new Map<string, string>();
+      for (const o of srcObjs) objMap.set(o.id, 'obj-' + uid());
+      for (const n of srcNodes) nodeMap.set(n.id, 'n-' + uid());
+
+      for (const o of srcObjs) {
+        const newCodeSuffix = o.code ? `${o.code}-${newFloor.code || newFloor.floor_number}` : '';
+        db.indoor.objects.push({
+          ...o,
+          id: objMap.get(o.id)!,
+          branch_id: targetBld.branch_id,
+          building_id: targetBld.id,
+          floor_id: newFloor.id,
+          code: newCodeSuffix,
+          doctor_ids: [], // Never copy doctor assignments!
+          service_tags: [...o.service_tags],
+          entry_node_id: o.entry_node_id ? (nodeMap.get(o.entry_node_id) ?? null) : null,
+        });
+        clonedObjects++;
+      }
+      for (const n of srcNodes) {
+        db.indoor.nodes.push({
+          ...n,
+          id: nodeMap.get(n.id)!,
+          branch_id: targetBld.branch_id,
+          building_id: targetBld.id,
+          floor_id: newFloor.id,
+          room_id: n.room_id ? (objMap.get(n.room_id) ?? null) : null,
+        });
+        clonedNodes++;
+      }
+      for (const e of srcEdges) {
+        const fromId = nodeMap.get(e.from_node_id);
+        const toId = nodeMap.get(e.to_node_id);
+        if (!fromId || !toId) continue;
+        db.indoor.edges.push({
+          ...e,
+          id: 'e-' + uid(),
+          branch_id: targetBld.branch_id,
+          from_node_id: fromId,
+          to_node_id: toId,
+        });
+        clonedEdges++;
+      }
+      ver.updated_at = nowIso();
+      await persistAndEmit();
+    }
+  }
+
+  return { floor: newFloor, clonedObjects, clonedNodes, clonedEdges };
 }
 
 /**
@@ -894,7 +1432,8 @@ export async function adminCreateDraftMap(
 }
 
 /**
- * Replaces the draft contents (objects, nodes, edges, qrLocations) for a DRAFT version only.
+ * Replaces the draft/saved contents (objects, nodes, edges, qrLocations) for an editable version only.
+ * Transitions `draft` → `saved` when `markSaved !== false`, recording `saved_at` & `saved_by`.
  * Published & archived versions are immutable!
  */
 export async function adminSaveDraftContents(
@@ -910,10 +1449,13 @@ export async function adminSaveDraftContents(
     qrLocations?: IndoorQrLocation[];
     /** `updated_at` of the version this drawing started from: a save made elsewhere since then is not overwritten. */
     expectedUpdatedAt?: string;
+    /** When true (default), transitions status to 'saved' (persisted but NOT published). */
+    markSaved?: boolean;
   },
 ): Promise<IndoorMapBundle> {
+  const markSaved = payload.markSaved !== false;
   if (isRemote()) {
-    await rpcWrite('app_admin_save_indoor_draft', {
+    const baseArgs = {
       p_version_id: versionId,
       p_expected_updated_at: payload.expectedUpdatedAt ?? null,
       p_objects: payload.objects,
@@ -921,19 +1463,38 @@ export async function adminSaveDraftContents(
       p_edges: payload.edges,
       p_title: payload.title ?? null,
       p_notes: payload.notes ?? null,
-    });
+    };
+    try {
+      await rpcWrite('app_admin_save_indoor_draft', {
+        ...baseArgs,
+        p_mark_saved: markSaved,
+      });
+    } catch (error) {
+      // Backwards compatibility with live Supabase before Migration 005/007 adds p_mark_saved
+      if (error instanceof AppError && error.code === 'SCHEMA_OUTDATED') {
+        await rpcWrite('app_admin_save_indoor_draft', baseArgs);
+      } else {
+        throw error;
+      }
+    }
     return requireVersionBundle(versionId);
   }
   await delay(60);
   const admin = requireAdmin(adminId);
   const ver = db.indoor.mapVersions.find((v) => v.id === versionId);
   if (!ver) throw new AppError('NOT_FOUND');
-  if (ver.status !== 'draft') throw new AppError('INDOOR_VERSION_LOCKED');
+  if (ver.status !== 'draft' && ver.status !== 'saved') throw new AppError('INDOOR_VERSION_LOCKED');
   if (payload.expectedUpdatedAt && payload.expectedUpdatedAt !== ver.updated_at) throw new AppError('CONFLICT');
 
+  const ts = nowIso();
   if (payload.title !== undefined) ver.title = payload.title.trim() || ver.title;
   if (payload.notes !== undefined) ver.notes = payload.notes.trim();
-  ver.updated_at = nowIso();
+  if (markSaved) {
+    ver.status = 'saved';
+    ver.saved_at = ts;
+    ver.saved_by = adminId;
+  }
+  ver.updated_at = ts;
 
   db.indoor.objects = db.indoor.objects.filter((o) => o.map_version_id !== versionId);
   db.indoor.nodes = db.indoor.nodes.filter((n) => n.map_version_id !== versionId);
@@ -990,12 +1551,12 @@ export async function adminPublishMapVersion(
   adminId: string,
   versionId: string,
 ): Promise<{ published: boolean; report: IndoorValidationReport; version: IndoorMapVersion }> {
-  if (isRemote()) return publishOnServer(versionId, 'draft');
+  if (isRemote()) return publishOnServer(versionId, 'editable');
   await delay(60);
   const admin = requireAdmin(adminId);
   const ver = db.indoor.mapVersions.find((v) => v.id === versionId);
   if (!ver) throw new AppError('NOT_FOUND');
-  if (ver.status !== 'draft') throw new AppError('INDOOR_VERSION_LOCKED');
+  if (ver.status !== 'draft' && ver.status !== 'saved') throw new AppError('INDOOR_VERSION_LOCKED');
 
   const bundle = assembleBundle(ver.branch_id, ver);
   const report = validateIndoorMapBundle(bundle);
@@ -1034,13 +1595,82 @@ export async function adminPublishMapVersion(
 }
 
 /** Checks the version as it is on the server now, then publishes exactly that content (CONFLICT if it changed in between). */
-async function publishOnServer(versionId: string, expected: 'draft' | 'archived') {
+async function publishOnServer(versionId: string, expected: 'editable' | 'archived') {
   const bundle = await requireVersionBundle(versionId);
-  if (bundle.version.status !== expected) throw new AppError(expected === 'draft' ? 'INDOOR_VERSION_LOCKED' : 'ACTION_NOT_ALLOWED');
+  const isOk = expected === 'editable'
+    ? bundle.version.status === 'draft' || bundle.version.status === 'saved'
+    : bundle.version.status === 'archived';
+  if (!isOk) throw new AppError(expected === 'editable' ? 'INDOOR_VERSION_LOCKED' : 'ACTION_NOT_ALLOWED');
   const report = validateIndoorMapBundle(bundle);
   if (!report.isValid) return { published: false, report, version: bundle.version };
   await rpcWrite('app_admin_publish_indoor_map', { p_version_id: versionId, p_expected_updated_at: bundle.version.updated_at });
   return { published: true, report, version: (await requireVersionBundle(versionId)).version };
+}
+
+/**
+ * Restores a previous version safely by creating a brand-new draft cloned from the old version
+ * (and optionally publishing it), preserving full audit trail without mutating historical versions.
+ */
+export async function adminRestoreVersionAsNew(
+  adminId: string,
+  sourceVersionId: string,
+  options: { publishImmediately?: boolean } = {},
+): Promise<{ bundle: IndoorMapBundle; published: boolean }> {
+  const source = await adminGetMapVersionBundle(adminId, sourceVersionId);
+  if (!source) throw new AppError('NOT_FOUND');
+  const cloned = await adminCreateDraftMap(adminId, source.branchId, {
+    title: `Khôi phục từ v${source.version.version_number} (${source.version.title})`,
+    notes: `Tạo từ phiên bản v${source.version.version_number}`,
+    cloneFromVersionId: sourceVersionId,
+  });
+  if (options.publishImmediately) {
+    const pub = await adminPublishMapVersion(adminId, cloned.version.id);
+    if (!pub.published) throw new AppError('INDOOR_MAP_INVALID');
+    const latest = await adminGetMapVersionBundle(adminId, cloned.version.id);
+    return { bundle: latest ?? cloned, published: true };
+  }
+  return { bundle: cloned, published: false };
+}
+
+/** Exports a map version as versioned JSON for backup/transfer. */
+export async function adminExportMapJson(adminId: string, versionId: string): Promise<string> {
+  const bundle = await adminGetMapVersionBundle(adminId, versionId);
+  if (!bundle) throw new AppError('NOT_FOUND');
+  return serializeIndoorMapExport(bundle);
+}
+
+/**
+ * Validates and imports a versioned JSON map into an editable draft/saved version.
+ * Rejects malformed, oversized, or broken-reference payloads without mutating the current map!
+ */
+export async function adminImportMapJson(
+  adminId: string,
+  versionId: string,
+  rawJson: string,
+): Promise<IndoorMapBundle> {
+  const current = await adminGetMapVersionBundle(adminId, versionId);
+  if (!current) throw new AppError('NOT_FOUND');
+  if (current.version.status !== 'draft' && current.version.status !== 'saved') {
+    throw new AppError('INDOOR_VERSION_LOCKED');
+  }
+  const allowedFloorIds = new Set(
+    db.indoor.floors
+      .filter((f) => f.branch_id === current.branchId && resolveFloorStatus(f) !== 'deleted')
+      .map((f) => f.id),
+  );
+  const parsed = parseAndValidateIndoorMapImport(rawJson, allowedFloorIds.size > 0 ? allowedFloorIds : undefined);
+  if (!parsed.ok) {
+    throw new AppError('VALIDATION');
+  }
+  return adminSaveDraftContents(adminId, versionId, {
+    title: parsed.payload.title || current.version.title,
+    notes: parsed.payload.notes || current.version.notes,
+    objects: parsed.payload.objects,
+    nodes: parsed.payload.nodes,
+    edges: parsed.payload.edges,
+    expectedUpdatedAt: current.version.updated_at,
+    markSaved: true,
+  });
 }
 
 /** Rolls back to an archived map version by re-publishing it after validation. */
@@ -1196,4 +1826,222 @@ export async function adminCreateQrLocation(
   recordHistory(ver.branch_id, ver.id, 'create_qr', adminId, admin.full_name, `Tạo mã QR "${label}"`);
   await persistAndEmit();
   return { ...created };
+}
+
+const FLOORPLAN_BUCKET = 'floorplans';
+
+function decodeBase64Bytes(base64: string): Uint8Array {
+  return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+}
+
+/**
+ * Uploads a floorplan reference image to Supabase Storage (`floorplans` bucket) and returns
+ * the public URL. Never stores base64 payloads inside PostgreSQL tables.
+ */
+export async function adminUploadFloorplanImage(
+  adminId: string,
+  branchId: string,
+  floorId: string,
+  base64: string,
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp' = 'image/jpeg',
+): Promise<string> {
+  if (!isRemote()) {
+    requireAdmin(adminId);
+    // In local unit-test / demo mode without Supabase Storage, return a deterministic storage-like URL.
+    return `storage://floorplans/${branchId}/${floorId}/${uid()}.jpg`;
+  }
+  const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+  const path = `${branchId}/${floorId}/${uid()}.${ext}`;
+  const files = remoteClient().storage.from(FLOORPLAN_BUCKET);
+  const { error } = await files.upload(path, decodeBase64Bytes(base64), {
+    contentType: mimeType,
+    cacheControl: '31536000',
+  });
+  if (error) throw new AppError(error.name === 'StorageUnknownError' ? 'NETWORK_ERROR' : 'PHOTO_FAILED');
+  return files.getPublicUrl(path).data.publicUrl;
+}
+
+// ============================================================================
+// DOCTOR LOCATION ASSIGNMENTS (Branch -> Building -> Floor -> Published Room)
+// ============================================================================
+
+export async function listDoctorLocationAssignments(doctorId?: string): Promise<DoctorLocationAssignment[]> {
+  if (isRemote()) {
+    await sync(['doctorLocationAssignments'], 40);
+  } else {
+    await delay(30);
+  }
+  const list = doctorId
+    ? db.doctorLocationAssignments.filter((a) => a.doctor_id === doctorId)
+    : db.doctorLocationAssignments;
+  return list.map((a) => ({ ...a }));
+}
+
+export interface SaveDoctorLocationAssignmentInput {
+  id?: string;
+  doctor_id: string;
+  branch_id: string;
+  building_id: string;
+  floor_id: string;
+  room_object_id: string;
+  schedule_note?: string;
+  effective_from?: string | null;
+  effective_to?: string | null;
+  is_primary?: boolean;
+  status?: 'active' | 'inactive' | 'archived';
+}
+
+/**
+ * Admin-only: assigns a doctor to a verified active room on a PUBLISHED indoor map,
+ * enforcing Branch -> Building -> Floor -> Room integrity and syncing primary room metadata.
+ */
+export async function adminSaveDoctorLocationAssignment(
+  adminId: string,
+  input: SaveDoctorLocationAssignmentInput,
+): Promise<DoctorLocationAssignment> {
+  if (isRemote()) {
+    return rpcWrite<DoctorLocationAssignment>('app_admin_save_doctor_assignment', {
+      p_input: {
+        ...input,
+        schedule_note: input.schedule_note?.trim() ?? '',
+        is_primary: Boolean(input.is_primary),
+        status: input.status ?? 'active',
+      },
+    });
+  }
+  await delay(50);
+  requireAdmin(adminId);
+  const doctor = db.doctors.find((d) => d.id === input.doctor_id);
+  if (!doctor) throw new AppError('NOT_FOUND');
+
+  const bundle = await getPublishedIndoorMap(input.branch_id);
+  const check = validateDoctorLocationHierarchy(
+    {
+      branchId: input.branch_id,
+      buildingId: input.building_id,
+      floorId: input.floor_id,
+      roomObjectId: input.room_object_id,
+    },
+    bundle,
+  );
+  if (!check.ok) {
+    throw new AppError('VALIDATION');
+  }
+
+  const ts = nowIso();
+  const isPrimary = Boolean(input.is_primary);
+  const status = input.status ?? 'active';
+
+  if (isPrimary) {
+    for (const a of db.doctorLocationAssignments) {
+      if (a.doctor_id === input.doctor_id && a.id !== input.id && a.is_primary) {
+        a.is_primary = false;
+        a.updated_at = ts;
+      }
+    }
+  }
+
+  let saved: DoctorLocationAssignment;
+  if (input.id) {
+    const existing = db.doctorLocationAssignments.find((a) => a.id === input.id && a.doctor_id === input.doctor_id);
+    if (!existing) throw new AppError('NOT_FOUND');
+    Object.assign(existing, {
+      branch_id: input.branch_id,
+      building_id: input.building_id,
+      floor_id: input.floor_id,
+      room_object_id: check.room.id,
+      room_code: check.room.code,
+      room_name: check.room.name,
+      schedule_note: (input.schedule_note ?? existing.schedule_note).trim(),
+      effective_from: input.effective_from !== undefined ? input.effective_from : existing.effective_from,
+      effective_to: input.effective_to !== undefined ? input.effective_to : existing.effective_to,
+      is_primary: isPrimary,
+      status,
+      updated_at: ts,
+    });
+    saved = existing;
+  } else {
+    saved = {
+      id: 'dla-' + uid(),
+      doctor_id: input.doctor_id,
+      branch_id: input.branch_id,
+      building_id: input.building_id,
+      floor_id: input.floor_id,
+      room_object_id: check.room.id,
+      room_code: check.room.code,
+      room_name: check.room.name,
+      schedule_note: (input.schedule_note ?? '').trim(),
+      effective_from: input.effective_from ?? null,
+      effective_to: input.effective_to ?? null,
+      is_primary: isPrimary,
+      status,
+      created_at: ts,
+      updated_at: ts,
+    };
+    db.doctorLocationAssignments.unshift(saved);
+  }
+
+  // Sync primary location onto doctor & published map room object
+  if (isPrimary && status === 'active') {
+    const prevRoom = doctor.room;
+    const prevBranch = doctor.branch_id;
+    doctor.branch_id = input.branch_id;
+    doctor.building_id = input.building_id;
+    doctor.floor_id = input.floor_id;
+    doctor.room_object_id = check.room.id;
+    doctor.room = check.room.code;
+
+    // Also link doctor_id onto the room object in db.indoor.objects so room search & navigation match immediately
+    const liveRoom = db.indoor.objects.find((o) => o.id === check.room.id);
+    if (liveRoom && !liveRoom.doctor_ids.includes(doctor.id)) {
+      liveRoom.doctor_ids.push(doctor.id);
+    }
+
+    if (prevRoom !== doctor.room || prevBranch !== doctor.branch_id) {
+      autoRevokeDoctorRoomQrs(doctor.id);
+    }
+  }
+
+  writeAuditLog({
+    actorId: adminId,
+    actorRole: 'admin',
+    action: 'update_doctor_location',
+    entityType: 'doctor_location_assignment',
+    entityId: saved.id,
+    beforeData: null,
+    afterData: { ...saved } as unknown as Record<string, unknown>,
+    reason: saved.schedule_note || `Phân công phòng ${saved.room_code}`,
+  });
+  await persistAndEmit();
+  return { ...saved };
+}
+
+export async function adminDeleteDoctorLocationAssignment(
+  adminId: string,
+  assignmentId: string,
+  reason = '',
+): Promise<{ deleted: true }> {
+  if (isRemote()) {
+    return rpcWrite<{ deleted: true }>('app_admin_delete_doctor_assignment', {
+      p_id: assignmentId,
+      p_reason: reason.trim(),
+    });
+  }
+  await delay(40);
+  requireAdmin(adminId);
+  const idx = db.doctorLocationAssignments.findIndex((a) => a.id === assignmentId);
+  if (idx === -1) throw new AppError('NOT_FOUND');
+  const [removed] = db.doctorLocationAssignments.splice(idx, 1);
+  writeAuditLog({
+    actorId: adminId,
+    actorRole: 'admin',
+    action: 'delete_doctor_location',
+    entityType: 'doctor_location_assignment',
+    entityId: assignmentId,
+    beforeData: removed as unknown as Record<string, unknown>,
+    afterData: null,
+    reason: reason.trim() || 'Xóa phân công địa điểm bác sĩ',
+  });
+  await persistAndEmit();
+  return { deleted: true };
 }

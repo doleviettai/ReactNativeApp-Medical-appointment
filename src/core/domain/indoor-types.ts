@@ -10,15 +10,26 @@
  *         → IndoorQrLocation (Điểm định vị QR xác thực)
  */
 
-export type IndoorMapStatus = 'draft' | 'published' | 'archived';
+import type { EntityLifecycleStatus } from './types';
+
+export type IndoorMapStatus = 'draft' | 'saved' | 'published' | 'archived';
+
+export type IndoorVerificationStatus = 'sample' | 'draft' | 'verified';
+
+export type MeasurementUnit = 'm' | 'cm' | 'mm';
 
 export type IndoorObjectType =
   | 'wall'
   | 'corridor'
   | 'room'
+  | 'doctor_office'
+  | 'ultrasound'
+  | 'xray'
   | 'waiting_area'
   | 'entrance'
   | 'exit'
+  | 'emergency_exit'
+  | 'door'
   | 'elevator'
   | 'stairs'
   | 'escalator'
@@ -29,7 +40,13 @@ export type IndoorObjectType =
   | 'payment'
   | 'emergency'
   | 'parking'
+  | 'outdoor_walkway'
+  | 'utility'
   | 'restricted_area'
+  | 'wheelchair_path'
+  | 'qr_point'
+  | 'waypoint'
+  | 'junction'
   | 'landmark';
 
 export type IndoorNavNodeType =
@@ -74,29 +91,68 @@ export interface IndoorBuilding {
   name: string;
   zone_name: string;
   description: string;
+  expected_floors?: number;
+  display_info?: string;
   sort_order: number;
+  status?: EntityLifecycleStatus;
   is_active: boolean;
+  archived_at?: string | null;
+  deleted_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface BuildingDependencies {
+  floors: number;
+  rooms: number;
+  nodes: number;
+  edges: number;
+  qrs: number;
+  doctors: number;
+  appointments: number;
+  canHardDelete: boolean;
 }
 
 export interface IndoorFloor {
   id: string;
   branch_id: string;
   building_id: string;
+  code?: string;
   floor_number: number;
   name: string;
+  description?: string;
   /** Physical floor dimensions in meters. */
   width_meters: number;
   height_meters: number;
+  /** Physical floor-to-ceiling height in meters (shared by 2D metadata & 3D extrusion). */
+  ceiling_height_meters?: number;
   /** Optional blueprint/image reference layer (must be digitized to be routable). */
   reference_image_uri: string;
   reference_image_opacity: number;
   reference_scale: number;
+  /** Measurement calibration metadata. */
+  calibration_unit?: MeasurementUnit;
+  pixels_per_meter?: number;
+  grid_size_meters?: number;
+  verification_status?: IndoorVerificationStatus;
   sort_order: number;
+  status?: EntityLifecycleStatus;
   is_active: boolean;
+  archived_at?: string | null;
+  deleted_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface FloorDependencies {
+  rooms: number;
+  objects: number;
+  nodes: number;
+  edges: number;
+  qrs: number;
+  doctors: number;
+  appointments: number;
+  canHardDelete: boolean;
 }
 
 export interface IndoorMapVersion {
@@ -109,6 +165,10 @@ export interface IndoorMapVersion {
   /** Parent version ID if cloned from an existing version. */
   parent_version_id: string | null;
   created_by: string;
+  saved_by?: string | null;
+  saved_at?: string | null;
+  min_corridor_width_meters?: number;
+  verification_status?: IndoorVerificationStatus;
   published_by: string | null;
   published_at: string | null;
   archived_at: string | null;
@@ -128,6 +188,12 @@ export interface IndoorMapObject {
   y: number;
   width: number;
   height: number;
+  /** Optional rotation in degrees clockwise. */
+  rotation_deg?: number;
+  /** Optional physical ceiling/structure height in meters (only when relevant). */
+  elevation_meters?: number | null;
+  /** Optional structured metadata (e.g. stair stepCount, startFloor, endFloor, corridorType, accessible). */
+  metadata?: Record<string, unknown>;
   /** Display room code (e.g., P.203, TM-01). Required for room objects. */
   code: string;
   /** Display name (e.g., Phòng khám Nội tổng quát 203). */
@@ -143,6 +209,16 @@ export interface IndoorMapObject {
   is_restricted: boolean;
   is_active: boolean;
   is_visible: boolean;
+  /** Editor position lock (prevents accidental move/resize). */
+  is_locked?: boolean;
+  /** Optional custom display color hex (overrides default type fill/border). */
+  color?: string;
+  /** Optional custom icon name. */
+  icon?: string;
+  /** Optional linked floor ID (e.g., for vertical connectors / stairs / elevators). */
+  linked_floor_id?: string | null;
+  /** Whether dimensions/position are sample/draft or verified by Admin. */
+  verification_status?: IndoorVerificationStatus;
   /** Navigation node directly outside this room/facility door. */
   entry_node_id: string | null;
   sort_order: number;
@@ -204,14 +280,18 @@ export type IndoorMapChangeAction =
   | 'create_building'
   | 'update_building'
   | 'delete_building'
+  | 'set_building_status'
   | 'create_floor'
   | 'update_floor'
   | 'delete_floor'
+  | 'set_floor_status'
+  | 'clone_floor'
   | 'create_draft'
   | 'save_draft'
   | 'publish_map'
   | 'rollback_map'
   | 'archive_map'
+  | 'import_map'
   | 'toggle_edge_status'
   | 'create_qr'
   | 'deactivate_qr';
@@ -239,7 +319,7 @@ export interface IndoorMapBundle {
   qrLocations: IndoorQrLocation[];
 }
 
-export type IndoorValidationSeverity = 'error' | 'warning';
+export type IndoorValidationSeverity = 'error' | 'warning' | 'info';
 
 export type IndoorValidationCode =
   | 'ROOM_MISSING_NAME'
@@ -247,6 +327,16 @@ export type IndoorValidationCode =
   | 'DUPLICATE_ROOM_CODE'
   | 'OUT_OF_FLOOR_BOUNDS'
   | 'INVALID_COORDINATES'
+  | 'INVALID_SCALE'
+  | 'ZERO_DIMENSION'
+  | 'ROOM_OVERLAP'
+  | 'CORRIDOR_TOO_NARROW'
+  | 'DOOR_NOT_ADJACENT'
+  | 'FLOOR_MISSING_BUILDING'
+  | 'BUILDING_INACTIVE'
+  | 'FLOOR_INACTIVE'
+  | 'NO_ROOMS_DEFINED'
+  | 'WHEELCHAIR_PATH_BROKEN'
   | 'DUPLICATE_NODE_COORDS'
   | 'ORPHAN_NODE'
   | 'DISCONNECTED_CORRIDOR'
@@ -256,7 +346,8 @@ export type IndoorValidationCode =
   | 'EDGE_CROSSES_RESTRICTED_AREA'
   | 'IMAGE_ONLY_MAP_NOT_ROUTABLE'
   | 'NO_ENTRANCE_NODE'
-  | 'ROOM_MISSING_ENTRY_NODE';
+  | 'ROOM_MISSING_ENTRY_NODE'
+  | 'MAP_SUMMARY_INFO';
 
 export interface IndoorValidationIssue {
   id: string;
@@ -272,6 +363,7 @@ export interface IndoorValidationReport {
   isValid: boolean;
   errorCount: number;
   warningCount: number;
+  infoCount: number;
   issues: IndoorValidationIssue[];
 }
 
@@ -345,7 +437,13 @@ export type IndoorRouteErrorCode =
 
 export type IndoorRouteResult =
   | { ok: true; route: IndoorRoute }
-  | { ok: false; errorCode: IndoorRouteErrorCode; fallbackAvailable?: boolean; detail?: string };
+  | {
+      ok: false;
+      errorCode: IndoorRouteErrorCode;
+      fallbackAvailable?: boolean;
+      detail?: string;
+      suggestedStarts?: { id: string; label: string }[];
+    };
 
 export interface ResolvedIndoorPosition {
   source: IndoorPositionSource;
@@ -382,6 +480,7 @@ export interface IndoorPositioningAdapter {
 
 export const OBJECT_TYPES_REQUIRING_ROOM_META: ReadonlySet<IndoorObjectType> = new Set([
   'room',
+  'doctor_office',
 ]);
 
 export const AMENITY_OBJECT_TYPES: ReadonlySet<IndoorObjectType> = new Set([
@@ -393,9 +492,13 @@ export const AMENITY_OBJECT_TYPES: ReadonlySet<IndoorObjectType> = new Set([
   'reception',
   'waiting_area',
   'lab',
+  'ultrasound',
+  'xray',
   'payment',
   'emergency',
+  'emergency_exit',
   'exit',
   'entrance',
   'parking',
+  'utility',
 ]);

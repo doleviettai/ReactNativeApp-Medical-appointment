@@ -8,6 +8,7 @@
  */
 import type { PostgrestError, SupabaseClient } from '@supabase/supabase-js';
 
+import { DEFAULT_GPS_SETTINGS } from '../domain/geo-rules';
 import type { Appointment, AppointmentEvent, EventAction, Prescription, PrescriptionItem, RescheduleBatch, RescheduleBatchItem, Role, TimeSlot } from '../domain/types';
 import { AppError, type AppErrorCode } from '../errors';
 import { addDays, clinicDate } from '../utils/format';
@@ -38,6 +39,9 @@ function clearDb() {
     if (Array.isArray(db[key])) Object.assign(db, { [key]: [] });
   }
   db.indoor = createEmptyIndoorDb();
+  db.gpsSettings = { ...DEFAULT_GPS_SETTINGS };
+  db.locationQrCodes = [];
+  db.locationQrHistory = [];
   db.passwords = {};
   db.idempotencyKeys = {};
   db.noShowPolicy = { ...db.noShowPolicy, enabled: false };
@@ -81,6 +85,11 @@ const SQLSTATE_CODES: Record<string, AppErrorCode> = {
   '40001': 'CONFLICT',
   P0002: 'NOT_FOUND',
   '22023': 'ACTION_NOT_ALLOWED',
+  PGRST202: 'SCHEMA_OUTDATED',
+  PGRST205: 'SCHEMA_OUTDATED',
+  '42P01': 'SCHEMA_OUTDATED',
+  '42883': 'SCHEMA_OUTDATED',
+  '42703': 'SCHEMA_OUTDATED',
 };
 
 export function toAppError(error: Pick<PostgrestError, 'message' | 'code'>, status?: number): AppError {
@@ -163,7 +172,7 @@ function mergeSlots(rows: TimeSlot[], replaces: (slot: TimeSlot) => boolean) {
 
 type Apply = () => void;
 export type RemoteTable =
-  | 'profiles' | 'specialties' | 'branches' | 'branchHistory' | 'doctors' | 'slots' | 'appointments' | 'events'
+  | 'profiles' | 'specialties' | 'branches' | 'branchHistory' | 'gpsSettings' | 'locationQrCodes' | 'locationQrHistory' | 'doctors' | 'doctorLocationAssignments' | 'slots' | 'appointments' | 'events'
   | 'absences' | 'batches' | 'prescriptions' | 'reminders' | 'followUps' | 'payments' | 'policy' | 'flags' | 'notifications'
   | 'medicalServices' | 'serviceOrders' | 'paymentSettings' | 'bankTransactions'
   | `slots:${string}` | `doctorSlots:${string}` | `indoor:${string}` | `indoorVersion:${string}`;
@@ -186,14 +195,38 @@ const LOADERS: Record<Exclude<RemoteTable, `${string}:${string}`>, () => Promise
     const rows = await fetchRows<MockDb['branchLocationHistory'][number]>('branch_location_history', ['changed_by'], { descending: true, max: 500 });
     return () => (db.branchLocationHistory = rows);
   },
+  gpsSettings: async () => {
+    const [row] = await fetchRows<MockDb['gpsSettings']>('gps_settings', ['updated_by'], { optional: true });
+    return () => {
+      if (row) db.gpsSettings = { ...DEFAULT_GPS_SETTINGS, ...row };
+    };
+  },
+  locationQrCodes: async () => {
+    const rows = await fetchRows<MockDb['locationQrCodes'][number]>('location_qr_codes', ['room_code', 'location_hint', 'revoke_reason'], { descending: true, max: 500, optional: true });
+    return () => (db.locationQrCodes = rows);
+  },
+  locationQrHistory: async () => {
+    const rows = await fetchRows<MockDb['locationQrHistory'][number]>('location_qr_history', ['actor_name', 'reason'], { descending: true, max: 500, optional: true });
+    return () => (db.locationQrHistory = rows);
+  },
   doctors: async () => {
     const rows = await fetchRows<MockDb['doctors'][number]>('doctors', ['bio', 'room']);
     for (const d of rows) {
       d.years_experience = d.years_experience ?? 0;
       d.consultation_fee = Number(d.consultation_fee ?? 0);
       d.branch_id = d.branch_id ?? undefined;
+      d.building_id = d.building_id ?? null;
+      d.floor_id = d.floor_id ?? null;
+      d.room_object_id = d.room_object_id ?? null;
     }
     return () => (db.doctors = rows);
+  },
+  doctorLocationAssignments: async () => {
+    const rows = await fetchRows<MockDb['doctorLocationAssignments'][number]>('doctor_location_assignments', ['room_code', 'room_name', 'schedule_note'], {
+      descending: true,
+      optional: true,
+    });
+    return () => (db.doctorLocationAssignments = rows);
   },
   slots: async () => {
     const since = addDays(clinicDate(), -SLOT_HISTORY_DAYS);
@@ -495,21 +528,38 @@ export function startRemoteSession(user: { id: string; role: Role }) {
     if (realtimeTimer) clearTimeout(realtimeTimer);
     realtimeTimer = setTimeout(refreshRemote, 400);
   };
+  let hadChannelDrop = false;
+  const onSubscribeStatus = (status: string) => {
+    if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+      hadChannelDrop = true;
+    } else if (status === 'SUBSCRIBED' && hadChannelDrop) {
+      hadChannelDrop = false;
+      refreshRemote();
+    }
+  };
   let channel = client.channel(`app:${user.id}`);
   for (const table of ['appointments', 'notifications', 'branches', 'payments', 'service_orders']) {
     channel = channel.on('postgres_changes', { event: '*', schema: 'public', table }, onChange);
   }
-  channel.subscribe();
-  // Separate channels: on a database without the map or bank tables only that subscription fails, not the ones above.
+  channel.subscribe(onSubscribeStatus);
+  // Separate channels: on a database without the map/gps/qr/bank tables only that subscription fails, not the ones above.
   client
     .channel(`indoor:${user.id}`)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_map_versions' }, onChange)
-    .subscribe();
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_buildings' }, onChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_floors' }, onChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_qr_locations' }, onChange)
+    .subscribe(onSubscribeStatus);
+  client
+    .channel(`gps-qr:${user.id}`)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'gps_settings' }, onChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'location_qr_codes' }, onChange)
+    .subscribe(onSubscribeStatus);
   if (user.role === 'admin') {
     client
       .channel(`bank:${user.id}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'bank_transactions' }, onChange)
-      .subscribe();
+      .subscribe(onSubscribeStatus);
   }
 }
 

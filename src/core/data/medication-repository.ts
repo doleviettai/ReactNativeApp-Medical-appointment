@@ -90,7 +90,14 @@ export async function doctorCreatePrescription(
   const doctor = requireDoctorProfile(doctorUserId);
   const appt = db.appointments.find((a) => a.id === input.appointmentId && a.doctor_id === doctor.id);
   if (!appt) throw new AppError('NOT_FOUND');
+  if (appt.status !== 'confirmed' && appt.status !== 'completed') throw new AppError('ACTION_NOT_ALLOWED');
   if (!input.items.length) throw new AppError('VALIDATION');
+
+  const isIsoDate = (v: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+    const d = new Date(`${v}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+  };
 
   const ts = nowIso();
   const rxId = 'rx-' + uid();
@@ -98,6 +105,7 @@ export async function doctorCreatePrescription(
 
   const items: PrescriptionItem[] = input.items.map((draft, idx) => {
     const startDate = draft.start_date || today;
+    if (!isIsoDate(startDate)) throw new AppError('VALIDATION');
     const endDate = addDays(startDate, Math.max(0, draft.duration_days - 1));
     return {
       id: `rxi-${rxId}-${idx + 1}`,
@@ -180,6 +188,7 @@ export async function doctorUpdateOrCancelPrescription(
   const doctor = requireDoctorProfile(doctorUserId);
   const rx = db.prescriptions.find((p) => p.id === prescriptionId && p.doctor_id === doctor.id);
   if (!rx) throw new AppError('NOT_FOUND');
+  if (rx.status === 'cancelled') throw new AppError('STATE_CHANGED');
 
   const before = { status: rx.status, version: rx.version, item_count: rx.items.length };
   const ts = nowIso();
@@ -275,7 +284,12 @@ export async function doctorCreateFollowUp(
   const doctor = requireDoctorProfile(doctorUserId);
   const appt = db.appointments.find((a) => a.id === input.appointmentId && a.doctor_id === doctor.id);
   if (!appt) throw new AppError('NOT_FOUND');
+  if (appt.status !== 'confirmed' && appt.status !== 'completed') throw new AppError('ACTION_NOT_ALLOWED');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.recommendedDate)) throw new AppError('VALIDATION');
+  const parsedDate = new Date(`${input.recommendedDate}T00:00:00Z`);
+  if (Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== input.recommendedDate) {
+    throw new AppError('VALIDATION');
+  }
   if (input.recommendedDate < clinicDate()) throw new AppError('VALIDATION');
 
   const ts = nowIso();
@@ -370,9 +384,16 @@ export async function patientUpdateReminderStatus(
 
   const ts = nowIso();
   reminder.status = status;
-  if (status === 'taken') reminder.taken_at = ts;
-  if (status === 'paused') reminder.paused_at = ts;
-  if (status === 'pending') reminder.paused_at = null;
+  if (status === 'taken') {
+    reminder.taken_at = ts;
+    reminder.paused_at = null;
+  } else if (status === 'paused') {
+    reminder.paused_at = ts;
+    reminder.taken_at = null;
+  } else {
+    reminder.paused_at = null;
+    reminder.taken_at = null;
+  }
   reminder.updated_at = ts;
 
   emitChange();

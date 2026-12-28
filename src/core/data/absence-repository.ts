@@ -12,6 +12,7 @@ import {
   validateReassignment,
   type AffectedPreviewSummary,
 } from '../domain/absence-rules';
+import { slotInstant } from '../domain/appointment-rules';
 import type {
   AbsenceSession,
   DoctorAbsence,
@@ -380,12 +381,16 @@ export async function executeBulkReschedule(
         }
 
         // Apply atomic state transition
+        if (appt.hold_expires_at) {
+          throw new AppError('ACTION_NOT_ALLOWED');
+        }
         const oldSlot = db.slots.find((s) => s.id === appt.slot_id);
         if (oldSlot) oldSlot.is_booked = false;
         targetSlot.is_booked = true;
         setDoctor(appt, targetDoctor.doctor.id);
         appt.slot_id = targetSlot.id;
         appt.branch_id = targetSlot.branch_id ?? targetDoctor.doctor.branch_id ?? appt.branch_id;
+        appt.checkin_qr_expires_at = new Date(slotInstant(targetSlot, true) + 30 * 60_000).toISOString();
         appt.patient_reselect_required = false;
         appt.needs_manual_reschedule = false;
         appt.updated_at = nowIso();

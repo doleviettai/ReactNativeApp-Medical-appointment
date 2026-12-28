@@ -1,22 +1,47 @@
 import {
+  adminCheckBuildingDependencies,
+  adminCheckFloorDependencies,
+  adminCloneFloor,
   adminCreateDraftMap,
   adminCreateQrLocation,
+  adminDeleteBuilding,
+  adminDeleteDoctorLocationAssignment,
+  adminDeleteFloor,
+  adminExportMapJson,
   adminGetMapVersionBundle,
+  adminImportMapJson,
   adminListIndoorVersions,
   adminPublishMapVersion,
+  adminRestoreVersionAsNew,
   adminRollbackMapVersion,
   adminSaveBuilding,
+  adminSaveDoctorLocationAssignment,
   adminSaveDraftContents,
   adminSaveFloor,
+  adminSetBuildingStatus,
+  adminSetFloorStatus,
   adminToggleEdgeOpenStatus,
+  adminUploadFloorplanImage,
   adminValidateMapVersion,
   calculateIndoorRoute,
   getAppointmentIndoorTarget,
   getDoctorIndoorWorkspace,
   getPublishedIndoorMap,
+  listDoctorLocationAssignments,
   resolveIndoorQrCode,
   searchIndoorRooms,
 } from '@/core/data/indoor-repository';
+import {
+  adminCreateLocationQr,
+  adminListLocationQrHistory,
+  adminListLocationQrs,
+  adminReplaceLocationQr,
+  adminRevokeLocationQr,
+  doctorCreateRoomQr,
+  doctorRevokeMyQr,
+  getDoctorQrWorkspace,
+  verifyLocationQr,
+} from '@/core/data/location-qr-repository';
 import type { IndoorObjectType } from '@/core/domain/indoor-types';
 import { useMutation } from '@/shared/hooks/use-mutation';
 import { useQuery } from '@/shared/hooks/use-query';
@@ -86,8 +111,36 @@ export function useAdminSaveBuilding() {
   return useMutation(adminSaveBuilding);
 }
 
+export function useAdminCheckBuildingDependencies() {
+  return useMutation(adminCheckBuildingDependencies);
+}
+
+export function useAdminSetBuildingStatus() {
+  return useMutation(adminSetBuildingStatus);
+}
+
+export function useAdminDeleteBuilding() {
+  return useMutation(adminDeleteBuilding);
+}
+
 export function useAdminSaveFloor() {
   return useMutation(adminSaveFloor);
+}
+
+export function useAdminCheckFloorDependencies() {
+  return useMutation(adminCheckFloorDependencies);
+}
+
+export function useAdminSetFloorStatus() {
+  return useMutation(adminSetFloorStatus);
+}
+
+export function useAdminDeleteFloor() {
+  return useMutation(adminDeleteFloor);
+}
+
+export function useAdminCloneFloor() {
+  return useMutation(adminCloneFloor);
 }
 
 export function useAdminCreateDraftMap() {
@@ -110,6 +163,18 @@ export function useAdminRollbackMap() {
   return useMutation(adminRollbackMapVersion);
 }
 
+export function useAdminRestoreVersionAsNew() {
+  return useMutation(adminRestoreVersionAsNew);
+}
+
+export function useAdminExportMapJson() {
+  return useMutation(adminExportMapJson);
+}
+
+export function useAdminImportMapJson() {
+  return useMutation(adminImportMapJson);
+}
+
 export function useAdminToggleEdgeStatus() {
   return useMutation(adminToggleEdgeOpenStatus);
 }
@@ -117,3 +182,50 @@ export function useAdminToggleEdgeStatus() {
 export function useAdminCreateQr() {
   return useMutation(adminCreateQrLocation);
 }
+
+export function useAdminUploadFloorplan() {
+  return useMutation(adminUploadFloorplanImage);
+}
+
+// ---------- Unified Location & Doctor QR Hooks ----------
+
+export function useAdminLocationQrs(adminId: string | undefined, branchId?: string) {
+  return useQuery(
+    adminId ? `location-qr:admin:${adminId}:${branchId ?? 'all'}` : null,
+    () => adminListLocationQrs(adminId!, branchId),
+  );
+}
+
+export function useAdminLocationQrHistory(adminId: string | undefined, branchId?: string, qrId?: string) {
+  return useQuery(
+    adminId ? `location-qr:history:${adminId}:${branchId ?? 'all'}:${qrId ?? 'all'}` : null,
+    () => adminListLocationQrHistory(adminId!, branchId, qrId),
+  );
+}
+
+export const useAdminCreateLocationQr = () => useMutation(adminCreateLocationQr);
+export const useAdminRevokeLocationQr = () => useMutation(adminRevokeLocationQr);
+export const useAdminReplaceLocationQr = () => useMutation(adminReplaceLocationQr);
+
+export function useDoctorQrWorkspace(userId: string | undefined) {
+  return useQuery(
+    userId ? `location-qr:doctor:${userId}` : null,
+    () => getDoctorQrWorkspace(userId!),
+  );
+}
+
+export const useDoctorCreateRoomQr = () => useMutation(doctorCreateRoomQr);
+export const useDoctorRevokeMyQr = () => useMutation(doctorRevokeMyQr);
+export const useVerifyLocationQr = () => useMutation(verifyLocationQr);
+
+// ---------- Doctor Location Assignment Hooks ----------
+
+export function useDoctorLocationAssignments(doctorId: string | undefined) {
+  return useQuery(
+    doctorId ? `doctor-location-assignments:${doctorId}` : null,
+    () => listDoctorLocationAssignments(doctorId),
+  );
+}
+
+export const useAdminSaveDoctorAssignment = () => useMutation(adminSaveDoctorLocationAssignment);
+export const useAdminDeleteDoctorAssignment = () => useMutation(adminDeleteDoctorLocationAssignment);

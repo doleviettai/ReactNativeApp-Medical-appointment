@@ -48,7 +48,13 @@ export function NotificationsScreen() {
 
   function open(item: AppNotification) {
     if (user && !item.read_at) void markRead.run(user.id, [item.id]);
-    if (item.deep_link.startsWith('/')) router.push(item.deep_link as Href);
+    const link = item.deep_link;
+    if (link.startsWith('/') && !link.startsWith('//')) {
+      const portalPrefix = user?.role === 'patient' ? '/client' : user?.role === 'doctor' ? '/doctor' : '/admin';
+      if (link === portalPrefix || link.startsWith(`${portalPrefix}/`)) {
+        router.push(link as Href);
+      }
+    }
   }
 
   return (

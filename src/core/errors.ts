@@ -80,6 +80,8 @@ export type AppErrorCode =
   | 'INDOOR_VERSION_LOCKED'
   /** Indoor map failed pre-publish validation. */
   | 'INDOOR_MAP_INVALID'
+  /** Database schema or RPC migration is missing on the connected Supabase project. */
+  | 'SCHEMA_OUTDATED'
   /** Network failure (retryable). */
   | 'NETWORK_ERROR'
   | 'UNKNOWN';

@@ -27,6 +27,7 @@ import type {
 import { AppError } from '../errors';
 import { closeMoney, requireServicesClosed } from './payment-store';
 import * as actions from './remote-actions';
+import { autoRevokeDoctorRoomQrs } from './location-qr-repository';
 import { isRemote, rpcWrite, sync } from './remote';
 import {
   db,
@@ -92,7 +93,7 @@ export async function adminConfirm(adminId: string, ids: readonly string[]): Pro
   let changed = 0;
   for (const id of ids) {
     const a = db.appointments.find((x) => x.id === id);
-    if (!a || a.status !== 'pending') continue;
+    if (!a || a.status !== 'pending' || a.hold_expires_at) continue;
     a.status = 'confirmed';
     a.hold_expires_at = null;
     a.updated_at = nowIso();
@@ -119,6 +120,13 @@ export async function adminCancel(adminId: string, id: string, reason: string): 
   a.cancel_reason = reason.trim();
   a.updated_at = nowIso();
   releaseSlot(a);
+  for (const fu of db.followUps) {
+    if (fu.booked_appointment_id === a.id && fu.status === 'booked') {
+      fu.status = 'pending';
+      fu.booked_appointment_id = null;
+      fu.updated_at = a.updated_at;
+    }
+  }
   logEvent(a, 'cancel', 'admin', { reason: a.cancel_reason });
   closeMoney(a, 'admin');
   emitChange();
@@ -300,7 +308,7 @@ export async function adminSaveDoctor(adminId: string, input: DoctorInput, docto
       id: 'd-' + uid(),
       profile_id: account.id,
       specialty_id: input.specialty_id,
-      branch_id: db.branches.find((b) => b.is_active)?.id ?? 'b1',
+      branch_id: db.branches.find((b) => b.is_active)?.id ?? '',
       bio: '',
       room: '',
       years_experience: 0,
@@ -311,15 +319,25 @@ export async function adminSaveDoctor(adminId: string, input: DoctorInput, docto
     db.doctors.push(doctor);
     account.role = 'doctor';
   }
+  const prevRoom = doctor.room;
+  const prevBranch = doctor.branch_id;
+  const prevActive = doctor.is_active;
   Object.assign(account, { full_name: input.full_name.trim(), phone: input.phone.trim(), updated_at: nowIso() });
   Object.assign(doctor, {
     specialty_id: input.specialty_id,
+    branch_id: input.branch_id ?? doctor.branch_id,
+    building_id: input.building_id !== undefined ? input.building_id : doctor.building_id ?? null,
+    floor_id: input.floor_id !== undefined ? input.floor_id : doctor.floor_id ?? null,
+    room_object_id: input.room_object_id !== undefined ? input.room_object_id : doctor.room_object_id ?? null,
     room: input.room.trim(),
     years_experience: input.years_experience,
     consultation_fee: input.consultation_fee,
     bio: input.bio.trim(),
     is_active: input.is_active,
   });
+  if (prevRoom !== doctor.room || prevBranch !== doctor.branch_id || prevActive !== doctor.is_active) {
+    autoRevokeDoctorRoomQrs(doctor.id);
+  }
   emitChange();
   return doctor.id;
 }
@@ -331,7 +349,9 @@ export async function adminSetDoctorActive(adminId: string, doctorId: string, ac
   requireAdmin(adminId);
   const doctor = db.doctors.find((d) => d.id === doctorId);
   if (!doctor) throw new AppError('NOT_FOUND');
+  const prevActive = doctor.is_active;
   doctor.is_active = active;
+  if (prevActive !== active) autoRevokeDoctorRoomQrs(doctor.id);
   emitChange();
 }
 
@@ -415,7 +435,10 @@ export async function adminDeleteSpecialty(adminId: string, id: string): Promise
   if (isRemote()) return actions.deleteSpecialty(id);
   await delay(300);
   requireAdmin(adminId);
-  if (db.doctors.some((d) => d.specialty_id === id)) throw new AppError('IN_USE');
+  if (!db.specialties.some((s) => s.id === id)) throw new AppError('NOT_FOUND');
+  if (db.doctors.some((d) => d.specialty_id === id) || db.followUps.some((f) => f.specialty_id === id)) {
+    throw new AppError('IN_USE');
+  }
   db.specialties = db.specialties.filter((s) => s.id !== id);
   emitChange();
 }
@@ -459,7 +482,7 @@ export async function adminSetUserRole(
       id: 'd-' + uid(),
       profile_id: profileId,
       specialty_id: doctorInfo.specialty_id,
-      branch_id: db.branches.find((b) => b.is_active)?.id ?? 'b1',
+      branch_id: db.branches.find((b) => b.is_active)?.id ?? '',
       bio: '',
       room: doctorInfo.room.trim(),
       years_experience: 0,

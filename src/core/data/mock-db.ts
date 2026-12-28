@@ -4,6 +4,7 @@
  * TODO: replace with Supabase (see clinic-repository.ts) — this file then becomes test fixtures.
  */
 import { slotInstant } from '../domain/appointment-rules';
+import { DEFAULT_GPS_SETTINGS } from '../domain/geo-rules';
 import { addDays, clinicDate } from '../utils/format';
 import { createInitialIndoorDb, type IndoorDbSlice } from './indoor-seed';
 import type {
@@ -17,8 +18,12 @@ import type {
   BranchLocationHistory,
   Doctor,
   DoctorAbsence,
+  DoctorLocationAssignment,
   EventAction,
   FollowUp,
+  GpsSettings,
+  LocationQrCode,
+  LocationQrHistory,
   MedicalService,
   MedicationReminder,
   NoShowPolicy,
@@ -41,6 +46,7 @@ export interface MockDb {
   branches: Branch[];
   branchLocationHistory: BranchLocationHistory[];
   doctors: Doctor[];
+  doctorLocationAssignments: DoctorLocationAssignment[];
   slots: TimeSlot[];
   appointments: Appointment[];
   events: AppointmentEvent[];
@@ -59,6 +65,9 @@ export interface MockDb {
   patientRiskFlagHistory: PatientRiskFlagHistory[];
   notifications: AppNotification[];
   auditLogs: AuditLog[];
+  gpsSettings: GpsSettings;
+  locationQrCodes: LocationQrCode[];
+  locationQrHistory: LocationQrHistory[];
   indoor: IndoorDbSlice;
   /** idempotency key → resource id (prevents duplicate mutations on retry). */
   idempotencyKeys: Record<string, { userId: string; operation: string; resourceId: string; createdAt: string }>;
@@ -735,6 +744,10 @@ export function createMockDb(now: Date = new Date()): MockDb {
     notifications: [],
     auditLogs: [],
     branchLocationHistory: [],
+    gpsSettings: { ...DEFAULT_GPS_SETTINGS, updated_at: now.toISOString() },
+    locationQrCodes: [],
+    locationQrHistory: [],
+    doctorLocationAssignments: [],
     indoor: createInitialIndoorDb(now),
     idempotencyKeys: {},
     passwords: {

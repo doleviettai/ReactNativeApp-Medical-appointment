@@ -151,8 +151,19 @@ function runShortestPath(
   startNodeId: string,
   goalNodeId: string,
   criteria: IndoorRouteCriteria,
+  penalizedEdgeIds?: ReadonlySet<string>,
 ): { nodeIds: string[]; edgeIds: string[]; totalDistance: number } | null {
-  const activeNodes = bundle.nodes.filter((n) => n.is_active);
+  const activeBuildingIds = new Set(
+    bundle.buildings.filter((b) => (b.status ? b.status === 'active' : b.is_active)).map((b) => b.id),
+  );
+  const activeFloorIds = new Set(
+    bundle.floors
+      .filter((f) => (f.status ? f.status === 'active' : f.is_active) && activeBuildingIds.has(f.building_id))
+      .map((f) => f.id),
+  );
+  const activeNodes = bundle.nodes.filter(
+    (n) => n.is_active && activeBuildingIds.has(n.building_id) && activeFloorIds.has(n.floor_id),
+  );
   const nodeById = new Map(activeNodes.map((n) => [n.id, n]));
   const startNode = nodeById.get(startNodeId);
   const goalNode = nodeById.get(goalNodeId);
@@ -215,7 +226,8 @@ function runShortestPath(
     for (const { edge, toNodeId } of adj.get(currentId) ?? []) {
       if (closedSet.has(toNodeId)) continue;
       const nbNode = nodeById.get(toNodeId)!;
-      const tentativeG = currG + edgeWeight(edge, currNode, nbNode, criteria);
+      const penalty = penalizedEdgeIds?.has(edge.id) ? 35 : 0;
+      const tentativeG = currG + edgeWeight(edge, currNode, nbNode, criteria) + penalty;
       if (tentativeG < (gScore.get(toNodeId) ?? Infinity)) {
         cameFrom.set(toNodeId, { prevNodeId: currentId, edge });
         gScore.set(toNodeId, tentativeG);
@@ -503,9 +515,36 @@ export function computeIndoorRoute(
   },
 ): IndoorRouteResult {
   const criteria: IndoorRouteCriteria = params.criteria ?? 'shortest';
-  const startNode = bundle.nodes.find((n) => n.id === params.startNodeId && n.is_active);
+  const activeBuildingIds = new Set(
+    bundle.buildings.filter((b) => (b.status ? b.status === 'active' : b.is_active)).map((b) => b.id),
+  );
+  const activeFloorIds = new Set(
+    bundle.floors
+      .filter((f) => (f.status ? f.status === 'active' : f.is_active) && activeBuildingIds.has(f.building_id))
+      .map((f) => f.id),
+  );
+  const suggestedStarts = bundle.nodes
+    .filter(
+      (n) =>
+        n.is_active &&
+        (n.node_type === 'entrance' || n.is_public_start) &&
+        activeBuildingIds.has(n.building_id) &&
+        activeFloorIds.has(n.floor_id) &&
+        n.id !== params.startNodeId,
+    )
+    .slice(0, 3)
+    .map((n) => ({ id: n.id, label: n.label || n.id }));
+
+  const startNode = bundle.nodes.find(
+    (n) => n.id === params.startNodeId && n.is_active && activeBuildingIds.has(n.building_id) && activeFloorIds.has(n.floor_id),
+  );
   if (!startNode) {
-    return { ok: false, errorCode: 'START_NODE_NOT_FOUND', detail: 'Không tìm thấy điểm xuất phát hợp lệ trên bản đồ.' };
+    return {
+      ok: false,
+      errorCode: 'START_NODE_NOT_FOUND',
+      detail: 'Không tìm thấy điểm xuất phát hợp lệ (hoặc tòa nhà/tầng đang tạm ngưng).',
+      suggestedStarts,
+    };
   }
 
   let destinationRoom: IndoorMapObject | null = null;
@@ -517,8 +556,17 @@ export function computeIndoorRoute(
     if (!rawRoom) {
       return { ok: false, errorCode: 'DESTINATION_NOT_FOUND', detail: 'Không tìm thấy phòng khám đích trên bản đồ.' };
     }
-    if (!rawRoom.is_active || !rawRoom.is_visible) {
-      return { ok: false, errorCode: 'ROOM_INACTIVE', detail: 'Phòng khám hiện đang đóng cửa hoặc ngừng hoạt động.' };
+    if (!activeBuildingIds.has(rawRoom.building_id) || !activeFloorIds.has(rawRoom.floor_id)) {
+      return { ok: false, errorCode: 'ROOM_INACTIVE', detail: 'Tòa nhà hoặc tầng chứa phòng khám này đang tạm ngưng hoạt động.' };
+    }
+    if (!rawRoom.is_active || !rawRoom.is_visible || rawRoom.is_restricted) {
+      return {
+        ok: false,
+        errorCode: 'ROOM_INACTIVE',
+        detail: rawRoom.is_restricted
+          ? 'Phòng thuộc khu vực hạn chế, không cho phép dẫn đường công cộng.'
+          : 'Phòng khám hiện đang đóng cửa hoặc ngừng hoạt động.',
+      };
     }
     destinationRoom = rawRoom;
     destinationNodeId = rawRoom.entry_node_id;
@@ -526,7 +574,9 @@ export function computeIndoorRoute(
   }
 
   const destNode = destinationNodeId
-    ? bundle.nodes.find((n) => n.id === destinationNodeId && n.is_active)
+    ? bundle.nodes.find(
+        (n) => n.id === destinationNodeId && n.is_active && activeBuildingIds.has(n.building_id) && activeFloorIds.has(n.floor_id),
+      )
     : null;
   if (!destNode) {
     return {
@@ -557,8 +607,9 @@ export function computeIndoorRoute(
       ok: false,
       errorCode: hasClosedEdge ? 'ALL_PATHS_BLOCKED' : 'NO_ROUTE_FOUND',
       detail: hasClosedEdge
-        ? 'Các lối đi đến phòng đích hiện đang bị đóng hoặc sửa chữa. Vui lòng liên hệ nhân viên y tế để được hỗ trợ.'
+        ? 'Các lối đi đến phòng đích hiện đang bị đóng hoặc sửa chữa. Vui lòng liên hệ nhân viên y tế hoặc chọn điểm xuất phát khác.'
         : 'Không tìm thấy tuyến đường nối từ vị trí hiện tại tới phòng đích.',
+      suggestedStarts,
     };
   }
 
@@ -627,6 +678,78 @@ export function computeIndoorRoute(
 }
 
 /**
+ * Computes an alternative indoor route by penalizing edges already used in the primary route.
+ * Returns null if no distinct alternative path exists.
+ */
+export function computeAlternativeIndoorRoute(
+  bundle: IndoorMapBundle,
+  primaryRoute: IndoorRoute,
+): IndoorRoute | null {
+  if (primaryRoute.edgeIds.length === 0) return null;
+  const penalized = new Set(primaryRoute.edgeIds);
+  const alt = runShortestPath(
+    bundle,
+    primaryRoute.startNodeId,
+    primaryRoute.destinationNodeId,
+    primaryRoute.criteria,
+    penalized,
+  );
+  if (!alt) return null;
+  // Must differ in at least one edge from the primary route
+  const same = alt.edgeIds.length === primaryRoute.edgeIds.length && alt.edgeIds.every((id, i) => id === primaryRoute.edgeIds[i]);
+  if (same) return null;
+
+  const destinationRoom = primaryRoute.destinationRoomId
+    ? bundle.objects.find((o) => o.id === primaryRoute.destinationRoomId) ?? null
+    : null;
+  const edgeById = new Map(bundle.edges.map((e) => [e.id, e]));
+  const nodeById = new Map(bundle.nodes.map((n) => [n.id, n]));
+  let floorChanges = 0;
+  let usesElevator = false;
+  let usesStairs = false;
+  let wheelchairAccessible = true;
+  let extraSeconds = 0;
+  const floorIdsVisited: string[] = [];
+
+  for (const nid of alt.nodeIds) {
+    const n = nodeById.get(nid);
+    if (n && floorIdsVisited[floorIdsVisited.length - 1] !== n.floor_id) floorIdsVisited.push(n.floor_id);
+  }
+  for (let i = 0; i < alt.edgeIds.length; i++) {
+    const e = edgeById.get(alt.edgeIds[i]);
+    const a = nodeById.get(alt.nodeIds[i]);
+    const b = nodeById.get(alt.nodeIds[i + 1]);
+    if (!e || !a || !b) continue;
+    if (a.floor_id !== b.floor_id) floorChanges++;
+    if (e.edge_type === 'elevator') {
+      usesElevator = true;
+      extraSeconds += ELEVATOR_WAIT_SECONDS;
+    }
+    if (e.edge_type === 'stairs') {
+      usesStairs = true;
+      wheelchairAccessible = false;
+      extraSeconds += STAIRS_FLOOR_SECONDS;
+    }
+    if (!e.wheelchair_accessible) wheelchairAccessible = false;
+  }
+
+  return {
+    ...primaryRoute,
+    totalDistanceMeters: alt.totalDistance,
+    estimatedWalkSeconds: Math.max(10, Math.round(alt.totalDistance / WALK_SPEED_M_PER_SEC + extraSeconds)),
+    floorChanges,
+    wheelchairAccessible,
+    usesElevator,
+    usesStairs,
+    nodeIds: alt.nodeIds,
+    edgeIds: alt.edgeIds,
+    floorIdsVisited,
+    steps: buildRouteSteps(bundle, alt.nodeIds, alt.edgeIds, destinationRoom, primaryRoute.destinationLabel),
+    computedAtIso: new Date().toISOString(),
+  };
+}
+
+/**
  * Checks whether an active route is invalidated by a newly published map version,
  * a closed corridor/elevator edge, or a moved/deactivated destination room.
  */
@@ -636,6 +759,19 @@ export function checkActiveRouteValidity(
 ): { valid: boolean; reason: 'ok' | 'map_updated' | 'edge_closed' | 'room_changed' | 'room_inactive' } {
   if (latestBundle.version.id !== activeRoute.mapVersionId) {
     return { valid: false, reason: 'map_updated' };
+  }
+  const activeBuildingIds = new Set(
+    latestBundle.buildings.filter((b) => (b.status ? b.status === 'active' : b.is_active)).map((b) => b.id),
+  );
+  const activeFloorIds = new Set(
+    latestBundle.floors
+      .filter((f) => (f.status ? f.status === 'active' : f.is_active) && activeBuildingIds.has(f.building_id))
+      .map((f) => f.id),
+  );
+  for (const fid of activeRoute.floorIdsVisited) {
+    if (!activeFloorIds.has(fid)) {
+      return { valid: false, reason: 'edge_closed' };
+    }
   }
   const edgeById = new Map(latestBundle.edges.map((e) => [e.id, e]));
   for (const eid of activeRoute.edgeIds) {

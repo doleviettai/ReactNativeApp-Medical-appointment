@@ -177,6 +177,12 @@ export default function ClientHomeScreen() {
   const secondaryRows = (
     <View style={styles.secondaryList}>
       <CompactRow
+        icon="chatbubble-ellipses-outline"
+        title="Trợ lý AI"
+        subtitle="Tra cứu thuốc, giá minh họa, bác sĩ và đặt lịch"
+        onPress={() => router.push('/client/ai-assistant')}
+      />
+      <CompactRow
         icon="card-outline"
         title="Thanh toán"
         subtitle="Khoản cần trả, đã trả và tiền hoàn lại"

@@ -7,3 +7,6 @@ verify_jwt = false
 # App gọi hàm này bằng tài khoản quản trị viên. Quyền được kiểm tra trong cơ sở dữ liệu (app_admin_bank_sync_start).
 [functions.sepay-sync]
 verify_jwt = false
+# Patient session required; the handler also checks Auth and the patient profile under RLS.
+[functions.ai-assistant]
+verify_jwt = true

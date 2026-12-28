@@ -6,6 +6,7 @@ import {
   useCalculateIndoorRoute,
   useDoctorIndoorWorkspace,
 } from '@/features/indoor/hooks/use-indoor';
+import { DoctorRoomQrCard } from '@/features/indoor/ui/doctor-room-qr-card';
 import { FloorPlan2D } from '@/features/indoor/ui/floor-plan-2d';
 import { FloorPlan3D } from '@/features/indoor/ui/floor-plan-3d';
 import { floorAccentColor, INDOOR_OBJECT_META } from '@/features/indoor/ui/indoor-labels';
@@ -103,6 +104,7 @@ export default function DoctorIndoorMapScreen() {
     return (
       <Screen scroll>
         <PageHeader title="Sơ đồ bệnh viện" subtitle="Vị trí phòng làm việc và các khu chức năng" />
+        {user ? <DoctorRoomQrCard userId={user.id} /> : null}
         {error ? (
           <ErrorState onRetry={reload} />
         ) : loading ? (
@@ -136,6 +138,8 @@ export default function DoctorIndoorMapScreen() {
       />
 
       {workspace?.roomChangedNotice ? <Notice tone="warning">{workspace.roomChangedNotice}</Notice> : null}
+
+      {user ? <DoctorRoomQrCard userId={user.id} /> : null}
 
       {workspace?.assignedRoom ? (
         <Card accent={theme.primary} style={styles.card}>

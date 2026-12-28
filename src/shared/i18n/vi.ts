@@ -264,6 +264,10 @@ export const ERROR_MESSAGE: Record<AppErrorCode, { title: string; description: s
     title: 'Sơ đồ chưa hợp lệ để xuất bản',
     description: 'Sơ đồ còn lỗi định tuyến hoặc phòng chưa hợp lệ. Hãy kiểm tra danh sách lỗi trước khi xuất bản.',
   },
+  SCHEMA_OUTDATED: {
+    title: 'CSDL Supabase chưa cập nhật đủ bảng/hàm mới',
+    description: 'Cần chạy migration 20261228_004_dynamic_gps_indoor_qr.sql trên Supabase SQL Editor rồi thử lại.',
+  },
   NETWORK_ERROR: {
     title: 'Mất kết nối mạng',
     description: 'Không thể kết nối máy chủ. Thao tác sẽ được lưu vào hàng đợi đồng bộ.',

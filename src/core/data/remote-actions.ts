@@ -100,7 +100,7 @@ async function updateAppointments(
   ids: readonly string[],
   from: readonly AppointmentStatus[],
   values: Record<string, unknown>,
-  options: { notStarted?: boolean; notCheckedIn?: boolean } = {},
+  options: { notStarted?: boolean; notAwaitingResults?: boolean; notCheckedIn?: boolean; notHeld?: boolean } = {},
 ): Promise<number> {
   let request = remoteClient()
     .from('appointments')
@@ -108,7 +108,9 @@ async function updateAppointments(
     .in('id', ids.map(Number))
     .in('status', [...from]);
   if (options.notStarted) request = request.is('started_at', null);
+  if (options.notAwaitingResults) request = request.is('awaiting_results_at', null);
   if (options.notCheckedIn) request = request.is('checked_in_at', null);
+  if (options.notHeld) request = request.is('hold_expires_at', null);
   const { data, error, status } = await request.select('id');
   if (error) throw toAppError(error, status);
   if (!data.length) throw new AppError('STATE_CHANGED');
@@ -116,10 +118,16 @@ async function updateAppointments(
   return data.length;
 }
 
-export const confirmAppointments = (ids: readonly string[]) => updateAppointments(ids, ['pending'], { status: 'confirmed' });
+export const confirmAppointments = (ids: readonly string[]) =>
+  updateAppointments(ids, ['pending'], { status: 'confirmed' }, { notHeld: true });
 
 export const cancelAppointment = (id: string, reason: string) =>
-  updateAppointments([id], ['pending', 'confirmed'], { status: 'cancelled', cancel_reason: reason.trim() }, { notStarted: true });
+  updateAppointments(
+    [id],
+    ['pending', 'confirmed'],
+    { status: 'cancelled', cancel_reason: reason.trim() },
+    { notStarted: true, notAwaitingResults: true },
+  );
 
 export const completeAppointment = (id: string, note: string) =>
   updateAppointments([id], ['confirmed'], {
