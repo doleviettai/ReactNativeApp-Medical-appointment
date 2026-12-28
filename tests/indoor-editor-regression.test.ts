@@ -124,6 +124,6 @@ describe('Reported doctor, editor and physical QR regressions', () => {
   it('does not report an anchorless indoor QR as a valid patient position', async () => {
     resetDb(); const qr = await adminCreateLocationQr(actor(), { qr_type: 'reception', branch_id: 'b1', label: 'Missing position' });
     const result = await verifyLocationQr(qr.token); assert.equal(result.ok, false);
-    if (result.ok === false) assert.equal(result.errorCode, 'ROOM_CLOSED');
+    if (result.ok === false) assert.equal(result.errorCode, 'ROOM_NOT_MAPPED');
   });
 });

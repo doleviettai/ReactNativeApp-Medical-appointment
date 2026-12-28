@@ -47,6 +47,7 @@ import {
 } from '../domain/indoor-types';
 import type { DoctorLocationAssignment, EntityLifecycleStatus } from '../domain/types';
 import { autoRevokeDoctorRoomQrs } from './location-qr-repository';
+import { branchRoomCatalog, isBranchRoom, matchingRoomEntry, physicalRoomKey, samePhysicalRoom, type BranchRoom } from '../domain/indoor-room-catalog';
 import { assertIndoorDraftStructure } from '../domain/indoor-editor-rules';
 import { validateIndoorMapBundle } from '../domain/indoor-validation';
 import { AppError } from '../errors';
@@ -248,11 +249,11 @@ async function requireVersionBundle(versionId: string): Promise<IndoorMapBundle>
 /** Stamp of the last downloaded copy, so an unchanged map is not written to storage again. */
 const rememberedStamps = new Map<string, string>();
 
-async function loadPublishedBundle(branchId: string): Promise<IndoorMapBundle | null> {
+async function loadPublishedBundle(branchId: string, fresh = false): Promise<IndoorMapBundle | null> {
   try {
-    await sync([`indoor:${branchId}`], 0, MAP_MAX_AGE_MS);
+    await sync([`indoor:${branchId}`], 0, fresh ? 0 : MAP_MAX_AGE_MS);
     const version = db.indoor.mapVersions.find((v) => v.branch_id === branchId && v.status === 'published');
-    if (version) await sync([`indoorVersion:${version.id}`], 0, MAP_MAX_AGE_MS);
+    if (version) await sync([`indoorVersion:${version.id}`], 0, fresh ? 0 : MAP_MAX_AGE_MS);
     const latest = version && db.indoor.mapVersions.find((v) => v.id === version.id && v.status === 'published');
     const bundle = latest ? assembleBundle(branchId, latest) : null;
     const stamp = JSON.stringify(bundle);
@@ -273,17 +274,17 @@ async function loadPublishedBundle(branchId: string): Promise<IndoorMapBundle | 
 // ============================================================================
 
 /** Returns the currently published indoor map bundle for an ACTIVE branch (never exposes drafts, saved-only, or suspended branches). */
-export async function getPublishedIndoorMap(branchId: string): Promise<IndoorMapBundle | null> {
+export async function getPublishedIndoorMap(branchId: string, options: { fresh?: boolean } = {}): Promise<IndoorMapBundle | null> {
   if (isRemote()) {
     try {
-      await sync(['branches'], 0, MAP_MAX_AGE_MS);
+      await sync(['branches'], 0, options.fresh ? 0 : MAP_MAX_AGE_MS);
     } catch (error) {
       // Offline fallback: do not abort before loadPublishedBundle can serve the device's saved map copy.
       if (!isOfflineError(error)) throw error;
     }
     const br = db.branches.find((b) => b.id === branchId);
     if (br && (br.status ? br.status !== 'active' : !br.is_active)) return null;
-    return loadPublishedBundle(branchId);
+    return loadPublishedBundle(branchId, options.fresh);
   }
   await delay(40);
   const br = db.branches.find((b) => b.id === branchId);
@@ -664,6 +665,111 @@ export const INDOOR_HARDWARE_ADAPTERS: readonly IndoorPositioningAdapter[] = [
     locate: async () => null,
   },
 ];
+
+/** A room belongs to its branch; drawings keep their own geometry and routing graph. */
+function syncBranchRoom(source: IndoorMapObject, previous: IndoorMapObject = source): void {
+  const key = physicalRoomKey(previous);
+  source.metadata = { ...source.metadata, physical_object_key: key };
+  const copies = db.indoor.objects.filter((o) => isBranchRoom(o) && samePhysicalRoom(o, previous));
+  const ids = new Set(copies.map((o) => o.id)); ids.add(source.id);
+  const fields = { code: source.code, name: source.name, object_type: source.object_type, department: source.department,
+    description: source.description, specialty_id: source.specialty_id, service_tags: [...source.service_tags],
+    is_active: source.is_active, is_visible: source.is_visible, is_restricted: source.is_restricted };
+  for (const copy of copies) Object.assign(copy, fields, { metadata: { ...copy.metadata, physical_object_key: key,
+    catalog_deleted: source.metadata?.catalog_deleted === true } });
+  for (const version of db.indoor.mapVersions.filter((v) => v.branch_id === source.branch_id)) {
+    if (!copies.some((o) => o.map_version_id === version.id) && source.metadata?.catalog_deleted !== true) {
+      const copy = { ...source, ...fields, id: 'obj-' + uid(), map_version_id: version.id,
+        entry_node_id: matchingRoomEntry(source, db.indoor.nodes, version.id),
+        doctor_ids: [...source.doctor_ids], metadata: { ...source.metadata, physical_object_key: key } };
+      db.indoor.objects.push(copy); ids.add(copy.id);
+    }
+    version.updated_at = nowIso();
+  }
+  for (const doctor of db.doctors) {
+    if (doctor.branch_id === source.branch_id && (ids.has(doctor.room_object_id ?? '') ||
+      (doctor.floor_id === source.floor_id && doctor.building_id === source.building_id && doctor.room === previous.code))) {
+      doctor.room = source.code;
+    }
+  }
+  for (const assignment of db.doctorLocationAssignments) {
+    if (assignment.branch_id === source.branch_id && ids.has(assignment.room_object_id ?? '')) {
+      assignment.room_code = source.code; assignment.room_name = source.name; assignment.updated_at = nowIso();
+    }
+  }
+  for (const qr of db.locationQrCodes) {
+    if (qr.branch_id !== source.branch_id || !(ids.has(qr.room_object_id ?? '') ||
+      (qr.floor_id === source.floor_id && qr.building_id === source.building_id && qr.room_code === previous.code))) continue;
+    qr.room_code = source.code; qr.updated_at = nowIso();
+    if ((!source.is_active || source.metadata?.catalog_deleted === true) && qr.status === 'active') {
+      qr.status = 'revoked'; qr.revoked_at = nowIso(); qr.revoke_reason = 'Physical room closed';
+    }
+  }
+}
+
+export async function adminListBranchRooms(adminId: string, branchId: string): Promise<BranchRoom[]> {
+  const overview = await adminListIndoorVersions(adminId, branchId);
+  if (isRemote()) await Promise.all(overview.versions.map((v) => sync([`indoorVersion:${v.id}`])));
+  return branchRoomCatalog(db.indoor.objects.filter((o) => o.branch_id === branchId), overview.versions);
+}
+
+export interface SaveBranchRoomInput {
+  id?: string; branch_id: string; building_id: string; floor_id: string;
+  code: string; name: string; department?: string; description?: string;
+  x: number; y: number; width: number; height: number;
+}
+
+export async function adminSaveBranchRoom(adminId: string, input: SaveBranchRoomInput): Promise<void> {
+  if (isRemote()) return rpcWrite('app_admin_save_branch_room', { p_room: input, p_delete: false });
+  const actor = requireAdmin(adminId);
+  const floor = db.indoor.floors.find((f) => f.id === input.floor_id && f.branch_id === input.branch_id && f.building_id === input.building_id && resolveFloorStatus(f) === 'active');
+  const building = db.indoor.buildings.find((b) => b.id === input.building_id && b.branch_id === input.branch_id && resolveBuildingStatus(b) === 'active');
+  const old = input.id ? db.indoor.objects.find((o) => o.id === input.id && o.branch_id === input.branch_id && isBranchRoom(o)) :
+    db.indoor.objects.find((o) => o.branch_id === input.branch_id && o.floor_id === input.floor_id && isBranchRoom(o) &&
+      o.metadata?.catalog_deleted === true && o.code.trim().toLowerCase() === input.code.trim().toLowerCase());
+  if (input.id && !old) throw new AppError('NOT_FOUND');
+  if (!floor || !building || !input.code.trim() || !input.name.trim() ||
+    (old && (old.floor_id !== input.floor_id || old.building_id !== input.building_id)) ||
+    ![input.x, input.y, input.width, input.height].every(Number.isFinite) || input.x < 0 || input.y < 0 || input.width <= 0 || input.height <= 0 ||
+    input.x + input.width > floor.width_meters || input.y + input.height > floor.height_meters) throw new AppError('VALIDATION');
+  if (db.indoor.objects.some((o) => o.floor_id === input.floor_id && isBranchRoom(o) && o.metadata?.catalog_deleted !== true &&
+    o.code.trim().toLowerCase() === input.code.trim().toLowerCase() && (!old || !samePhysicalRoom(o, old)))) throw new AppError('NAME_TAKEN');
+  let version = db.indoor.mapVersions.find((v) => v.branch_id === input.branch_id && v.status === 'published') ?? db.indoor.mapVersions.find((v) => v.branch_id === input.branch_id);
+  if (!version) version = (await adminCreateDraftMap(adminId, input.branch_id, { empty: true })).version;
+  const previous = old ? { ...old, metadata: { ...old.metadata } } : undefined;
+  const room: IndoorMapObject = old ? { ...old, metadata: { ...old.metadata } } : {
+    id: 'obj-' + uid(), map_version_id: version.id, branch_id: input.branch_id, building_id: input.building_id, floor_id: input.floor_id,
+    object_type: 'room', code: '', name: '', department: '', specialty_id: null, doctor_ids: [], service_tags: [], description: '',
+    x: 0, y: 0, width: 4, height: 4, is_walkable: false, is_restricted: false, is_active: true, is_visible: true, entry_node_id: null, sort_order: 0,
+  };
+  Object.assign(room, { code: input.code.trim(), name: input.name.trim(), department: input.department?.trim() ?? room.department,
+    description: input.description?.trim() ?? room.description });
+  if (!input.id && old?.metadata?.catalog_deleted === true) {
+    room.is_active = true; room.is_visible = true; room.metadata = { ...room.metadata, catalog_deleted: false };
+  }
+  // Physical geometry is edited in the drawing. The catalog's dimensions place new rooms only.
+  if (!old) Object.assign(room, { x: input.x, y: input.y, width: input.width, height: input.height });
+  if (old) Object.assign(old, room); else db.indoor.objects.push(room);
+  syncBranchRoom(old ?? room, previous ?? room);
+  recordHistory(input.branch_id, null, 'save_draft', adminId, actor.full_name, 'Cập nhật danh mục phòng ' + room.code);
+  await persistAndEmit();
+}
+
+export async function adminDeleteBranchRoom(adminId: string, roomId: string): Promise<void> {
+  if (isRemote()) return rpcWrite('app_admin_save_branch_room', { p_room: { id: roomId }, p_delete: true });
+  const actor = requireAdmin(adminId);
+  const room = db.indoor.objects.find((o) => o.id === roomId && isBranchRoom(o));
+  if (!room) throw new AppError('NOT_FOUND');
+  const copies = db.indoor.objects.filter((o) => samePhysicalRoom(o, room));
+  const ids = new Set(copies.map((o) => o.id));
+  if (db.doctors.some((d) => d.is_active && d.branch_id === room.branch_id && (ids.has(d.room_object_id ?? '') ||
+      (d.building_id === room.building_id && d.floor_id === room.floor_id && d.room === room.code))) ||
+    db.doctorLocationAssignments.some((a) => a.status === 'active' && ids.has(a.room_object_id ?? ''))) throw new AppError('IN_USE');
+  room.is_active = false; room.is_visible = false; room.metadata = { ...room.metadata, catalog_deleted: true };
+  syncBranchRoom(room);
+  recordHistory(room.branch_id, null, 'save_draft', adminId, actor.full_name, 'Xóa phòng khỏi danh mục ' + room.code);
+  await persistAndEmit();
+}
 
 // ============================================================================
 // ADMIN-ONLY MANAGEMENT APIS (strict `requireAdmin` RBAC on every call!)
@@ -1512,6 +1618,7 @@ export async function adminCreateDraftMap(
     }
   }
 
+  for (const room of branchRoomCatalog(db.indoor.objects.filter((o) => o.branch_id === branchId), branchVersions)) syncBranchRoom(room);
   recordHistory(branchId, newVerId, 'create_draft', adminId, admin.full_name, `Tạo bản nháp v${nextNumber}`);
   await persistAndEmit();
   return assembleBundle(branchId, createdVersion);
@@ -1588,6 +1695,13 @@ export async function adminSaveDraftContents(
   if (ver.status === 'published' && db.doctorLocationAssignments.some((a) => a.branch_id === ver.branch_id && a.status === 'active' && !payload.objects.some((o) => o.id === a.room_object_id && o.is_active && o.is_visible && !o.is_restricted))) throw new AppError('IN_USE');
   if (payload.expectedUpdatedAt && payload.expectedUpdatedAt !== ver.updated_at) throw new AppError('CONFLICT');
 
+  const oldRooms = db.indoor.objects.filter((o) => o.map_version_id === versionId && isBranchRoom(o)).map((o) => ({ ...o, metadata: { ...o.metadata } }));
+  for (const room of oldRooms.filter((o) => !payload.objects.some((n) => n.id === o.id && isBranchRoom(n)))) {
+    const ids = new Set(db.indoor.objects.filter((o) => samePhysicalRoom(o, room)).map((o) => o.id));
+    if (db.doctors.some((d) => d.is_active && d.branch_id === room.branch_id &&
+        (ids.has(d.room_object_id ?? '') || (d.building_id === room.building_id && d.floor_id === room.floor_id && d.room === room.code))) ||
+      db.doctorLocationAssignments.some((a) => a.status === 'active' && ids.has(a.room_object_id ?? ''))) throw new AppError('IN_USE');
+  }
   const ts = nowIso();
   if (payload.title !== undefined) ver.title = payload.title.trim() || ver.title;
   if (payload.notes !== undefined) ver.notes = payload.notes.trim();
@@ -1631,6 +1745,14 @@ export async function adminSaveDraftContents(
     }
   }
 
+  const roomFields = (o: IndoorMapObject) => JSON.stringify([o.code, o.name, o.department, o.description, o.specialty_id, o.service_tags, o.is_active, o.is_visible, o.is_restricted]);
+  for (const room of db.indoor.objects.filter((o) => o.map_version_id === versionId && isBranchRoom(o))) {
+    const previous = oldRooms.find((o) => o.id === room.id);
+    if (!previous || roomFields(previous) !== roomFields(room)) syncBranchRoom(room, previous ?? room);
+  }
+  for (const removed of oldRooms.filter((o) => !payload.objects.some((n) => n.id === o.id && isBranchRoom(n)))) {
+    syncBranchRoom({ ...removed, is_active: false, is_visible: false, metadata: { ...removed.metadata, catalog_deleted: true } }, removed);
+  }
   if (ver.status === 'published') rebindPublishedLocations(assembleBundle(ver.branch_id, ver));
   recordHistory(ver.branch_id, versionId, 'save_draft', adminId, admin.full_name, `Lưu bản nháp v${ver.version_number}`);
   await persistAndEmit();

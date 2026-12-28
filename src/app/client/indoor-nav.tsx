@@ -2,6 +2,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, type ScrollViewInstance, StyleSheet, View, type ViewInstance } from 'react-native';
 
+import { floorInBuilding } from '@/core/domain/indoor-scope';
 import { INDOOR_HARDWARE_ADAPTERS } from '@/core/data/indoor-repository';
 import { checkActiveRouteValidity, relocateIndoorPosition } from '@/core/domain/indoor-routing';
 import type {
@@ -168,13 +169,7 @@ export default function PatientIndoorNavScreen() {
 
   const effectiveFloorId = useMemo(() => {
     if (!bundle) return '';
-    if (viewingFloorId && bundle.floors.some((f) => f.id === viewingFloorId)) {
-      return viewingFloorId;
-    }
-    if (paramRoom && bundle.floors.some((f) => f.id === paramRoom.floor_id)) {
-      return paramRoom.floor_id;
-    }
-    return bundle.floors.find((f) => f.building_id === effectiveBuildingId)?.id ?? bundle.floors[0]?.id ?? '';
+    return floorInBuilding(bundle.floors, effectiveBuildingId, viewingFloorId || paramRoom?.floor_id)?.id ?? '';
   }, [bundle, viewingFloorId, effectiveBuildingId, paramRoom]);
 
   useEffect(() => {
@@ -345,7 +340,7 @@ export default function PatientIndoorNavScreen() {
     }
     setQrError(null);
     qrVerifying.current = true;
-    const res = await resolveQrMut.run(raw, selectedBranchId || undefined);
+    const res = await resolveQrMut.run(raw, (params.appointmentId ? linkedAppointment?.appointment.branch_id : undefined) || undefined);
     qrVerifying.current = false;
     if (!res.ok) {
       setQrError(ERROR_MESSAGE[res.code].description ?? ERROR_MESSAGE[res.code].title);
@@ -361,6 +356,8 @@ export default function PatientIndoorNavScreen() {
               ? 'Mã QR này đã bị thu hồi và không còn hiệu lực. Vui lòng liên hệ quầy tiếp nhận hoặc chọn vị trí thủ công.'
               : res.value.errorCode === 'QR_REPLACED'
                 ? 'Mã QR này đã được thay thế bằng phiên bản mới hơn. Vui lòng quét mã QR mới nhất.'
+                : res.value.errorCode === 'ROOM_NOT_MAPPED'
+                  ? 'QR hợp lệ nhưng phòng chưa được liên kết với sơ đồ hiện tại. Vui lòng báo quầy tiếp nhận cập nhật vị trí phòng.'
                 : res.value.errorCode === 'ROOM_CLOSED'
                   ? 'Phòng khám hoặc cơ sở được liên kết với mã QR này hiện đã đóng / tạm ngừng hoạt động.'
                   : res.value.errorCode === 'MAP_UNPUBLISHED'
@@ -373,6 +370,7 @@ export default function PatientIndoorNavScreen() {
     }
 
     const { qr, location, doctor } = res.value;
+    reloadMap();
     const switchedBranch = Boolean(location.branchId && location.branchId !== selectedBranchId);
     if (switchedBranch && location.branchId) {
       setManualBranchId(location.branchId);
@@ -414,7 +412,7 @@ export default function PatientIndoorNavScreen() {
     if (!location.nodeId) {
       setPosition(null);
       setRoute(null);
-      setQrError('QR đã xác thực cơ sở nhưng chưa có điểm xuất phát. Hãy chọn vị trí cụ thể hoặc quét QR tại phòng / hành lang.');
+      setQrError('QR đã xác thực đúng vị trí. Phòng chưa nối với lối đi trên sơ đồ hiện tại; hãy chọn điểm xuất phát gần nhất hoặc nhờ quầy tiếp nhận hỗ trợ.');
     }
     setShowQrPanel(!location.nodeId);
     setQrInput(raw);
@@ -495,8 +493,8 @@ export default function PatientIndoorNavScreen() {
     [bundle, effectiveBuildingId],
   );
   const currentFloor = useMemo(
-    () => bundle?.floors.find((f) => f.id === effectiveFloorId) ?? viewingFloors[0] ?? null,
-    [bundle, effectiveFloorId, viewingFloors],
+    () => floorInBuilding(viewingFloors, effectiveBuildingId, effectiveFloorId),
+    [effectiveBuildingId, effectiveFloorId, viewingFloors],
   );
 
   const destBuilding = useMemo(
@@ -1090,6 +1088,8 @@ export default function PatientIndoorNavScreen() {
             {/* Building & Floor Switcher */}
             {displayMode !== 'steps_only' ? (
               <View style={styles.sectionSm}>
+                <Button title="Tải lại tòa nhà và sơ đồ" variant="secondary" icon="refresh-outline" loading={loading} onPress={reloadMap} />
+                <ThemedText type="small" themeColor="textSecondary">{bundle.buildings.length} tòa nhà đang hoạt động · Sơ đồ chính thức v{bundle.version.version_number}</ThemedText>
                 <View style={styles.chipRow}>
                   {bundle.buildings.map((b) => (
                     <Pressable
@@ -1148,6 +1148,7 @@ export default function PatientIndoorNavScreen() {
               </View>
             ) : null}
 
+            {displayMode !== 'steps_only' && !currentFloor ? <Notice tone="info">Tòa nhà này chưa có tầng hoạt động. Vui lòng chọn tòa khác hoặc liên hệ quầy tiếp nhận.</Notice> : null}
             {/* 2D Map */}
             {displayMode === '2d' && currentFloor ? (
               <FloorPlan2D

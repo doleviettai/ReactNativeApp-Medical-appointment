@@ -549,6 +549,8 @@ export function startRemoteSession(user: { id: string; role: Role }) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_buildings' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_floors' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_map_objects' }, onChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_nav_nodes' }, onChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_nav_edges' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'indoor_qr_locations' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'doctor_location_assignments' }, onChange)
     .subscribe(onSubscribeStatus);
@@ -556,6 +558,7 @@ export function startRemoteSession(user: { id: string; role: Role }) {
     .channel(`gps-qr:${user.id}`)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'gps_settings' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'location_qr_codes' }, onChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'location_qr_history' }, onChange)
     .subscribe(onSubscribeStatus);
   if (user.role === 'admin') {
     client
