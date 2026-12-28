@@ -35,6 +35,7 @@ export default function AdminLayout() {
     { href: '/admin/services', match: '/admin/services', label: 'Bảng giá dịch vụ', icon: 'pricetags-outline' },
     { href: '/admin/payment-settings', match: '/admin/payment-settings', label: 'Tài khoản nhận tiền', icon: 'card-outline' },
     { href: '/admin/branches', match: '/admin/branches', label: 'Vị trí phòng khám', icon: 'location-outline' },
+    { href: '/admin/indoor-structure', match: '/admin/indoor-structure', label: 'Tòa nhà, tầng & phòng', icon: 'business-outline' },
     { href: '/admin/indoor-maps', match: '/admin/indoor-maps', label: 'Bản đồ nội viện 2D/3D', icon: 'map-outline' },
     { href: '/admin/accounts', match: '/admin/accounts', label: 'Tài khoản & Vai trò', icon: 'shield-checkmark-outline' },
     { href: '/admin/reports', match: '/admin/reports', label: 'Báo cáo', icon: 'bar-chart-outline' },
@@ -73,6 +74,7 @@ export default function AdminLayout() {
         <Stack.Screen name="specialties" options={{ title: 'Chuyên khoa', headerShown: !isDesktop }} />
         <Stack.Screen name="specialty-form" options={{ title: 'Chuyên khoa' }} />
         <Stack.Screen name="branches" options={{ title: 'Vị trí phòng khám & Chi nhánh', headerShown: !isDesktop }} />
+        <Stack.Screen name="indoor-structure" options={{ title: 'Tòa nhà, tầng & phòng', headerShown: !isDesktop }} />
         <Stack.Screen name="indoor-maps" options={{ title: 'Bản đồ nội viện (2D/3D)', headerShown: !isDesktop }} />
         <Stack.Screen name="accounts" options={{ title: 'Tài khoản & Vai trò', headerShown: !isDesktop }} />
         <Stack.Screen name="reports" options={{ title: 'Báo cáo', headerShown: !isDesktop }} />

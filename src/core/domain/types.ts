@@ -290,6 +290,7 @@ export interface LocationQrCode {
   location_hint: string;
   status: LocationQrStatus;
   replaced_by_id: string | null;
+  deleted_at?: string | null;
   expires_at: string | null;
   revoked_at: string | null;
   revoked_by: string | null;
@@ -304,7 +305,7 @@ export interface LocationQrHistory {
   id: string;
   qr_id: string;
   branch_id: string;
-  action: 'created' | 'updated' | 'revoked' | 'replaced' | 'reactivated' | 'auto_revoked_room_changed';
+  action: 'created' | 'updated' | 'revoked' | 'replaced' | 'reactivated' | 'auto_revoked_room_changed' | 'deleted';
   actor_id: string | null;
   actor_role: string;
   actor_name: string;
@@ -320,6 +321,7 @@ export type LocationQrVerifyErrorCode =
   | 'QR_REPLACED'
   | 'WRONG_BRANCH'
   | 'ROOM_CLOSED'
+  | 'ROOM_NOT_MAPPED'
   | 'MAP_UNPUBLISHED';
 
 export interface VerifiedQrLocationInfo {
@@ -734,6 +736,7 @@ export type AuditAction =
   | 'rollback_indoor_map'
   | 'update_indoor_edge_status'
   | 'update_gps_settings'
+  | 'delete_location_qr'
   | 'create_location_qr'
   | 'update_location_qr'
   | 'revoke_location_qr'

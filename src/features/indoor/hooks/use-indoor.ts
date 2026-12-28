@@ -1,3 +1,6 @@
+import { useCallback, useEffect, useRef } from 'react';
+import { AppState } from 'react-native';
+
 import {
   adminCheckBuildingDependencies,
   adminCheckFloorDependencies,
@@ -37,6 +40,7 @@ import {
 } from '@/core/data/indoor-repository';
 import {
   adminCreateLocationQr,
+  adminDeleteLocationQr,
   adminListLocationQrHistory,
   adminListLocationQrs,
   adminReactivateLocationQr,
@@ -53,10 +57,23 @@ import { useMutation } from '@/shared/hooks/use-mutation';
 import { useQuery } from '@/shared/hooks/use-query';
 
 export function usePublishedIndoorMap(branchId: string | undefined) {
-  return useQuery(
-    branchId ? `indoor:published:${branchId}` : null,
-    () => getPublishedIndoorMap(branchId!),
-  );
+  const freshRequest = useRef(true);
+  const previousBranch = useRef<string | undefined>(undefined);
+  const query = useQuery(branchId ? `indoor:published:${branchId}` : null, () => {
+    const fresh = freshRequest.current || previousBranch.current !== branchId;
+    freshRequest.current = false;
+    previousBranch.current = branchId;
+    return getPublishedIndoorMap(branchId!, { fresh });
+  });
+  const reloadQuery = query.reload;
+  const reload = useCallback(() => { freshRequest.current = true; reloadQuery(); }, [reloadQuery]);
+  useEffect(() => {
+    if (!branchId) return;
+    const listener = AppState.addEventListener('change', (state) => { if (state === 'active') reload(); });
+    const timer = setInterval(() => { if (!AppState.currentState || AppState.currentState === 'active') reload(); }, 60_000);
+    return () => { listener.remove(); clearInterval(timer); };
+  }, [branchId, reload]);
+  return { ...query, reload };
 }
 
 export function useIndoorRoomSearch(
@@ -217,6 +234,7 @@ export function useAdminLocationQrHistory(adminId: string | undefined, branchId?
   );
 }
 
+export const useAdminDeleteLocationQr = () => useMutation(adminDeleteLocationQr);
 export const useAdminCreateLocationQr = () => useMutation(adminCreateLocationQr);
 export const useAdminUpdateLocationQr = () => useMutation(adminUpdateLocationQr);
 export const useAdminRevokeLocationQr = () => useMutation(adminRevokeLocationQr);

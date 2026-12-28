@@ -299,7 +299,7 @@ export function FloorPlan3D({
 
           const floorObjects = bundle.objects.filter(
             (o) =>
-              o.floor_id === fl.id &&
+              o.floor_id === fl.id && o.metadata?.catalog_deleted !== true &&
               (editorMode || (o.is_active && o.is_visible && o.object_type !== 'corridor' && o.object_type !== 'wall')),
           );
 

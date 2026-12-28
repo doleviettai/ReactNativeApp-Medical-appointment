@@ -130,7 +130,7 @@ export function FloorPlan2D({
   const [dragPreview, setDragPreview] = useState<{ kind: 'object' | 'node'; id: string; x: number; y: number } | null>(null);
 
   const floorObjects = useMemo(
-    () => objects.filter((o) => o.floor_id === floor.id && (editorMode || (o.is_active && o.is_visible))),
+    () => objects.filter((o) => o.floor_id === floor.id && o.metadata?.catalog_deleted !== true && (editorMode || (o.is_active && o.is_visible))),
     [objects, floor.id, editorMode],
   );
   const floorNodes = useMemo(
