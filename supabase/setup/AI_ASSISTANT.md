@@ -15,7 +15,7 @@ Tạo khóa tại [Google AI Studio](https://aistudio.google.com/api-keys), rồ
 | Secret | Giá trị |
 | --- | --- |
 | GEMINI_API_KEY | Khóa Gemini của bạn |
-| GEMINI_MODEL | gemini-3.1-flash-lite — model nhẹ đang dùng; có thể thay bằng model văn bản hỗ trợ structured output mà project Google được phép gọi |
+| GEMINI_MODEL | gemini-3.6-flash — model hiện tại, thinking=low; có thể thay bằng model văn bản hỗ trợ structured output mà project Google được phép gọi |
 
 Không đặt khóa Gemini trong .env.local của Expo hoặc biến EXPO_PUBLIC_* (R7). Không gửi khóa trong tin nhắn, ảnh chụp hoặc commit.
 
@@ -28,11 +28,15 @@ npx supabase login
 npx supabase secrets set --env-file supabase/functions/.env --remote=<project-ref>
 ~~~
 
-Model mặc định được đối chiếu tài liệu ngày 28/12/2026. Có thể đổi GEMINI_MODEL mà không build lại ứng dụng. Không tự chuyển model khi gặp lỗi hoặc hết hạn mức.
+Model hiện tại được đối chiếu tài liệu ngày 29/12/2026. Có thể đổi GEMINI_MODEL mà không build lại ứng dụng. Không tự chuyển model khi gặp lỗi hoặc hết hạn mức.
 
-Theo lựa chọn của người dùng, model đã đổi từ gemini-helium sang gemini-3.1-flash-lite để phù hợp tác vụ phân loại câu hỏi, chọn ID và xuất JSON ngắn. Thiết lập thinking=minimal được dùng rõ ràng. Không giảm số tin nhắn ngữ cảnh, thay API key hoặc bật billing. Model nhẹ hơn không tự giảm độ dài đầu vào; token vẫn phụ thuộc câu hỏi, danh mục và ngữ cảnh. Model mới có quota riêng và không được cam kết sử dụng không giới hạn.
+Theo yêu cầu cân bằng chất lượng hiểu yêu cầu và token, model đã đổi từ gemini-3.1-flash-lite sang gemini-3.6-flash. Dùng thinkingLevel=low, đầu ra JSON theo schema và maxOutputTokens=2048 để còn đủ chỗ cho suy luận và JSON hoàn chỉnh. 2048 là mức trần, không phải số token luôn sử dụng; không ép trần quá nhỏ vì có thể bị cắt JSON.
 
-Model mặc định và file supabase/functions/.env của máy đều dùng cùng tên trên. Model đã được gọi thử qua payload backend thật với danh mục phòng khám giả/rỗng và câu hỏi Paracetamol: HTTP 200, đúng ID demo-paracetamol, khoảng 1,45 giây, 566 input + 40 output = 606 token. Đây là một lần đo, không phải cam kết token/độ trễ cho danh mục đầy đủ. Xem [báo cáo đổi model](../../docs/AI_MODEL_CHANGE_REPORT.md).
+Để giảm token đầu vào, chỉ gửi các trường phục vụ phân loại: id, name, category, price, unit, attributes, price_type và cờ partial. VND được khai báo một lần trong system instruction. URL, nguồn, tồn kho chưa biết và ngày tra cứu vẫn giữ trong phản hồi/catalog evidence của backend để hiển thị và lưu lịch sử, nhưng không lặp lại cho model.
+
+Ba câu thử dùng dữ liệu phòng khám giả: cách nói ngắn về giá khám, tên hoạt chất Acetaminophen và câu hỏi nối tiếp về Cetirizine. Flash 3.6 chọn đúng intent/ID trong 3/3 câu trước và sau tối ưu; token đầu vào tổng giảm từ 3608 xuống 2702, khoảng 25,1%. Bản payload mới mất khoảng 12,9–15,3 giây trong các lần đo, chậm hơn Flash-Lite trong cùng bộ thử nhỏ. Không coi 3 câu là đánh giá đầy đủ chất lượng hay bảo đảm độ trễ production.
+
+Flash có đơn giá theo token cao hơn Flash-Lite nếu dùng trả phí; việc rút gọn catalog làm giảm lượng token, không biến đơn giá Flash thành đơn giá Lite. Không bật billing, không thay API key, không giảm ngữ cảnh 8 tin, không tăng quota. Model mới vẫn có giới hạn theo tài khoản/project. Cấu hình local và Supabase đã cập nhật GEMINI_MODEL và deploy backend; chỉ cần gửi câu hỏi mới trong app. Xem [báo cáo cấu hình cân bằng](../../docs/AI_FLASH_BALANCE_REPORT.md); [báo cáo đổi sang Lite trước đây](../../docs/AI_MODEL_CHANGE_REPORT.md) được giữ làm lịch sử.
 
 ## 3. Đưa Edge Function lên Supabase
 
@@ -143,7 +147,7 @@ Lỗi quyền AI sau khi chạy lại SQL thiết lập chung và bản sửa hi
 
 ## Catalog JSON và nguồn câu trả lời
 
-Catalog phòng khám nhỏ được đọc trực tiếp qua Supabase bằng JWT bệnh nhân mỗi yêu cầu. Không đồng bộ thủ công qua Drive/Sheets/NotebookLM. Model đang dùng Gemini Flash-Lite chỉ nhận JSON về dữ liệu danh mục, không tự truy cập database hoặc hồ sơ bệnh nhân. Khi catalog lớn hơn, có thể thay phần đọc bằng truy xuất theo danh mục/từ khóa; chưa cần thêm vector database cho quy mô hiện tại.
+Catalog phòng khám nhỏ được đọc trực tiếp qua Supabase bằng JWT bệnh nhân mỗi yêu cầu. Không đồng bộ thủ công qua Drive/Sheets/NotebookLM. Model đang dùng Gemini 3.6 Flash chỉ nhận JSON rút gọn về dữ liệu danh mục, không tự truy cập database hoặc hồ sơ bệnh nhân. Khi catalog lớn hơn, có thể thay phần đọc bằng truy xuất theo danh mục/từ khóa; chưa cần thêm vector database cho quy mô hiện tại.
 
 JSON có dạng [AI_CATALOG_EXAMPLE.json](../../docs/AI_CATALOG_EXAMPLE.json). Đây là mẫu rút gọn để minh họa, thời gian trong file không phải thời gian cập nhật production. Backend tạo snapshot mới mỗi yêu cầu:
 

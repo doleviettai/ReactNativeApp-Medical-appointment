@@ -57,8 +57,9 @@ describe('authenticated Gemini clinic assistant', () => {
     assert.equal(geminiHeaders.get('authorization'), null);
     assert.ok(!gemini.url.includes('private-test-key'));
     const payload = JSON.parse(String(gemini.init.body));
-    assert.ok(gemini.url.endsWith('/gemini-3.1-flash-lite:generateContent'));
-    assert.equal(payload.generationConfig.thinkingConfig.thinkingLevel, 'minimal');
+    assert.ok(gemini.url.endsWith('/gemini-3.6-flash:generateContent'));
+    assert.equal(payload.generationConfig.thinkingConfig.thinkingLevel, 'low');
+    assert.equal(payload.generationConfig.maxOutputTokens, 2048);
     assert.deepEqual(JSON.parse(payload.contents[0].parts[0].text).history, history);
     assert.ok(!String(gemini.init.body).includes('patient-id'));
     assert.ok(!String(gemini.init.body).includes('patient-token'));
@@ -138,6 +139,33 @@ describe('authenticated Gemini clinic assistant', () => {
     assert.ok(api.calls.at(-1)!.url.endsWith('/gemini-helium:generateContent'));
   });
 
+  it('keeps explicit legacy model overrides compatible without sending unsupported thinking settings', async () => {
+    for (const [model, level] of [['gemini-3.1-flash-lite', 'minimal'], ['gemini-helium', 'minimal'], ['gemini-2.5-flash', undefined]]) {
+      const api = backend();
+      assert.equal((await handle(request(), envOf({ ...envValues, GEMINI_MODEL: model }), api.fetcher)).status, 200);
+      const call = api.calls.find((item) => item.url.includes('googleapis.com'))!;
+      const body = JSON.parse(String(call.init.body));
+      assert.ok(call.url.endsWith('/' + model + ':generateContent'));
+      assert.equal(body.generationConfig.thinkingConfig?.thinkingLevel, level);
+      assert.equal(body.generationConfig.maxOutputTokens, 2048);
+    }
+  });
+
+  it('reduces model payload metadata while retaining all relevant selection data and UI evidence', async () => {
+    const api = backend();
+    const reply = parseReply(await (await handle(request(), envOf(), api.fetcher)).json());
+    const call = api.calls.find((item) => item.url.includes('googleapis.com'))!;
+    const modelCatalog = JSON.parse(JSON.parse(String(call.init.body)).contents[0].parts[0].text).catalog;
+    const doctor = modelCatalog.items.find((item) => item.category === 'doctor');
+    assert.deepEqual({ id: doctor.id, name: doctor.name, price: doctor.price, unit: doctor.unit, specialty: doctor.attributes.specialty_id },
+      { id: 'doctor-1', name: 'Bác sĩ Demo', price: 350000, unit: 'lượt khám', specialty: '7' });
+    assert.equal(modelCatalog.items.find((item) => item.category === 'specialty').attributes.description, 'Mụn, dị ứng, viêm da, nấm da');
+    assert.ok(!String(call.init.body).includes('https://www.nhs.uk'));
+    assert.ok(!String(call.init.body).includes('/client/doctor/'));
+    assert.equal(reply.catalog?.items.find((item) => item.category === 'doctor')?.url, '/client/doctor/doctor-1');
+    assert.ok(reply.catalog?.retrieved_at);
+  });
+
   it('rejects nonexistent specialties/doctors, unknown intents and malformed provider data', async () => {
     for (const result of [providerReply(plan('doctors', ['unknown'])), providerReply(plan('booking', [], ['invented-doctor'])),
       providerReply(plan('delete_database', [])), providerReply({ intent: 'doctors', specialtyIds: [], doctorIds: 'doctor-1' }),
@@ -210,7 +238,7 @@ describe('authenticated Gemini clinic assistant', () => {
     const catalog = JSON.parse(payload.contents[0].parts[0].text).catalog;
     const medicines = catalog.items.filter((m: Record<string, unknown>) => m.category === 'medicine_demo');
     assert.equal(medicines.length, 4);
-    assert.ok(medicines.every((m: Record<string, unknown>) => m.stock === null && m.price_type === 'illustrative' && m.currency === 'VND'));
+    assert.ok(medicines.every((m: Record<string, unknown>) => m.price_type === 'illustrative' && !('stock' in m) && !('url' in m)));
     assert.equal(medicines.find((m: Record<string, unknown>) => m.id === 'demo-paracetamol')?.price, 10000);
   });
 
@@ -352,10 +380,12 @@ describe('authenticated Gemini clinic assistant', () => {
     const reply = parseReply(await res.json());
     const call = api.calls.find((c) => c.url.includes('googleapis.com'))!;
     const input = JSON.parse(JSON.parse(String(call.init.body)).contents[0].parts[0].text);
-    assert.ok(input.catalog.retrieved_at); assert.equal(input.catalog.partial, false);
+    assert.equal(input.catalog.retrieved_at, undefined); assert.equal(input.catalog.partial, false);
     const specialty = input.catalog.items.find((item) => item.category === 'specialty');
     assert.equal(specialty.attributes.description, 'Viêm da Mụn'); assert.equal(specialty.price, null);
-    assert.ok(input.catalog.items.every((item) => item.stock === null && item.updated_at === null));
+    assert.ok(input.catalog.items.every((item) => !('stock' in item) && !('updated_at' in item) && !('url' in item) && !('currency' in item)));
+    assert.ok(reply.catalog?.retrieved_at);
+    assert.ok(reply.catalog?.items.every((item) => item.stock === null && item.updated_at === null));
     assert.ok(!String(call.init.body).includes('not-for-model')); assert.ok(!String(call.init.body).includes('<b>'));
     assert.equal(reply.catalog?.items.find((item) => item.category === 'doctor')?.price, 350000);
     assert.ok(reply.catalog?.items.every((item) => ['7', 'doctor-1'].includes(item.id)));
