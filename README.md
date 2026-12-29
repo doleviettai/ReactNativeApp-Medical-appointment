@@ -1,208 +1,235 @@
-# ReactNativeApp-Medical-appointment
+# ClinicCare (Medical Appointment): Tài Liệu Ứng Dụng Đặt Lịch Khám Bệnh Đa Nền Tảng
 
-Ứng dụng đặt lịch khám bệnh **đa nền tảng** (iOS · Android · Web) với một codebase duy nhất,
-xây trên **Expo SDK 58 + TypeScript + expo-router**.
+**ClinicCare** là ứng dụng đặt lịch khám bệnh đa nền tảng (**iOS · Android · Web**) từ một codebase duy nhất, được xây dựng với **React Native (Expo SDK 58)**, **TypeScript** và **expo-router** cho phần Frontend, kết hợp **Supabase** (PostgreSQL, Authentication, Storage, Edge Functions) cho phần Backend. Ứng dụng cung cấp đầy đủ tính năng cho **Bệnh nhân**, **Bác sĩ** và **Quản trị viên** để quản lý lịch hẹn, hồ sơ, thanh toán VietQR/SePay, dẫn đường GPS/nội viện và trợ lý AI.
 
-- [Cài đặt lần đầu](#cài-đặt-lần-đầu)
-- [Mở app trên web, điện thoại hoặc máy ảo](#mở-app-trên-web-điện-thoại-hoặc-máy-ảo)
-- [Nối Supabase để dùng dữ liệu thật](#nối-supabase-để-dùng-dữ-liệu-thật)
-- [Sau khi kéo code mới](#sau-khi-kéo-code-mới)
-- [Lỗi thường gặp](#lỗi-thường-gặp)
-- [Các lệnh khác](#các-lệnh-khác)
+---
 
-## Cài đặt lần đầu
+## Tính năng chính
 
-### Cần cài trước
+1. **Xác thực & Quản lý tài khoản**
+   - Đăng ký, đăng nhập và phân quyền theo vai trò (`patient`, `doctor`, `admin`) bằng `Stack.Protected`.
+   - Quên mật khẩu và đặt lại mật khẩu qua email (hỗ trợ mã OTP/token hoặc liên kết xác nhận).
+   - Cập nhật thông tin cá nhân, ảnh đại diện và đổi mật khẩu.
 
-| Phần mềm | Khi nào cần | Ghi chú |
-|----------|-------------|---------|
-| [Node.js](https://nodejs.org) | Luôn cần | Chọn bản LTS. Phiên bản dùng được: 22 (từ 22.13), 24 (từ 24.3) hoặc 26 trở lên. npm có sẵn trong Node.js |
-| [Git](https://git-scm.com/downloads) | Luôn cần | Để tải và cập nhật code |
-| [Expo Go](https://expo.dev/go) | Chạy trên điện thoại thật | Cài từ App Store hoặc Google Play. Phải là bản hỗ trợ **SDK 58** |
-| [Android Studio](https://developer.android.com/studio) | Chạy trên máy ảo Android | Khi cài, chọn kiểu **Standard** để có đủ Android SDK và máy ảo |
-| Xcode (App Store) | Chạy trên máy ảo iPhone | Chỉ cài được trên macOS |
+2. **Cổng Bệnh nhân (`/client`)**
+   - Xem danh sách chuyên khoa, bác sĩ, dịch vụ và chi nhánh phòng khám.
+   - Đặt lịch khám theo quy trình 3 bước, đổi lịch và xem lịch sử lịch hẹn.
+   - Theo dõi đơn thuốc, lịch uống thuốc và nhận thông báo nhắc thuốc cục bộ.
+   - Thanh toán trực tuyến qua mã **VietQR** (tự động xác nhận giao dịch qua webhook/đồng bộ **SePay** khi cấu hình) hoặc thanh toán tại quầy.
+   - Dẫn đường ngoài trời bằng GPS đến phòng khám gần nhất và **bản đồ nội viện 2D/3D** kèm hướng dẫn giọng nói và quét mã QR định vị.
+   - **Trợ lý AI (Gemini)**: Tra cứu chuyên khoa, bác sĩ, giá khám và danh mục thuốc minh họa, kèm lưu/mở lại lịch sử hội thoại theo tài khoản.
 
-Nếu chỉ chạy trên web, bạn chỉ cần Node.js, Git và một trình duyệt.
+3. **Cổng Bác sĩ (`/doctor`)**
+   - Xem bảng điều khiển tổng quan, lịch hẹn trong ngày và lịch làm việc cá nhân.
+   - Tạo khung giờ khám (slot generator), đổi lịch hẹn và xem hồ sơ bệnh nhân.
+   - Quét mã QR check-in tiếp nhận bệnh nhân và theo dõi hàng chờ.
+   - Chỉ định dịch vụ kỹ thuật (xét nghiệm, siêu âm, …) và xem báo cáo hoạt động.
+   - Tra cứu bản đồ nội viện.
 
-Kiểm tra trong terminal:
+4. **Cổng Quản trị viên (`/admin`)**
+   - Quản lý lịch hẹn, bác sĩ, bệnh nhân, tài khoản, chuyên khoa, dịch vụ và chi nhánh.
+   - Quản lý khung giờ khám, ghi nhận lịch nghỉ của bác sĩ và đổi giờ khám.
+   - Quản lý thu ngân, đối chiếu chuyển khoản, ghi nhận hoàn tiền và cấu hình tài khoản ngân hàng nhận tiền.
+   - Check-in QR, xem báo cáo doanh thu/hoạt động và phân tích tỷ lệ vắng mặt (`no-show analytics`).
+   - Trình biên tập **bản đồ nội viện 2D/3D**: tạo tòa nhà/tầng, vẽ phòng, nối lối đi, kiểm tra hợp lệ, xuất bản sơ đồ và tạo/tải ảnh mã QR định vị.
 
-```bash
-node -v
-git --version
-```
+---
 
-### Tải code và chạy
+## Công nghệ sử dụng
 
-1. Tải code và cài thư viện. `npm install` cài đủ mọi thư viện của dự án, không cần cài riêng thư viện nào.
+### Thư viện Frontend (Mobile & Web)
 
+- **Expo SDK 58** & **React Native 0.88.2** (React 19.3.0)
+- **TypeScript** (~6.0.3)
+- **Expo Router** (~58.1.2) — điều hướng dạng file-based routing cho iOS, Android và Web
+- **@expo/ui** & **@expo/vector-icons**
+- **React Native Reanimated** & **React Native Gesture Handler**
+- **Expo Camera** — quét mã QR check-in và định vị nội viện
+- **Expo Image**, **Expo Image Picker** & **Expo Image Manipulator** — hiển thị và xử lý ảnh đại diện
+- **Expo Media Library** — lưu ảnh mã QR thanh toán/định vị
+- **Expo Location** — định vị GPS và tìm phòng khám gần nhất
+- **Expo Notifications** — thông báo nhắc lịch khám và nhắc uống thuốc
+- **Expo Speech** — hướng dẫn chỉ đường bằng giọng nói
+- **Expo SQLite** & **Expo Network** — lưu trữ ngoại tuyến và đồng bộ khi có mạng
+- **Expo Clipboard**, **Expo File System**, **Expo Web Browser**, **Expo Linking**
+
+### Dịch vụ & Backend
+
+- **Supabase** (`@supabase/supabase-js`)
+  - **PostgreSQL** & **Row Level Security (RLS)**
+  - **Supabase Auth** (đăng ký, đăng nhập, xác nhận email, đặt lại mật khẩu)
+  - **Supabase Storage** (lưu ảnh đại diện)
+  - **Supabase Edge Functions** (chạy trên Deno):
+    - `ai-assistant`: tích hợp **Google Gemini API** (structured output)
+    - `sepay-webhook`: nhận thông báo biến động số dư từ **SePay**
+    - `sepay-sync`: đồng bộ và tìm giao dịch bị lỡ từ **SePay**
+- **OpenStreetMap (Nominatim)** & **OSRM** (tìm địa chỉ và chỉ đường ngoài trời)
+- **VietQR** (tạo mã QR chuyển khoản ngân hàng)
+
+---
+
+## Hướng dẫn kiểm thử (Testing Instructions)
+
+Để chạy thử ứng dụng trên thiết bị thật hoặc trình duyệt:
+
+1. **Dành cho người dùng Android:**
+   - Tải ứng dụng **Expo Go** (phiên bản hỗ trợ **SDK 58**) trên Google Play hoặc tại [expo.dev/go](https://expo.dev/go).
+   - Chạy `npm start` trong terminal tại thư mục gốc dự án.
+   - Mở **Expo Go** và quét mã QR hiển thị trên terminal để mở ứng dụng.
+
+2. **Dành cho người dùng iOS:**
+   - Tải ứng dụng **Expo Go** (phiên bản hỗ trợ **SDK 58**) trên App Store.
+   - Chạy `npm start` trong terminal tại thư mục gốc dự án.
+   - Dùng ứng dụng **Camera** của iPhone để quét mã QR hiển thị trên terminal và mở bằng Expo Go.
+
+3. **Dành cho Web:**
+   - Sau khi chạy `npm start`, nhấn phím `w` trong terminal để mở bản web tại `http://localhost:8081`.
+
+4. **Tài khoản demo (chỉ dùng khi chưa nối Supabase):**
+   Màn hình đăng nhập có nút điền nhanh cho từng vai trò:
+
+   | Vai trò | Email | Mật khẩu | Cổng |
+   |---------|-------|----------|------|
+   | Bệnh nhân | `benhnhan@cliniccare.vn` | `cliniccare123` | `/client` |
+   | Bác sĩ | `bacsi@cliniccare.vn` | `cliniccare123` | `/doctor` |
+   | Quản trị | `admin@cliniccare.vn` | `cliniccare123` | `/admin` |
+
+> **Lưu ý:** Khi chưa điền hai biến Supabase trong `.env.local`, ứng dụng tự động chạy bằng **dữ liệu mẫu trong bộ nhớ** (dữ liệu sẽ đặt lại mỗi khi tải lại app). Khi dùng Supabase hoặc gói miễn phí, lần gọi Edge Function đầu tiên có thể mất vài giây để khởi động.
+
+---
+
+## Cài đặt Backend (Supabase Setup)
+
+### Biến môi trường
+
+#### 1. Ứng dụng (`.env.local` ở thư mục gốc)
+Sao chép từ `.env.example` sang `.env.local` và điền các biến cần thiết:
+
+- `EXPO_PUBLIC_SUPABASE_URL` — Project URL của Supabase (để trống nếu chạy demo)
+- `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` — Publishable key của Supabase (`sb_publishable_...`)
+- `EXPO_PUBLIC_CLINIC_PHONE` — Số điện thoại cho nút “Gọi phòng khám” (mẫu: `1900 6868`)
+- `EXPO_PUBLIC_ROUTING_API_URL` — Máy chủ OSRM riêng (để trống sẽ dùng OSRM công cộng)
+- `EXPO_PUBLIC_GEOCODING_API_URL` — Máy chủ Nominatim riêng (để trống sẽ dùng OpenStreetMap công cộng)
+- `EXPO_PUBLIC_API_URL` — Giữ nguyên giá trị mẫu (`http://localhost:3000`)
+
+> **Quan trọng:** Tuyệt đối **không** đặt `service_role`, Secret key, mật khẩu database, khóa `GEMINI_API_KEY` hay khóa `SePay` vào `.env.local` hoặc bất kỳ biến `EXPO_PUBLIC_*` nào.
+
+#### 2. Edge Functions (`supabase/functions/.env` hoặc Supabase Dashboard → Edge Functions → Secrets)
+Dành cho tính năng **Trợ lý AI** (sao chép từ `supabase/functions/.env.example`):
+
+- `GEMINI_API_KEY` — Khóa API lấy từ Google AI Studio
+- `GEMINI_MODEL` — Tên model Gemini hỗ trợ structured output (mặc định: `gemini-3.6-flash`)
+
+*(Các khóa của SePay được cấu hình riêng trong Supabase Secrets theo hướng dẫn tại [supabase/setup/SEPAY.md](supabase/setup/SEPAY.md).)*
+
+### Lưu ý khi chạy cục bộ
+
+- Điện thoại quét mã QR và máy tính chạy `npm start` phải dùng chung mạng Wi-Fi (và cho phép Node.js qua tường lửa Windows). Nếu không tải được ứng dụng, hãy chạy `npx expo start --tunnel`.
+- Nếu sửa `.env.local`, cần dừng app và chạy lại bằng `npx expo start --clear` để nhận giá trị mới.
+- Trên Supabase Dashboard → **Authentication → URL Configuration**, cấu hình **Site URL** và **Redirect URLs** gồm `medicalappointment://**`, `http://localhost:8081/**` (và domain web thực tế nếu có) để chức năng xác nhận email / quên mật khẩu hoạt động.
+- Dịch vụ email mặc định của Supabase chỉ gửi được tối đa 2 email/giờ cho thành viên dự án. Cần cấu hình **SMTP riêng** khi sử dụng thực tế.
+
+---
+
+## Khởi chạy Frontend
+
+1. Yêu cầu môi trường: **Node.js LTS** (22.13+, 24.3+ hoặc 26+) và **Git**.
+2. Cài đặt thư viện:
    ```bash
-   git clone https://github.com/doleviettai/ReactNativeApp-Medical-appointment.git
-   cd ReactNativeApp-Medical-appointment
    npm install
    ```
-
-2. Tạo file cấu hình `.env.local` từ file mẫu.
-
-   Windows (PowerShell):
-
-   ```powershell
-   Copy-Item .env.example .env.local
-   ```
-
-   macOS, Linux hoặc Git Bash:
-
-   ```bash
-   cp .env.example .env.local
-   ```
-
-3. Chạy app, rồi bấm `w` trong terminal để mở bản web tại <http://localhost:8081>.
-
+3. Tạo file biến môi trường:
+   - Windows (PowerShell): `Copy-Item .env.example .env.local`
+   - macOS / Linux: `cp .env.example .env.local`
+4. Khởi chạy ứng dụng:
    ```bash
    npm start
    ```
 
-Khi chưa điền thông tin Supabase, app chạy bằng dữ liệu demo. Đăng nhập bằng [tài khoản demo](#tài-khoản-demo) để xem thử.
+---
 
-## Mở app trên web, điện thoại hoặc máy ảo
+## Khởi chạy / Triển khai Backend (Supabase)
 
-Chạy `npm start`, rồi chọn một cách:
-
-| Nơi chạy | Cách mở |
-|----------|---------|
-| Web | Bấm `w` trong terminal |
-| Điện thoại Android | Mở Expo Go và quét mã QR trong terminal |
-| iPhone | Quét mã QR bằng ứng dụng Camera |
-| Máy ảo Android | Bật máy ảo trong Android Studio (**More Actions > Virtual Device Manager**), rồi bấm `a` |
-| Máy ảo iPhone (macOS) | Bấm `i` |
-
-Điện thoại và máy tính phải dùng chung một mạng Wi-Fi. Trên máy ảo, Expo tự cài Expo Go ở lần chạy đầu tiên.
-
-Để dừng app, bấm `Ctrl + C` trong terminal.
-
-## Nối Supabase để dùng dữ liệu thật
-
-App có hai chế độ, tùy theo `.env.local`:
-
-- **Demo:** để trống hai biến Supabase. Dữ liệu trở về ban đầu mỗi khi tải lại app.
-- **Supabase:** điền cả hai biến. Dữ liệu được lưu thật và dùng chung cho mọi thiết bị.
-
-### Dùng project Supabase có sẵn của nhóm
-
-1. Xin người quản lý project hai giá trị **Project URL** và **Publishable key** (trong **Project Settings > API Keys**).
-2. Điền vào `.env.local`:
-
+1. Tạo một project mới trên [Supabase](https://supabase.com).
+2. Mở **SQL Editor** và chạy lần lượt các file trong `supabase/setup/`:
+   - `01_original_schema.sql` *(chỉ chạy với project mới, còn trống)*
+   - `02_app_features.sql` *(bổ sung các bảng và hàm nghiệp vụ)*
+   - `03_first_admin.sql` *(sửa email tài khoản đã đăng ký để cấp quyền admin đầu tiên)*
+   - *(Tùy chọn - Trợ lý AI)* Chạy thêm `04_ai_assistant.sql`, `05_ai_conversation_history.sql` và `06_restore_ai_rpc_permissions.sql` (nếu cần khôi phục quyền RPC). Xem chi tiết tại [supabase/setup/AI_ASSISTANT.md](supabase/setup/AI_ASSISTANT.md).
+3. *(Tùy chọn)* Triển khai Edge Functions bằng Supabase CLI:
+   ```powershell
+   npx supabase login
+   npx supabase secrets set --env-file supabase/functions/.env --remote=<project-ref>
+   npx supabase functions deploy ai-assistant --remote=<project-ref> --use-api
    ```
-   EXPO_PUBLIC_SUPABASE_URL=https://<mã-project>.supabase.co
-   EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
-   ```
+   *(Với SePay, xem thêm [supabase/setup/SEPAY.md](supabase/setup/SEPAY.md).)*
 
-3. Dừng app rồi chạy lại bằng lệnh sau để app nhận giá trị mới:
+> **Quan trọng:** Không chạy các file cũ trong `supabase/migrations` (`20261225_001`, `20261225_002`, `20261226_003`) trên project mới vì file `02_app_features.sql` đã bao gồm đầy đủ.
 
-   ```bash
-   npx expo start --clear
-   ```
+---
 
-> **Không** điền Secret key, `service_role` key hoặc mật khẩu database vào `.env.local`: mọi biến `EXPO_PUBLIC_` đều nằm
-> trong app và người dùng đọc được. Cũng không đưa `.env.local` lên GitHub.
+## Tài liệu API, Edge Functions & Kiểm thử tự động
 
-### Tạo project Supabase mới
+Dự án giao tiếp trực tiếp qua **Supabase Client / RPC** và các **Edge Functions** thay cho REST server Express truyền thống:
 
-Làm theo [supabase/setup/README.md](supabase/setup/README.md). Tóm tắt thứ tự:
+- `supabase/functions/ai-assistant/index.ts` — Xử lý hội thoại trợ lý AI Gemini, kiểm soát hạn mức (quota) và tra cứu catalog từ DB.
+- `supabase/functions/sepay-webhook/index.ts` — Webhook nhận giao dịch chuyển khoản từ SePay.
+- `supabase/functions/sepay-sync/index.ts` — Đồng bộ các giao dịch bị lỡ từ SePay.
 
-1. Trong **SQL Editor**, chạy `01_original_schema.sql` (chỉ với project còn trống), rồi `02_app_features.sql`.
-   Không chạy các file trong `supabase/migrations`.
-2. Điền `.env.local` như trên và chạy lại app.
-3. Đăng ký một tài khoản trong app, sửa email trong `03_first_admin.sql` rồi chạy file đó để có quản trị viên đầu tiên.
-4. Cài **Site URL**, **Redirect URLs** và **SMTP** để email xác nhận đăng ký và quên mật khẩu hoạt động.
-5. Nếu muốn app tự xác nhận khi bệnh nhân chuyển khoản, nối SePay theo [supabase/setup/SEPAY.md](supabase/setup/SEPAY.md). Không bắt buộc.
-
-### Các biến trong `.env.local`
-
-| Biến | Bắt buộc | Ý nghĩa |
-|------|----------|---------|
-| `EXPO_PUBLIC_SUPABASE_URL` | Khi dùng Supabase | Địa chỉ project Supabase |
-| `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Khi dùng Supabase | Publishable key, bắt đầu bằng `sb_publishable_` |
-| `EXPO_PUBLIC_CLINIC_PHONE` | Không | Số điện thoại của nút “Gọi phòng khám”. Để trống thì nút bị ẩn |
-| `EXPO_PUBLIC_ROUTING_API_URL` | Không | Máy chủ tìm đường riêng. Để trống thì dùng OSRM công cộng |
-| `EXPO_PUBLIC_GEOCODING_API_URL` | Không | Máy chủ tìm địa chỉ riêng. Để trống thì dùng OpenStreetMap công cộng |
-| `EXPO_PUBLIC_API_URL` | Không | Giữ nguyên giá trị mẫu |
-
-## Sau khi kéo code mới
-
-```bash
-git pull
-npm install
-npx expo start --clear
-```
-
-Nếu `supabase/setup/02_app_features.sql` có thay đổi, chạy lại file đó trong SQL Editor. File này chạy lại nhiều lần được,
-dữ liệu đang có không bị mất.
-
-## Lỗi thường gặp
-
-| Hiện tượng | Cách xử lý |
-|------------|------------|
-| PowerShell báo `running scripts is disabled on this system` khi chạy `npm` | Chạy `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, rồi mở lại terminal |
-| `npm install` cảnh báo `EBADENGINE` | Node.js không đúng phiên bản. Cài bản LTS rồi chạy lại `npm install` |
-| `Project is incompatible with this version of Expo Go` | Cập nhật Expo Go. Trên Android, có thể tải đúng bản SDK 58 tại [expo.dev/go](https://expo.dev/go) |
-| Đã điền Supabase nhưng app vẫn hiện dữ liệu demo | Kiểm tra file tên đúng là `.env.local`, nằm ở thư mục gốc và có đủ hai biến. Sau đó chạy lại bằng `npx expo start --clear` |
-| Điện thoại quét mã QR nhưng không tải được app | Kiểm tra điện thoại và máy tính chung Wi-Fi, cho phép Node.js qua tường lửa Windows. Nếu vẫn không được, chạy `npx expo start --tunnel` |
-| Bấm `a` báo không tìm thấy Android SDK (`Failed to resolve the Android SDK path`) | Đặt biến môi trường `ANDROID_HOME` tới thư mục Android SDK. Trên Windows thường là `%LOCALAPPDATA%\Android\Sdk`. Mở lại terminal |
-| `npm run typecheck` báo `Property 'hovered' does not exist` | Chạy `npm start` một lần để tạo `expo-env.d.ts`, rồi chạy lại |
-| Báo cổng 8081 đang được dùng | Một cửa sổ khác đang chạy app. Đóng cửa sổ đó rồi chạy lại. Dùng cổng khác thì liên kết trong email không mở được app |
-| Liên kết xác nhận trong email mở ra trang lỗi | Kiểm tra **Site URL** và **Redirect URLs** theo [phần Email và quên mật khẩu](supabase/setup/README.md#email-và-quên-mật-khẩu) |
-| Đăng ký xong không nhận được email | Bật SMTP riêng trong Supabase. Email có sẵn chỉ gửi cho thành viên của project, tối đa 2 email mỗi giờ |
-| Bấm liên kết trong email mà Expo Go không mở app | Expo Go không nhận liên kết này. Sau khi xác nhận, quay lại app và đăng nhập, hoặc thử bằng bản web |
-
-## Tài khoản demo
-
-Chỉ dùng được khi chưa nối Supabase. Màn đăng nhập có nút điền nhanh cho từng vai trò.
-
-| Vai trò | Email | Mật khẩu | Cổng |
-|---------|-------|----------|------|
-| Bệnh nhân | `benhnhan@cliniccare.vn` | `cliniccare123` | `/client` — giao diện chữ lớn, 4 tab, đặt lịch 3 bước |
-| Bác sĩ | `bacsi@cliniccare.vn` | `cliniccare123` | `/doctor` — tổng quan, lịch hẹn, lịch làm việc, bệnh nhân, báo cáo |
-| Quản trị | `admin@cliniccare.vn` | `cliniccare123` | `/admin` — tổng quan, lịch hẹn, bác sĩ, bệnh nhân, khung giờ, chuyên khoa, tài khoản, báo cáo |
-
-## Các lệnh khác
+### Các lệnh kiểm tra & tiện ích
 
 | Lệnh | Mục đích |
 |------|----------|
-| `npm run typecheck` | Kiểm tra kiểu TypeScript |
-| `npm run lint` | ESLint, chặn code kiểu web (HTML tag, `window`, `react-dom`, CSS, …) |
-| `npm test` | Test nghiệp vụ (vắng mặt, vị trí, bản đồ nội viện, GPS, mã VietQR, tiền về từ SePay) |
-| `npm run sepay:ngrok` | Mở URL tạm để thử SePay trước khi đưa hàm lên Supabase. Xem [SEPAY.md](supabase/setup/SEPAY.md#thử-bằng-ngrok) |
-| `npx expo export --platform ios --platform android --platform web` | Đóng gói (bundle) thử cho cả 3 nền tảng |
-| `npx expo install <tên-thư-viện>` | Thêm thư viện với phiên bản khớp SDK. Không dùng `npm install <tên-thư-viện>` cho thư viện native |
+| `npm run typecheck` | Kiểm tra kiểu dữ liệu TypeScript (`tsc --noEmit`) |
+| `npm run lint` | Kiểm tra ESLint và quy tắc chuyển đổi Web → React Native (`R1`–`R5`) |
+| `npm test` | Chạy bộ kiểm thử nghiệp vụ trong thư mục `tests/` |
+| `npm run sepay:ngrok` | Mở URL tạm để kiểm thử webhook SePay cục bộ |
+| `npx expo export --platform ios --platform android --platform web` | Đóng gói thử cho cả 3 nền tảng |
+| `npx expo install <tên-thư-viện>` | Cài thêm thư viện tương thích đúng SDK 58 |
 
-Chạy `npm run typecheck`, `npm run lint` và `npm test` trước khi đẩy code. Lưu ý:
+---
 
-- Chạy `npm start` ít nhất một lần trước `npm run typecheck`, vì lệnh này tạo file `expo-env.d.ts` mà TypeScript cần.
-- Chạy `npm test` trước 17:00. Sau giờ đó, một test (`excludes future appointments…`) báo `ACTION_NOT_ALLOWED` vì lịch hẹn mẫu trong
-  ngày đã qua giờ khám.
+## Hướng dẫn sử dụng (User Manual)
 
-## Cấu trúc
+### 1. Backend
+- Thiết lập database trên Supabase theo [supabase/setup/README.md](supabase/setup/README.md).
+- Điền `EXPO_PUBLIC_SUPABASE_URL` và `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` vào `.env.local`.
+- Đăng ký một tài khoản trong app, sau đó chạy `03_first_admin.sql` để cấp quyền **Quản trị viên**.
+- Đăng nhập cổng `/admin` để tạo chuyên khoa, cấp quyền bác sĩ, tạo khung giờ, cấu hình tài khoản ngân hàng nhận tiền và xuất bản bản đồ nội viện.
+- *(Tùy chọn)* Cấu hình SePay ([SEPAY.md](supabase/setup/SEPAY.md)) và Trợ lý AI Gemini ([AI_ASSISTANT.md](supabase/setup/AI_ASSISTANT.md)).
 
+### 2. Frontend
+- Chạy `npm start` và mở app trên Web (`w`), Android/iOS (Expo Go) hoặc máy ảo (`a` / `i`).
+- Đăng nhập đúng vai trò để truy cập cổng tương ứng (`/client`, `/doctor`, `/admin`).
+- Nếu chưa nối Supabase, dùng các **tài khoản demo** ở trên để trải nghiệm nhanh.
+
+---
+
+## Cấu trúc thư mục
+
+```text
+src/
+  app/                 Màn hình / route (expo-router)
+  features/<tên>/      Các module tính năng (model · hooks · ui)
+  core/                Logic thuần TypeScript dùng chung (env, dữ liệu, domain rules, offline sync)
+  shared/              Theme, session, đa nền tảng (*.web.ts / *.ts), UI primitives (Screen, ...)
+supabase/
+  setup/               File SQL khởi tạo và tài liệu hướng dẫn (DB, SePay, AI)
+  functions/           Edge Functions (ai-assistant, sepay-webhook, sepay-sync)
+  dev/                 Dữ liệu mẫu và script kiểm thử
+tests/                 Các bài kiểm thử nghiệp vụ tự động
+docs/                  Báo cáo kiểm tra và bộ quy tắc migration (MIGRATION_RULES.md)
 ```
-src/app/                 Màn hình / route (expo-router)
-src/features/<tên>/      model (logic thuần TS) · hooks · ui
-src/core/                Logic dùng chung, không phụ thuộc nền tảng (env, dữ liệu, quy tắc nghiệp vụ, …)
-src/shared/              Theme (kể cả cỡ chữ), session đăng nhập, UI primitives (Screen, ThemedText, …)
-supabase/setup/          SQL và hướng dẫn cài cơ sở dữ liệu
-supabase/functions/      Hàm chạy trên Supabase (nhận tiền về và tìm giao dịch bị lỡ từ SePay)
-supabase/dev/            Dữ liệu mẫu cho project thử nghiệm, và kiểm thử luồng tiền
-tests/                   Test nghiệp vụ
-```
 
-Feature mẫu để tham khảo khi viết chức năng mới: `src/features/billing` (đủ `model`, `hooks` và `ui`).
+---
 
-## Quy tắc & hướng dẫn cho AI / lập trình viên
+## Xử lý lỗi thường gặp
 
-| File | Dùng cho |
-|------|----------|
-| [AGENTS.md](AGENTS.md) | Hướng dẫn chính cho mọi AI agent (Codex, Cursor, Claude, …) |
-| [CLAUDE.md](CLAUDE.md) | Claude Code: import AGENTS.md + MIGRATION_RULES.md |
-| [.cursorrules](.cursorrules) | Cursor |
-| [docs/MIGRATION_RULES.md](docs/MIGRATION_RULES.md) | Bộ ràng buộc chi tiết (R1–R15), bảng chuyển đổi Web → React Native, mẫu báo cáo |
-| [docs/SYSTEM_PROMPT.md](docs/SYSTEM_PROMPT.md) | System prompt để dán vào ChatGPT, Gemini, … |
-| [eslint.config.js](eslint.config.js) | Các ràng buộc được kiểm tra tự động bằng ESLint |
+| Hiện tượng | Cách xử lý |
+|------------|------------|
+| PowerShell báo `running scripts is disabled on this system` | Chạy `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, rồi mở lại terminal |
+| `Project is incompatible with this version of Expo Go` | Cập nhật Expo Go đúng phiên bản **SDK 58** |
+| Đã điền Supabase nhưng app vẫn hiện dữ liệu demo | Kiểm tra tên file `.env.local` ở thư mục gốc và chạy lại `npx expo start --clear` |
+| `npm run typecheck` báo `Property 'hovered' does not exist` | Chạy `npm start` một lần để tạo `expo-env.d.ts`, rồi kiểm tra lại |
+| Báo cổng `8081` đang được sử dụng | Đóng terminal đang chạy app khác trước khi chạy lại |
+| Đăng ký xong không nhận được email | Cấu hình **SMTP riêng** trong Supabase Authentication |
