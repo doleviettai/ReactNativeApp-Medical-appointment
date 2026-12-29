@@ -10,7 +10,6 @@ import { Button } from '@/shared/ui/button';
 import { Card } from '@/shared/ui/card';
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog';
 import { EmptyState, Notice } from '@/shared/ui/feedback';
-import { Icon } from '@/shared/ui/icon';
 import { PageHeader } from '@/shared/ui/page-header';
 import { Screen, useListContentStyle } from '@/shared/ui/screen';
 import { TextField } from '@/shared/ui/text-field';
@@ -139,22 +138,9 @@ function AssistantChat() {
         onContentSizeChange={() => { if (autoScroll.current) list.current?.scrollToEnd({ animated: true }); }}
         ListHeaderComponent={
           <View style={styles.intro}>
-            <Notice tone="warning">Giá thuốc là dữ liệu minh họa cho bản demo, không phải giá bán hoặc tồn kho thực tế. Trợ lý cung cấp thông tin tham khảo về thuốc và phòng khám.</Notice>
             {chat.conversation ? <Notice tone="info">Nội dung và giá trong lịch sử phản ánh thời điểm trả lời. Hãy hỏi lại hoặc mở màn đặt lịch để kiểm tra thông tin hiện tại.</Notice> : null}
             {chat.hasOlderMessages && chat.conversation ? <Button title="Tải tin nhắn cũ hơn" variant="secondary" size="sm" loading={chat.loadingConversation}
               onPress={() => { autoScroll.current = false; void chat.openConversation(chat.conversation!, true); }} /> : null}
-            {!chat.consented ? (
-              <Card style={styles.intro}>
-                <View style={styles.row}>
-                  <Icon name="shield-checkmark-outline" color="primary" size={24} />
-                  <ThemedText type="heading" style={styles.flex}>Trước khi bắt đầu</ThemedText>
-                </View>
-                <ThemedText type="small" themeColor="textSecondary">
-                  Câu hỏi và tối đa 8 tin nhắn gần nhất có thể được gửi tới Google Gemini cùng danh mục bác sĩ, chuyên khoa và thuốc demo. Câu hỏi và câu trả lời sẽ được lưu trong tài khoản Supabase của bạn để mở lại ở mục Lịch sử; bạn có thể xóa từng cuộc trò chuyện. Hãy dùng dữ liệu giả khi demo, không nhập thông tin cá nhân hoặc bệnh án. Ứng dụng không tự gửi đơn thuốc hoặc hồ sơ của bạn.
-                </ThemedText>
-                <Button title="Tôi hiểu, bắt đầu tra cứu" onPress={() => chat.setConsented(true)} icon="chatbubble-ellipses-outline" />
-              </Card>
-            ) : null}
             {chat.messages.length === 1 ? (
               <View style={styles.intro}>
                 <ThemedText type="label" themeColor="textSecondary">Bạn có thể thử</ThemedText>
@@ -196,12 +182,12 @@ function AssistantChat() {
               accessibilityLabel="Câu hỏi cho trợ lý AI"
               multiline
               maxLength={MAX_MESSAGE_LENGTH}
-              editable={chat.consented && !locked}
+              editable={!locked}
               style={styles.input}
             />
           </View>
           <Button title="Gửi" icon="send-outline" onPress={() => { autoScroll.current = true; void chat.send(); }} loading={chat.busy}
-            disabled={locked || !chat.consented || !chat.isOnline || !chat.draft.trim()} />
+            disabled={locked || !chat.isOnline || !chat.draft.trim()} />
         </View>
         <ThemedText type="caption" themeColor="textTertiary">
           {chat.draft.length}/{MAX_MESSAGE_LENGTH} · Thông tin tham khảo, không chẩn đoán hoặc kê đơn.

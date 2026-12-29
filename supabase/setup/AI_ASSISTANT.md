@@ -46,7 +46,7 @@ Giữ verify_jwt = true như [config.toml](../config.toml). Hàm tiếp tục ki
 
 ## Phạm vi và luồng
 
-- Trang chủ bệnh nhân → Trợ lý AI → đọc thông tin gửi dữ liệu → bắt đầu tra cứu.
+- Trang chủ bệnh nhân → Trợ lý AI → nhập câu hỏi và gửi trực tiếp, không có bước xác nhận bắt đầu.
 - Gemini phân loại câu hỏi và chọn ID trong catalog JSON; backend kiểm tra ID rồi dựng câu trả lời và thẻ từ database hoặc danh mục thuốc demo. Model không tự viết giá, tên bác sĩ, thông tin thuốc hoặc URL. Các câu hỏi tìm khoa theo vùng cần khám được tra thư mục chuyên khoa ở backend.
 - “Xem bác sĩ” truyền specialty tới /client/doctors; “Đặt lịch với bác sĩ” truyền doctorId tới /client/booking. Người dùng chọn giờ và tự xác nhận bằng quy trình hiện có; trợ lý không tạo, đổi hoặc hủy lịch hẹn.
 - Chat có ngữ cảnh tối đa 8 tin nhắn gần nhất, mỗi tin tối đa 2.000 ký tự. Câu hỏi mới tối đa 1.200 ký tự. Nội dung đã trả lời được lưu theo tài khoản khi bật lịch sử. Khi mở lại, app khôi phục ngữ cảnh từ các cặp câu hỏi/trả lời đã tải; các cặp từ chối/y khoa không được gửi tiếp làm ngữ cảnh.
@@ -100,7 +100,7 @@ Project qjxdvjtozwmhwcbxagib đã được áp dụng [05_ai_conversation_histor
 
 Luồng sử dụng:
 
-1. Mở Trợ lý AI và đọc thông tin gửi/lưu dữ liệu trước khi bắt đầu.
+1. Mở Trợ lý AI, nhập câu hỏi và gửi trực tiếp.
 2. Gửi câu hỏi. Sau khi AI trả lời, chờ dòng “Đã lưu vào lịch sử tài khoản”. Mỗi cặp câu hỏi/trả lời được lưu nguyên tử vào Supabase.
 3. Bấm “Hỏi mới” để bắt đầu cuộc khác. Cuộc đã lưu vẫn còn trong “Lịch sử”, tiêu đề tự lấy từ câu hỏi đầu tiên.
 4. Bấm “Lịch sử” để xem các cuộc trò chuyện, làm mới, tải thêm hoặc mở lại. Danh sách sắp xếp theo lần cập nhật gần nhất.

@@ -37,7 +37,6 @@ export function useAssistant() {
   const [unsaved, setUnsaved] = useState(false);
   const [error, setError] = useState('');
   const [retryText, setRetryText] = useState('');
-  const [consented, setConsented] = useState(false);
   const [conversation, setConversation] = useState<SavedConversation | null>(null);
   const [conversations, setConversations] = useState<SavedConversation[]>([]);
   const [listBusy, setListBusy] = useState(true);
@@ -117,7 +116,7 @@ export function useAssistant() {
 
   async function send(value = draft, retry = false) {
     const text = value.trim();
-    if (!text || controller.current || pending.current || !consented) return;
+    if (!text || controller.current || pending.current) return;
     if (!isOnline) { setError('Bạn đang ngoại tuyến. Cần Internet để hỏi trợ lý AI.'); return; }
     if (text.length > MAX_MESSAGE_LENGTH) { setError('Mỗi câu hỏi tối đa ' + MAX_MESSAGE_LENGTH + ' ký tự.'); return; }
     if (!user) { setError(ERRORS.SIGN_IN_REQUIRED); return; }
@@ -202,7 +201,7 @@ export function useAssistant() {
     }
   }
 
-  return { messages, draft, setDraft, busy, saving, unsaved, error, retryText, consented, setConsented, isOnline, send, clear, retrySave,
+  return { messages, draft, setDraft, busy, saving, unsaved, error, retryText, isOnline, send, clear, retrySave,
     conversation, conversations, listBusy, listError, hasMoreConversations: !!cursor, refreshConversations,
     loadingConversation, openConversation, deleteConversation, hasOlderMessages: !!before };
 }
